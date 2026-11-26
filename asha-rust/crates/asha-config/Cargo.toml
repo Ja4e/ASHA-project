@@ -1,0 +1,16 @@
+[package]
+name = "asha-config"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Configuration registry, compatibility keymap, tiered loader and schema validator (behavioral port of asha_manager.config)"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+indexmap = { workspace = true }
+thiserror = { workspace = true }
+regex = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

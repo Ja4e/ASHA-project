@@ -1,0 +1,34 @@
+[package]
+name = "asha-bluetooth"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "BlueZ D-Bus integration for the ASHA workspace: discovery, pairing, connection lifecycle, GATT operations, ASHA control writes and stale-operation protection (port of the Python backend + C++ bluetooth layer)"
+
+[features]
+default = []
+# The full BluezSide (D-Bus GATT + L2CAP CoC audio socket) needs the
+# asha-sink linux transport.
+side = ["asha-sink/linux"]
+
+[dependencies]
+regex = { workspace = true }
+asha-sink = { workspace = true }
+asha-protocol = { workspace = true }
+# The log-redaction engine (asha-core::redaction):
+# BluezDevice::from_managed registers device names/aliases at the
+# source — before any log line carrying them can exist.
+asha-core = { workspace = true }
+# The STARTUP.*/CONTROLLER.* settings resolve through the
+# registry (startup.rs / controller.rs).
+asha-config = { workspace = true }
+zbus = { version = "5", features = ["blocking-api", "tokio"] }
+tokio = { workspace = true }
+tracing = { workspace = true }
+serde = { workspace = true }
+futures-util = "0.3"
+libc = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+asha-mock-bluez = { path = "../asha-mock-bluez" }

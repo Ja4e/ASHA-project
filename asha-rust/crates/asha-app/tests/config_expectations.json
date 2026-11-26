@@ -1,0 +1,73 @@
+{
+ "fixture": "config.example.json",
+ "cases": [
+  {
+   "name": "file-only",
+   "APP.PRIMARY_DEVICES": [],
+   "APP.SECONDARY_DEVICES": [],
+   "AUDIO.LAT1": 34,
+   "AUDIO.LAT2": 0,
+   "APP.MAX_DEVICES": 2,
+   "GTK.ENABLED": false,
+   "AUDIO.ENABLED": true,
+   "PERSIST.LATENCIES_ENABLED": true,
+   "APP.MAIN_LOOP_TICK": 0.5,
+   "BT.USE_DBUS": false,
+   "PL.ENABLED": false,
+   "PL.THRESHOLD": 3,
+   "AUDIO.SINK1": "asha_null",
+   "AUDIO.COMB": "combined_asha",
+   "APP.LOUDNESS": false,
+   "APP.RECONNECT": false,
+   "LOG.FORMAT": "%(asctime)s [%(levelname)s] %(message)s"
+  },
+  {
+   "name": "cli-over-file",
+   "AUDIO.LAT1": 99,
+   "APP.RECONNECT": true,
+   "GTK.ENABLED": false
+  },
+  {
+   "name": "env-over-file",
+   "AUDIO.LAT1": "123"
+  },
+  {
+   "name": "env-over-cli",
+   "AUDIO.LAT1": "123"
+  },
+  {
+   "name": "canonical-env",
+   "AUDIO.LAT1": "77"
+  },
+  {
+   "name": "bools",
+   "PL.ENABLED": true,
+   "AUDIO.ENABLED": false,
+   "PERSIST.LATENCIES_ENABLED": false
+  },
+  {
+   "name": "lists",
+   "APP.PRIMARY_DEVICES": [
+    "L",
+    "R"
+   ],
+   "APP.SECONDARY_DEVICES": "[\"S1\",\"S2\"]"
+  },
+  {
+   "name": "defaults",
+   "DELAY.CONNECTION_ENABLED": false,
+   "DELAY.CONNECTION_SECONDS": 5.0,
+   "GATT.VOLUME_VALUE": "0xff",
+   "ASHA.WRAPPER_CMD": [
+    "stdbuf",
+    "-oL"
+   ],
+   "ASHA.SINK_VOLUME": -64,
+   "AUDIO.MONITOR_INTERVAL": "random:0.8,1.5",
+   "APP.EXIT_CODE_CONFIG_ERROR": 4,
+   "APP.EXIT_CODE_NO_DEVICE": null,
+   "LOCK.DIR": "/run/user/{uid}/asha_manager",
+   "LOCK.FILE": "process.lock"
+  }
+ ]
+}

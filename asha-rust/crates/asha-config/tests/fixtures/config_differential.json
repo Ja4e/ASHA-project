@@ -1,0 +1,1289 @@
+{
+ "cases": [
+  {
+   "name": "default_resolution",
+   "env": {},
+   "cli": {},
+   "file": {},
+   "profile": {},
+   "prefix": null,
+   "ops": [
+    {
+     "op": "get",
+     "key": "AUDIO.LAT1",
+     "hint": "int"
+    },
+    {
+     "op": "get",
+     "key": "APP.PRIMARY_DEVICES",
+     "hint": "list"
+    },
+    {
+     "op": "get",
+     "key": "GATT.VOLUME_VALUE",
+     "hint": "str"
+    },
+    {
+     "op": "get_raw",
+     "key": "AUDIO.LAT1"
+    }
+   ],
+   "expected": [
+    34,
+    [],
+    "0xff",
+    null
+   ]
+  },
+  {
+   "name": "env_beats_file_beats_default",
+   "env": {
+    "ASHA_AUDIO_LAT1": "200",
+    "ASHA_APP_PRIMARY_DEVICES": "a,b"
+   },
+   "cli": {},
+   "file": {
+    "AUDIO": {
+     "LAT1": 100
+    },
+    "APP": {
+     "PRIMARY_DEVICES": [
+      "file"
+     ]
+    }
+   },
+   "profile": {},
+   "prefix": null,
+   "ops": [
+    {
+     "op": "get",
+     "key": "AUDIO.LAT1",
+     "hint": "int"
+    },
+    {
+     "op": "get",
+     "key": "APP.PRIMARY_DEVICES",
+     "hint": "list"
+    },
+    {
+     "op": "get_raw",
+     "key": "AUDIO.LAT1"
+    }
+   ],
+   "expected": [
+    200,
+    [
+     "a",
+     "b"
+    ],
+    "200"
+   ]
+  },
+  {
+   "name": "cli_beats_file_env_absent",
+   "env": {},
+   "cli": {
+    "audio_lat1": 55
+   },
+   "file": {
+    "AUDIO": {
+     "LAT1": 100
+    }
+   },
+   "profile": {},
+   "prefix": null,
+   "ops": [
+    {
+     "op": "get",
+     "key": "AUDIO.LAT1",
+     "hint": "int"
+    },
+    {
+     "op": "get_raw",
+     "key": "AUDIO.LAT1"
+    }
+   ],
+   "expected": [
+    55,
+    55
+   ]
+  },
+  {
+   "name": "cli_over_env_switch",
+   "env": {
+    "ASHA_AUDIO_LAT1": "60",
+    "ASHA_ENV_CLI_OVER_ENV": "true"
+   },
+   "cli": {
+    "audio_lat1": 50
+   },
+   "file": {},
+   "profile": {},
+   "prefix": null,
+   "ops": [
+    {
+     "op": "cli_over_env"
+    },
+    {
+     "op": "get_raw",
+     "key": "AUDIO.LAT1"
+    },
+    {
+     "op": "get_raw",
+     "key": "ENV.CLI_OVER_ENV"
+    }
+   ],
+   "expected": [
+    true,
+    50,
+    "true"
+   ]
+  },
+  {
+   "name": "env_over_cli_default",
+   "env": {
+    "ASHA_AUDIO_LAT1": "60"
+   },
+   "cli": {
+    "audio_lat1": 50
+   },
+   "file": {},
+   "profile": {},
+   "prefix": null,
+   "ops": [
+    {
+     "op": "cli_over_env"
+    },
+    {
+     "op": "get_raw",
+     "key": "AUDIO.LAT1"
+    }
+   ],
+   "expected": [
+    false,
+    "60"
+   ]
+  },
+  {
+   "name": "canonical_env_wins_in_tier",
+   "env": {
+    "ASHA_APP_SESSION_DEVICES_PRIMARY_DEVICES": "canonical",
+    "ASHA_APP_PRIMARY_DEVICES": "legacy"
+   },
+   "cli": {},
+   "file": {},
+   "profile": {},
+   "prefix": null,
+   "ops": [
+    {
+     "op": "get_raw",
+     "key": "APP.PRIMARY_DEVICES"
+    }
+   ],
+   "expected": [
+    "canonical"
+   ]
+  },
+  {
+   "name": "canonical_file_wins_in_tier",
+   "env": {},
+   "cli": {},
+   "file": {
+    "APP": {
+     "SESSION": {
+      "DEVICES": {
+       "PRIMARY_DEVICES": [
+        "c"
+       ]
+      }
+     },
+     "PRIMARY_DEVICES": [
+      "l"
+     ]
+    }
+   },
+   "profile": {},
+   "prefix": null,
+   "ops": [
+    {
+     "op": "get",
+     "key": "APP.PRIMARY_DEVICES",
+     "hint": "list"
+    }
+   ],
+   "expected": [
+    [
+     "c"
+    ]
+   ]
+  },
+  {
+   "name": "legacy_file_alias_location",
+   "env": {},
+   "cli": {},
+   "file": {
+    "GATT": {
+     "Volume": {
+      "Value": "0x10"
+     }
+    }
+   },
+   "profile": {},
+   "prefix": null,
+   "ops": [
+    {
+     "op": "get",
+     "key": "GATT.VOLUME_VALUE",
+     "hint": "str"
+    }
+   ],
+   "expected": [
+    "0x10"
+   ]
+  },
+  {
+   "name": "custom_prefix_renames_env",
+   "env": {
+    "MY_AUDIO_LAT1": "11",
+    "ASHA_AUDIO_LAT1": "22"
+   },
+   "cli": {},
+   "file": {},
+   "profile": {},
+   "prefix": "MY_",
+   "ops": [
+    {
+     "op": "get_raw",
+     "key": "AUDIO.LAT1"
+    },
+    {
+     "op": "prefix"
+    }
+   ],
+   "expected": [
+    "11",
+    "MY_"
+   ]
+  },
+  {
+   "name": "bootstrap_anchor_is_fixed",
+   "env": {
+    "MY_ENV_PREFIX": "XXX_",
+    "ASHA_ENV_PREFIX": "ZZZ_"
+   },
+   "cli": {},
+   "file": {},
+   "profile": {},
+   "prefix": "MY_",
+   "ops": [
+    {
+     "op": "prefix"
+    },
+    {
+     "op": "get_raw",
+     "key": "ENV.PREFIX"
+    }
+   ],
+   "expected": [
+    "ZZZ_",
+    "ZZZ_"
+   ]
+  },
+  {
+   "name": "empty_prefix_selects_unprefixed",
+   "env": {
+    "AUDIO_LAT1": "13"
+   },
+   "cli": {},
+   "file": {},
+   "profile": {},
+   "prefix": "",
+   "ops": [
+    {
+     "op": "get_raw",
+     "key": "AUDIO.LAT1"
+    }
+   ],
+   "expected": [
+    "13"
+   ]
+  },
+  {
+   "name": "device_list_default_absolute_name",
+   "env": {
+    "PRI_O": "left,right",
+    "SEC_O": "right"
+   },
+   "cli": {},
+   "file": {},
+   "profile": {},
+   "prefix": null,
+   "ops": [
+    {
+     "op": "get_raw",
+     "key": "APP.PRIMARY_DEVICES"
+    },
+    {
+     "op": "get_raw",
+     "key": "APP.SECONDARY_DEVICES"
+    }
+   ],
+   "expected": [
+    "left,right",
+    "right"
+   ]
+  },
+  {
+   "name": "device_list_spelling_wins_over_absolute",
+   "env": {
+    "PRI_O": "left,right",
+    "ASHA_APP_PRIMARY_DEVICES": "ignored"
+   },
+   "cli": {},
+   "file": {},
+   "profile": {},
+   "prefix": null,
+   "ops": [
+    {
+     "op": "get_raw",
+     "key": "APP.PRIMARY_DEVICES"
+    }
+   ],
+   "expected": [
+    "ignored"
+   ]
+  },
+  {
+   "name": "device_list_custom_absolute_name",
+   "env": {
+    "MY_LEFT_EAR": "left",
+    "ASHA_ENV_PRI_O_KEY": "MY_LEFT_EAR",
+    "PRI_O": "ignored"
+   },
+   "cli": {},
+   "file": {},
+   "profile": {},
+   "prefix": null,
+   "ops": [
+    {
+     "op": "get_raw",
+     "key": "APP.PRIMARY_DEVICES"
+    }
+   ],
+   "expected": [
+    "left"
+   ]
+  },
+  {
+   "name": "profile_between_file_and_defaults",
+   "env": {},
+   "cli": {},
+   "file": {
+    "AUDIO": {
+     "LAT1": 9
+    }
+   },
+   "profile": {
+    "AUDIO": {
+     "LAT1": 42
+    }
+   },
+   "prefix": null,
+   "ops": [
+    {
+     "op": "get",
+     "key": "AUDIO.LAT1",
+     "hint": "int"
+    },
+    {
+     "op": "get_raw",
+     "key": "AUDIO.LAT1"
+    }
+   ],
+   "expected": [
+    9,
+    9
+   ]
+  },
+  {
+   "name": "profile_only",
+   "env": {},
+   "cli": {},
+   "file": {},
+   "profile": {
+    "AUDIO": {
+     "LAT1": 42
+    }
+   },
+   "prefix": null,
+   "ops": [
+    {
+     "op": "get",
+     "key": "AUDIO.LAT1",
+     "hint": "int"
+    }
+   ],
+   "expected": [
+    42
+   ]
+  },
+  {
+   "name": "profile_excluded_keys",
+   "env": {},
+   "cli": {},
+   "file": {},
+   "profile": {
+    "APP": {
+     "CONFIG_PATH": "/evil"
+    },
+    "AUDIO": {
+     "LAT1": 42
+    }
+   },
+   "prefix": null,
+   "ops": [
+    {
+     "op": "get_raw",
+     "key": "APP.CONFIG_PATH"
+    }
+   ],
+   "expected": [
+    null
+   ]
+  },
+  {
+   "name": "coercion_matrix_file",
+   "env": {},
+   "cli": {},
+   "file": {
+    "BT": {
+     "NAME0": "true",
+     "NAME1": "1",
+     "NAME2": "yes",
+     "NAME3": "on",
+     "NAME4": "false",
+     "NAME5": "0",
+     "NAME6": "off",
+     "NAME7": "maybe",
+     "NAME8": true,
+     "NAME9": 0,
+     "NAME10": 2.5,
+     "NAME11": "2.9",
+     "NAME12": "2",
+     "NAME13": 2.9,
+     "NAME14": true,
+     "NAME15": "-3",
+     "NAME16": "2.5",
+     "NAME17": 3,
+     "NAME18": "abc",
+     "NAME19": 5,
+     "NAME20": true,
+     "NAME21": "a, b ,c",
+     "NAME22": "[1, 2]",
+     "NAME23": "[1, 2",
+     "NAME24": "a,,b,",
+     "NAME25": 5,
+     "NAME26": true,
+     "NAME27": "{\"a\": 1}",
+     "NAME28": "[1]"
+    }
+   },
+   "profile": {},
+   "prefix": null,
+   "ops": [
+    {
+     "op": "get",
+     "key": "BT.NAME0",
+     "hint": "bool"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME1",
+     "hint": "bool"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME2",
+     "hint": "bool"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME3",
+     "hint": "bool"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME4",
+     "hint": "bool"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME5",
+     "hint": "bool"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME6",
+     "hint": "bool"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME7",
+     "hint": "bool"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME8",
+     "hint": "bool"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME9",
+     "hint": "bool"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME10",
+     "hint": "bool"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME11",
+     "hint": "int"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME12",
+     "hint": "int"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME13",
+     "hint": "int"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME14",
+     "hint": "int"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME15",
+     "hint": "int"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME16",
+     "hint": "float"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME17",
+     "hint": "float"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME18",
+     "hint": "float"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME19",
+     "hint": "str"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME20",
+     "hint": "str"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME21",
+     "hint": "list"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME22",
+     "hint": "list"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME23",
+     "hint": "list"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME24",
+     "hint": "list"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME25",
+     "hint": "list"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME26",
+     "hint": "list"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME27",
+     "hint": "dict"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME28",
+     "hint": "dict"
+    }
+   ],
+   "expected": [
+    true,
+    true,
+    true,
+    true,
+    false,
+    false,
+    false,
+    null,
+    true,
+    false,
+    true,
+    2,
+    2,
+    2,
+    null,
+    -3,
+    2.5,
+    3.0,
+    null,
+    5,
+    true,
+    [
+     "a",
+     "b",
+     "c"
+    ],
+    [
+     1,
+     2
+    ],
+    null,
+    [
+     "a",
+     "b"
+    ],
+    [
+     5
+    ],
+    [
+     true
+    ],
+    {
+     "a": 1
+    },
+    null
+   ]
+  },
+  {
+   "name": "coercion_matrix_env",
+   "env": {
+    "ASHA_BT_NAME0": "true",
+    "ASHA_BT_NAME1": "1",
+    "ASHA_BT_NAME2": "yes",
+    "ASHA_BT_NAME3": "on",
+    "ASHA_BT_NAME4": "false",
+    "ASHA_BT_NAME5": "0",
+    "ASHA_BT_NAME6": "off",
+    "ASHA_BT_NAME7": "maybe",
+    "ASHA_BT_NAME8": "True",
+    "ASHA_BT_NAME9": "0",
+    "ASHA_BT_NAME10": "2.5",
+    "ASHA_BT_NAME11": "2.9",
+    "ASHA_BT_NAME12": "2",
+    "ASHA_BT_NAME13": "2.9",
+    "ASHA_BT_NAME14": "True",
+    "ASHA_BT_NAME15": "-3",
+    "ASHA_BT_NAME16": "2.5",
+    "ASHA_BT_NAME17": "3",
+    "ASHA_BT_NAME18": "abc",
+    "ASHA_BT_NAME19": "5",
+    "ASHA_BT_NAME20": "True",
+    "ASHA_BT_NAME21": "a, b ,c",
+    "ASHA_BT_NAME22": "[1, 2]",
+    "ASHA_BT_NAME23": "[1, 2",
+    "ASHA_BT_NAME24": "a,,b,",
+    "ASHA_BT_NAME25": "5",
+    "ASHA_BT_NAME26": "True",
+    "ASHA_BT_NAME27": "{\"a\": 1}",
+    "ASHA_BT_NAME28": "[1]"
+   },
+   "cli": {},
+   "file": {},
+   "profile": {},
+   "prefix": null,
+   "ops": [
+    {
+     "op": "get",
+     "key": "BT.NAME0",
+     "hint": "bool"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME1",
+     "hint": "bool"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME2",
+     "hint": "bool"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME3",
+     "hint": "bool"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME4",
+     "hint": "bool"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME5",
+     "hint": "bool"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME6",
+     "hint": "bool"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME7",
+     "hint": "bool"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME8",
+     "hint": "bool"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME9",
+     "hint": "bool"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME10",
+     "hint": "bool"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME11",
+     "hint": "int"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME12",
+     "hint": "int"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME13",
+     "hint": "int"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME14",
+     "hint": "int"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME15",
+     "hint": "int"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME16",
+     "hint": "float"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME17",
+     "hint": "float"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME18",
+     "hint": "float"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME19",
+     "hint": "str"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME20",
+     "hint": "str"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME21",
+     "hint": "list"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME22",
+     "hint": "list"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME23",
+     "hint": "list"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME24",
+     "hint": "list"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME25",
+     "hint": "list"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME26",
+     "hint": "list"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME27",
+     "hint": "dict"
+    },
+    {
+     "op": "get",
+     "key": "BT.NAME28",
+     "hint": "dict"
+    }
+   ],
+   "expected": [
+    true,
+    true,
+    true,
+    true,
+    false,
+    false,
+    false,
+    null,
+    true,
+    false,
+    null,
+    2,
+    2,
+    2,
+    null,
+    -3,
+    2.5,
+    3.0,
+    null,
+    "5",
+    "True",
+    [
+     "a",
+     "b",
+     "c"
+    ],
+    [
+     1,
+     2
+    ],
+    null,
+    [
+     "a",
+     "b"
+    ],
+    [
+     "5"
+    ],
+    [
+     "True"
+    ],
+    {
+     "a": 1
+    },
+    null
+   ]
+  },
+  {
+   "name": "int_strict_keys",
+   "env": {
+    "ASHA_PL_THRESHOLD": "2.9",
+    "ASHA_AUDIO_LAT1": "2.9"
+   },
+   "cli": {},
+   "file": {},
+   "profile": {},
+   "prefix": null,
+   "ops": [
+    {
+     "op": "get",
+     "key": "PL.THRESHOLD",
+     "hint": "int"
+    },
+    {
+     "op": "get",
+     "key": "AUDIO.LAT1",
+     "hint": "int"
+    }
+   ],
+   "expected": [
+    null,
+    2
+   ]
+  },
+  {
+   "name": "wrapper_values",
+   "env": {
+    "ASHA_AUDIO_SINK_WAIT_TIMEOUT": "random:15,25",
+    "ASHA_PL_THRESHOLD": "static:7"
+   },
+   "cli": {},
+   "file": {},
+   "profile": {},
+   "prefix": null,
+   "ops": [
+    {
+     "op": "cv",
+     "key": "AUDIO.SINK_WAIT_TIMEOUT"
+    },
+    {
+     "op": "cv",
+     "key": "PL.THRESHOLD"
+    }
+   ],
+   "expected": [
+    [
+     15.0,
+     25.0
+    ],
+    [
+     7
+    ]
+   ]
+  },
+  {
+   "name": "keymap_spellings",
+   "env": {},
+   "cli": {},
+   "file": {},
+   "profile": {},
+   "prefix": null,
+   "ops": [
+    {
+     "op": "spellings",
+     "key": "APP.PRIMARY_DEVICES"
+    },
+    {
+     "op": "spellings",
+     "key": "SCAN.COMMAND"
+    },
+    {
+     "op": "spellings",
+     "key": "NO.SUCH.KEY"
+    },
+    {
+     "op": "registered_id",
+     "key": "APP.SESSION.DEVICES.PRIMARY_DEVICES"
+    },
+    {
+     "op": "registered_id",
+     "key": "PROCESS.SCAN_WAIT_TIMEOUT"
+    },
+    {
+     "op": "canonical_name",
+     "key": "PL.STEP"
+    },
+    {
+     "op": "canonical_name",
+     "key": "UNKNOWN.NAME"
+    },
+    {
+     "op": "rewrite_message",
+     "text": "PL.STEP requires integer"
+    },
+    {
+     "op": "rewrite_message",
+     "text": "already [canonical: X] annotated"
+    },
+    {
+     "op": "rewrite_message",
+     "text": "no ids here"
+    }
+   ],
+   "expected": [
+    [
+     "APP.SESSION.DEVICES.PRIMARY_DEVICES",
+     "APP.PRIMARY_DEVICES"
+    ],
+    [
+     "BLUETOOTH.DISCOVERY.SCAN.COMMAND",
+     "SCAN.COMMAND",
+     "SCAN.ON_CMD"
+    ],
+    [
+     "NO.SUCH.KEY"
+    ],
+    "APP.PRIMARY_DEVICES",
+    "PROCESS.SCAN_WAIT_TIMEOUT",
+    "AUDIO.PACKET_LOSS.STEP",
+    "UNKNOWN.NAME",
+    "PL.STEP requires integer [canonical: AUDIO.PACKET_LOSS.STEP]",
+    "already [canonical: X] annotated",
+    "no ids here"
+   ]
+  },
+  {
+   "name": "file_diagnostics_unknown_and_conflicts",
+   "env": {},
+   "cli": {},
+   "file": {
+    "NOT_A_SECTION": 1,
+    "GATT": {
+     "TOTALLY_UNKNOWN": true,
+     "VOLUME_VALUE": 2,
+     "Volume": {
+      "Value": 1
+     }
+    }
+   },
+   "profile": {},
+   "prefix": null,
+   "ops": [
+    {
+     "op": "file_diagnostics"
+    }
+   ],
+   "expected": [
+    [
+     [],
+     [
+      "NOT_A_SECTION: 1 (int); unknown setting (ignored)",
+      "GATT.TOTALLY_UNKNOWN: True (bool); unknown setting (ignored)",
+      "GATT.VOLUME_VALUE=2 conflicts with GATT.Volume.Value=1; compatibility alias GATT.Volume.Value wins within JSON",
+      "2 setting(s) use legacy names that are still accepted; canonical names: GATT.VOLUME_VALUE -> ASHA.VOLUME.GATT.VOLUME_VALUE, GATT.Volume.Value -> ASHA.VOLUME.GATT.VOLUME_VALUE"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "file_diagnostics_section_type_error",
+   "env": {},
+   "cli": {},
+   "file": {
+    "AUDIO": 5
+   },
+   "profile": {},
+   "prefix": null,
+   "ops": [
+    {
+     "op": "file_diagnostics"
+    }
+   ],
+   "expected": [
+    [
+     [
+      "AUDIO: 5 (int); expected section object"
+     ],
+     []
+    ]
+   ]
+  },
+  {
+   "name": "delay_default_absolute_key",
+   "env": {
+    "ASHA_DELAY_CONNECTION_SECONDS": "1.5"
+   },
+   "cli": {},
+   "file": {},
+   "profile": {},
+   "prefix": null,
+   "ops": [
+    {
+     "op": "get_raw",
+     "key": "DELAY.CONNECTION_SECONDS"
+    }
+   ],
+   "expected": [
+    "1.5"
+   ]
+  },
+  {
+   "name": "delay_canonical_env_also_accepted",
+   "env": {
+    "ASHA_BLUETOOTH_CONNECTION_DELAY_CONNECTION_SECONDS": "2.5"
+   },
+   "cli": {},
+   "file": {},
+   "profile": {},
+   "prefix": null,
+   "ops": [
+    {
+     "op": "get_raw",
+     "key": "DELAY.CONNECTION_SECONDS"
+    }
+   ],
+   "expected": [
+    "2.5"
+   ]
+  },
+  {
+   "name": "phase16_sink_launcher_keys",
+   "env": {
+    "ASHA_ASHA_TARGET_DIR": "/env/dir"
+   },
+   "cli": {},
+   "file": {
+    "ASHA": {
+     "EXECUTABLE_CANDIDATES": [
+      "file-sink",
+      "asha_pipewire_sink"
+     ]
+    }
+   },
+   "profile": {},
+   "prefix": null,
+   "ops": [
+    {
+     "op": "get",
+     "key": "ASHA.TARGET_DIR",
+     "hint": "str"
+    },
+    {
+     "op": "get",
+     "key": "ASHA.EXECUTABLE_CANDIDATES",
+     "hint": "list"
+    },
+    {
+     "op": "get_raw",
+     "key": "ASHA.TARGET_DIR"
+    },
+    {
+     "op": "get_raw",
+     "key": "ASHA.EXECUTABLE_CANDIDATES"
+    },
+    {
+     "op": "registered_id",
+     "key": "ASHA.SINK.SOURCE.TARGET_DIR"
+    },
+    {
+     "op": "registered_id",
+     "key": "ASHA.SINK.SOURCE.EXECUTABLE_CANDIDATES"
+    },
+    {
+     "op": "canonical_name",
+     "key": "ASHA.TARGET_DIR"
+    },
+    {
+     "op": "canonical_name",
+     "key": "ASHA.EXECUTABLE_CANDIDATES"
+    },
+    {
+     "op": "spellings",
+     "key": "ASHA.TARGET_DIR"
+    }
+   ],
+   "expected": [
+    "/env/dir",
+    [
+     "file-sink",
+     "asha_pipewire_sink"
+    ],
+    "/env/dir",
+    [
+     "file-sink",
+     "asha_pipewire_sink"
+    ],
+    "ASHA.TARGET_DIR",
+    "ASHA.EXECUTABLE_CANDIDATES",
+    "ASHA.SINK.SOURCE.TARGET_DIR",
+    "ASHA.SINK.SOURCE.EXECUTABLE_CANDIDATES",
+    [
+     "ASHA.SINK.SOURCE.TARGET_DIR",
+     "ASHA.TARGET_DIR"
+    ]
+   ]
+  },
+  {
+   "name": "phase16_sink_launcher_keys_canonical_file_and_defaults",
+   "env": {},
+   "cli": {},
+   "file": {
+    "ASHA": {
+     "SINK": {
+      "SOURCE": {
+       "TARGET_DIR": "/canon/dir"
+      }
+     }
+    }
+   },
+   "profile": {},
+   "prefix": null,
+   "ops": [
+    {
+     "op": "get",
+     "key": "ASHA.TARGET_DIR",
+     "hint": "str"
+    },
+    {
+     "op": "get",
+     "key": "ASHA.EXECUTABLE_CANDIDATES",
+     "hint": "list"
+    },
+    {
+     "op": "get_raw",
+     "key": "ASHA.TARGET_DIR"
+    }
+   ],
+   "expected": [
+    "/canon/dir",
+    [
+     "asha-sink-app",
+     "asha_pipewire_sink",
+     "asha"
+    ],
+    "/canon/dir"
+   ]
+  },
+  {
+   "name": "phase16_sink_launcher_keys_no_unknown_warning",
+   "env": {},
+   "cli": {},
+   "file": {
+    "ASHA": {
+     "TARGET_DIR": "/opt/sinks",
+     "EXECUTABLE_CANDIDATES": [
+      "my-sink"
+     ]
+    }
+   },
+   "profile": {},
+   "prefix": null,
+   "ops": [
+    {
+     "op": "file_diagnostics"
+    }
+   ],
+   "expected": [
+    [
+     [],
+     [
+      "2 setting(s) use legacy names that are still accepted; canonical names: ASHA.EXECUTABLE_CANDIDATES -> ASHA.SINK.SOURCE.EXECUTABLE_CANDIDATES, ASHA.TARGET_DIR -> ASHA.SINK.SOURCE.TARGET_DIR"
+     ]
+    ]
+   ]
+  }
+ ]
+}

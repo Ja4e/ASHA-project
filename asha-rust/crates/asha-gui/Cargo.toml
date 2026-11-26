@@ -1,0 +1,24 @@
+[package]
+name = "asha-gui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The ASHA Manager GTK4 UI: validated GUI settings, the manual-GATT request controller, the window model and the GTK4 host (port of asha_manager.gui + bluetooth/manual_gatt.py)"
+
+[features]
+default = ["gtk"]
+# The GTK4 widget layer and host. Without it the crate still provides
+# the settings, the manual-GATT controller and the window model (all
+# unit-testable on machines without GTK4 development libraries).
+gtk = ["dep:gtk4"]
+
+[dependencies]
+asha-core = { path = "../asha-core" }
+asha-config = { path = "../asha-config" }
+serde_json.workspace = true
+tracing.workspace = true
+gtk4 = { version = "0.9", optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true

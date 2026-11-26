@@ -1,0 +1,31 @@
+# Project/toolchain
+asha-rust/target/
+asha-rust/Cargo.lock.bak
+**/*.rs.bk
+
+# Python (validators)
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# C++ fallback build
+native/asha_pipewire_sink/build/
+
+# Runtime / local state — never commit
+*.log
+core
+asha-rust/core
+/locks/
+/config.json
+*.local.json
+
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# Generated docs regenerators may leave behind
+config.example.json.new
+target/
+fresh-cargo/

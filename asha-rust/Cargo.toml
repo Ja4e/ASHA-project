@@ -1,0 +1,82 @@
+[workspace]
+resolver = "2"
+# Members are added as each crate is implemented; every listed crate is
+# fully implemented (no placeholder crates).
+members = [
+    "crates/asha-protocol",
+    "crates/asha-config",
+    "crates/asha-hardware",
+    "crates/asha-audio",
+    "crates/asha-core",
+    "crates/asha-g722",
+    "crates/asha-sink",
+    "crates/asha-sink-app",
+    "crates/asha-bluetooth",
+    "crates/asha-mock-bluez",
+    "crates/asha-app",
+    "crates/asha-gui",
+]
+# The production surface: every member whose
+# binaries and libraries ship. `asha-mock-bluez` is test infrastructure
+# — the mock BlueZ D-Bus service driven by the integration suites — so
+# a plain `cargo build` produces no test tooling, while
+# `cargo build --workspace` still builds it and
+# `cargo test --workspace` still exercises it.
+default-members = [
+    "crates/asha-protocol",
+    "crates/asha-config",
+    "crates/asha-hardware",
+    "crates/asha-audio",
+    "crates/asha-core",
+    "crates/asha-g722",
+    "crates/asha-sink",
+    "crates/asha-sink-app",
+    "crates/asha-bluetooth",
+    "crates/asha-app",
+    "crates/asha-gui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+rust-version = "1.75"
+
+[workspace.dependencies]
+asha-protocol = { path = "crates/asha-protocol" }
+asha-g722 = { path = "crates/asha-g722" }
+asha-config = { path = "crates/asha-config" }
+asha-core = { path = "crates/asha-core" }
+asha-hardware = { path = "crates/asha-hardware" }
+asha-audio = { path = "crates/asha-audio" }
+asha-bluetooth = { path = "crates/asha-bluetooth" }
+asha-mock-bluez = { path = "crates/asha-mock-bluez" }
+asha-sink = { path = "crates/asha-sink" }
+asha-app = { path = "crates/asha-app" }
+asha-gui = { path = "crates/asha-gui" }
+
+# The previously declared anyhow / nix / clap /
+# tracing-subscriber entries were referenced by NO member — dead table
+# rows that never materialized into Cargo.lock — and were removed.
+# The tracing bridge is a hand-rolled minimal `tracing::Subscriber`
+# (asha-app/src/logging.rs), so no tracing-subscriber dependency is
+# needed; the CLI is a hand-rolled parser (asha-app/src/cli.rs), so no
+# clap; error handling uses thiserror/zbus errors throughout.
+
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros", "process", "signal"] }
+serde = { version = "1", features = ["derive"] }
+# preserve_order: JSON objects keep document (insertion) order like Python
+# dicts — required for identical diagnostics ordering and stable saved
+# configuration files.
+serde_json = { version = "1", features = ["preserve_order"] }
+indexmap = { version = "2", features = ["serde"] }
+thiserror = "1"
+tracing = "0.1"
+zbus = "5.19"
+tempfile = "3"
+libc = "0.2"
+regex = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

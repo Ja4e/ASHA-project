@@ -1,0 +1,15 @@
+[package]
+name = "asha-hardware"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Hardware discovery (sysfs only), the evidence-validated inventory cache and hardware-matched configuration profiles (port of the Python asha_manager.hardware package)"
+
+[dependencies]
+asha-config.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

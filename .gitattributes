@@ -1,0 +1,22 @@
+# Normalise text files
+* text=auto eol=lf
+
+# Rust
+*.rs text diff=rust
+Cargo.lock text -diff linguist-generated=true
+
+# Generated files — keep diffs clean
+config.example.json linguist-generated=true
+asha-rust/crates/asha-config/src/registry.json linguist-generated=true
+
+# Shell + Python validators
+*.sh text
+*.py text
+
+# Binary assets (diagrams stay text via mermaid; any SVG is text)
+*.svg text
+*.wav binary
+
+# Archives in the historical evidence directory
+docs/archive/**/*.zip binary
+docs/archive/**/*.bundle binary

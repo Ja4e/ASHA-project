@@ -1,0 +1,25 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 4
+
+[*.{rs,py,toml,yml,yaml,json}]
+indent_size = 4
+# JSON in this project is generated (registry, config.example.json);
+# keep whatever the generators emit.
+
+[*.md]
+indent_size = 2
+# trailing double-spaces are meaningful line breaks in some pages
+trim_trailing_whitespace = false
+
+[*.{yml,yaml}]
+indent_size = 2
+
+[Makefile]
+indent_style = tab

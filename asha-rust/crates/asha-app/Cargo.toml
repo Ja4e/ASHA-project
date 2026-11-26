@@ -1,0 +1,40 @@
+[package]
+name = "asha-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The ASHA Manager application: Rust-native bootstrap, CLI, configuration, logging, runtime coordination, process orchestration and shutdown"
+
+[[bin]]
+name = "asha-manager"
+path = "src/main.rs"
+
+[features]
+# The GTK4 GUI (needs the GTK4 development libraries to BUILD; the
+# headless runtime is `--no-default-features`).
+default = ["gui"]
+gui = ["dep:asha-gui"]
+# The native PipeWire routing backend — enables
+# asha-audio's native backend (links the system libpipewire-0.3
+# through the same vendored `pipewire` crate asha-sink uses). Off by
+# default: building needs libpipewire headers and verification needs a
+# real PipeWire server; AUDIO.BACKEND stays `legacy` until then.
+pipewire = ["asha-audio/pipewire"]
+
+[dependencies]
+asha-gui = { path = "../asha-gui", optional = true }
+asha-core = { path = "../asha-core" }
+asha-config = { path = "../asha-config" }
+asha-bluetooth = { path = "../asha-bluetooth" }
+asha-audio = { path = "../asha-audio" }
+asha-hardware = { path = "../asha-hardware" }
+asha-protocol = { path = "../asha-protocol" }
+serde_json.workspace = true
+tracing.workspace = true
+libc.workspace = true
+
+regex.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

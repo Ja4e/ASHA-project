@@ -1,0 +1,327 @@
+// SPDX-FileCopyrightText: 2026 Ja4e
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! /application wiring: the session's routing backend
+//! Selection (with the one-shot fallback policy and its logging), the
+//! Per-call backend factory every combiner path goes through, and the
+//! Routing targets' identity registry.
+//!
+//! This is the ONLY place the application decides which backend runs;
+//! Every consumer ([`crate::app::Application`]'s combiner start,
+//! Monitor, zombie and latency paths) constructs instances through
+//! [`RoutingWiring::make_backend`] so the legacy and native backends
+//! Share the one combiner state machine.
+
+use std::sync::{Arc, Mutex};
+
+use asha_audio::combiner::{Combiner, PactlProtocol, SubprocessRunner};
+use asha_audio::device_registry::{ResolutionChange, ResolvedTarget, TargetSelector};
+use asha_audio::pulse_subscribe::{EventSourceFactory, PulseEventSource, PulseSubscriber};
+use asha_audio::routing::{
+    select_backend, BackendMode, FallbackPolicy, PactlBackend, RoutingBackend, RoutingMode,
+    SelectionNote,
+};
+
+/// The resolved session wiring (constructed once, at bootstrap).
+pub struct RoutingWiring {
+    /// The resolved `AUDIO.BACKEND` mode.
+    pub mode: BackendMode,
+    /// The resolved `AUDIO.ROUTING_MODE` .
+    pub routing_mode: RoutingMode,
+    /// What was selected and why (logged at bootstrap).
+    pub note: SelectionNote,
+    /// The per-call/per-side backend factory. The legacy backend
+    /// Constructs a fresh `SubprocessRunner` per call (stateless —
+    /// Wire-identical to the legacy shared runner); the native
+    /// Backend hands out shared-context handles.
+    pub make_backend: Arc<dyn Fn() -> Box<dyn RoutingBackend> + Send + Sync>,
+    /// Whether the session's audio events come from the NATIVE
+    /// Backend (its registry listener) rather than the `pactl
+    /// Subscribe` subscriber.
+    pub native_events: bool,
+    /// Set when the selected mode REFUSED to start any backend
+    /// (`native-only`/`fail` policy): audio routing stays disabled for
+    /// The session — never retried in a loop.
+    pub disabled: bool,
+}
+
+impl RoutingWiring {
+    /// Resolve `AUDIO.BACKEND` / `AUDIO.NATIVE_FALLBACK_POLICY` /
+    /// `AUDIO.ROUTING_MODE`, run the one-shot selection and log it.
+    pub fn select(
+        resolver: &asha_config::ConfigResolver,
+        pactl_cmd: String,
+        protocol: PactlProtocol,
+        logger: &crate::logging::Logger,
+    ) -> Arc<Self> {
+        let mode = resolver
+            .get("AUDIO.BACKEND", asha_config::TypeHint::Str, None, None, None)
+            .as_str()
+            .and_then(BackendMode::resolve)
+            .unwrap_or_else(|| {
+                logger.warn(
+                    "Config warning: AUDIO.BACKEND has an invalid value; using 'legacy' (choices: legacy, native-preferred, native-only)",
+                );
+                BackendMode::Legacy
+            });
+        let policy = resolver
+            .get(
+                "AUDIO.NATIVE_FALLBACK_POLICY",
+                asha_config::TypeHint::Str,
+                None,
+                None,
+                None,
+            )
+            .as_str()
+            .and_then(FallbackPolicy::resolve)
+            .unwrap_or_else(|| {
+                logger.warn(
+                    "Config warning: AUDIO.NATIVE_FALLBACK_POLICY has an invalid value; using 'once' (choices: once, fail)",
+                );
+                FallbackPolicy::Once
+            });
+        let routing_mode = resolver
+            .get("AUDIO.ROUTING_MODE", asha_config::TypeHint::Str, None, None, None)
+            .as_str()
+            .and_then(RoutingMode::resolve)
+            .unwrap_or_else(|| {
+                logger.warn(
+                    "Config warning: AUDIO.ROUTING_MODE has an invalid value; using 'legacy' (choices: legacy, combined, separate)",
+                );
+                RoutingMode::Legacy
+            });
+
+        let make_legacy = {
+            let cmd = pactl_cmd.clone();
+            let protocol = protocol.clone();
+            move || {
+                Box::new(PactlBackend::new(
+                    SubprocessRunner::new(cmd.clone()),
+                    protocol.clone(),
+                )) as Box<dyn RoutingBackend>
+            }
+        };
+        // The native attempt: without the `pipewire` feature the
+        // Selection layer receives the explicit "not compiled in"
+        // Error and applies the fallback policy to it.
+        #[cfg(feature = "pipewire")]
+        let attempt_native = || {
+            asha_audio::pw::NativeBackend::connect()
+                .map(|backend| Box::new(backend) as Box<dyn RoutingBackend>)
+        };
+        #[cfg(not(feature = "pipewire"))]
+        let attempt_native = || {
+            Err(
+                "the native PipeWire backend is not compiled in (asha-app was built without the 'pipewire' feature)"
+                    .to_owned(),
+            )
+        };
+
+        type Factory = Box<dyn Fn() -> Box<dyn RoutingBackend> + Send + Sync>;
+        let legacy_factory = {
+            let cmd = pactl_cmd.clone();
+            let protocol = protocol.clone();
+            Box::new(move || {
+                Box::new(PactlBackend::new(
+                    SubprocessRunner::new(cmd.clone()),
+                    protocol.clone(),
+                )) as Box<dyn RoutingBackend>
+            }) as Factory
+        };
+        let (note, make_backend, native_events, disabled): (SelectionNote, Factory, bool, bool) =
+            match select_backend(mode, policy, make_legacy, attempt_native) {
+                Ok((backend, note)) => {
+                    if note.chosen == "legacy-pactl" {
+                        (note, legacy_factory, false, false)
+                    } else {
+                        // The native backend: one context, shared by
+                        // Every per-side instance the factory hands
+                        // Out.
+                        let handle = backend
+                            .shared_handle()
+                            .expect("the native backend provides shared handles");
+                        let shared = Arc::new(Mutex::new(handle));
+                        let make = Box::new(move || {
+                            shared
+                                .lock()
+                                .unwrap()
+                                .shared_handle()
+                                .expect("the native backend provides shared handles")
+                        }) as Factory;
+                        (note, make, true, false)
+                    }
+                }
+                Err(reason) => {
+                    logger.error(&format!("Audio routing backend refused: {reason}"));
+                    logger.error(
+                        "Audio routing is DISABLED for this session (AUDIO.NATIVE_FALLBACK_POLICY; no automatic retry)",
+                    );
+                    let note = SelectionNote {
+                        chosen: "none",
+                        fell_back_from: Some("native-pipewire"),
+                        reason: Some(reason),
+                    };
+                    (note, legacy_factory, false, true)
+                }
+            };
+
+        // The selection log line (: "clear logging
+        // Identifying the selected backend and fallback reason").
+        match (&note.fell_back_from, &note.reason) {
+            (Some(from), Some(reason)) => logger.info(&format!(
+                "[WIRING] Audio routing backend: {} (fell back from {from}: {reason})",
+                note.chosen
+            )),
+            (None, Some(reason)) => logger.info(&format!(
+                "[WIRING] Audio routing backend: {} ({reason})",
+                note.chosen
+            )),
+            _ => logger.info(&format!(
+                "[WIRING] Audio routing backend: {} (mode {mode:?}, routing {routing_mode:?})",
+                note.chosen
+            )),
+        }
+
+        Arc::new(RoutingWiring {
+            mode,
+            routing_mode,
+            note,
+            make_backend: Arc::new(make_backend),
+            native_events,
+            disabled,
+        })
+    }
+}
+
+// ------------------------------------------------------------- the events
+
+/// The legacy event factory: one `pactl subscribe` listener channel
+/// Per caller (each side of a dual start gets its own copy).
+pub struct SubscriberEvents(pub Arc<PulseSubscriber>);
+
+impl EventSourceFactory for SubscriberEvents {
+    fn source(&self) -> Box<dyn PulseEventSource> {
+        Box::new(self.0.listen())
+    }
+}
+
+/// The native event factory: each caller takes an event source from
+/// The backend's registry listener (the `pactl subscribe`
+/// Replacement).
+pub struct BackendEvents {
+    pub make_backend: Arc<dyn Fn() -> Box<dyn RoutingBackend> + Send + Sync>,
+}
+
+impl EventSourceFactory for BackendEvents {
+    fn source(&self) -> Box<dyn PulseEventSource> {
+        (self.make_backend)()
+            .event_source()
+            .expect("the native backend provides event sources")
+    }
+}
+
+// ------------------------------------------------------- the target registry
+
+/// The two routing targets' identity records (`AUDIO.TARGET1_MODE` /
+/// `AUDIO.TARGET2_MODE`, ). With the default `name` selectors this
+/// Is byte-compatible with the legacy exact-match behavior: an
+/// Unresolved target falls back to the configured name.
+pub struct TargetPair {
+    pub target1: ResolvedTarget,
+    pub target2: ResolvedTarget,
+}
+
+impl TargetPair {
+    pub fn from_resolver(
+        resolver: &asha_config::ConfigResolver,
+        logger: &crate::logging::Logger,
+    ) -> Self {
+        let value = |key: &str, default: &str| {
+            resolver
+                .get(key, asha_config::TypeHint::Str, None, None, None)
+                .as_str()
+                .unwrap_or(default)
+                .to_owned()
+        };
+        let selector = |key: &str| {
+            let text = value(key, "name");
+            match TargetSelector::resolve(&text) {
+                Some(sel) => sel,
+                None => {
+                    logger.warn(&format!(
+                        "Config warning: {key} has an invalid value '{text}'; using 'name' (choices: name, description, default, auto)"
+                    ));
+                    TargetSelector::Name
+                }
+            }
+        };
+        TargetPair {
+            target1: ResolvedTarget::new(
+                selector("AUDIO.TARGET1_MODE"),
+                value("AUDIO.TARGET1", "asha_sink"),
+            ),
+            target2: ResolvedTarget::new(
+                selector("AUDIO.TARGET2_MODE"),
+                value("AUDIO.TARGET2", "bt_sink"),
+            ),
+        }
+    }
+
+    /// Refresh both targets against a live backend snapshot. Returns
+    /// The human-readable resolution notes for the caller to log (the
+    /// Explicit redirect/re-resolution trail).
+    pub fn refresh(&mut self, backend: &mut dyn RoutingBackend) -> Vec<String> {
+        let sinks = backend.list_sinks().unwrap_or_default();
+        let needs_descriptions = matches!(self.target1.selector, TargetSelector::Description)
+            || matches!(self.target2.selector, TargetSelector::Description);
+        let sinks = if needs_descriptions {
+            backend.describe_sinks().unwrap_or(sinks)
+        } else {
+            sinks
+        };
+        let default_sink = backend.default_sink().unwrap_or(None);
+        let mut notes = Vec::new();
+        for (index, target) in [&mut self.target1, &mut self.target2]
+            .into_iter()
+            .enumerate()
+        {
+            let side = index + 1;
+            match target.refresh(&sinks, default_sink.as_deref()) {
+                ResolutionChange::Resolved { name, first: true } => {
+                    notes.push(format!("target{side} resolved to {name:?}"))
+                }
+                ResolutionChange::Resolved { first: false, .. } => {}
+                ResolutionChange::ReResolved { from, to } => {
+                    notes.push(format!("target{side} re-resolved {from:?} -> {to:?}"))
+                }
+                ResolutionChange::Unresolved { reason } => {
+                    notes.push(format!("target{side}: {reason}"))
+                }
+            }
+        }
+        notes
+    }
+
+    /// A sink disappeared: invalidate whichever target resolved to it.
+    pub fn on_sink_removed(&mut self, name: &str) {
+        if self.target1.resolved_name.as_deref() == Some(name) {
+            self.target1.invalidate("sink removed");
+        }
+        if self.target2.resolved_name.as_deref() == Some(name) {
+            self.target2.invalidate("sink removed");
+        }
+    }
+
+    /// The audio server restarted: every runtime id is stale.
+    pub fn on_server_restarted(&mut self) {
+        self.target1.invalidate("audio server restarted");
+        self.target2.invalidate("audio server restarted");
+    }
+
+    /// Substitute the effective target names into the combiner's
+    /// Topology (the sink the loopbacks route into).
+    pub fn apply(&self, comb: &mut Combiner) {
+        comb.sink1.target = self.target1.effective_name();
+        comb.sink2.target = self.target2.effective_name();
+    }
+}
