@@ -1,0 +1,12 @@
+[package]
+name = "asha-mock-bluez"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Reusable mock BlueZ service: the Rust bus-test harness (a private dbus-daemon plus a scriptable org.bluez service) as a library, plus the standalone mock_bluez server for out-of-process integration suites"
+
+[dependencies]
+asha-bluetooth.workspace = true
+zbus.workspace = true
+tokio.workspace = true
+tempfile.workspace = true

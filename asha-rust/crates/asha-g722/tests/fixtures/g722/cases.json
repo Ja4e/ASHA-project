@@ -1,0 +1,77 @@
+[
+ {
+  "name": "silence",
+  "rate": 64000,
+  "chunk_spec": "320"
+ },
+ {
+  "name": "max_amp",
+  "rate": 64000,
+  "chunk_spec": "320"
+ },
+ {
+  "name": "min_amp",
+  "rate": 64000,
+  "chunk_spec": "320"
+ },
+ {
+  "name": "alt_extreme",
+  "rate": 64000,
+  "chunk_spec": "320"
+ },
+ {
+  "name": "alt_low",
+  "rate": 64000,
+  "chunk_spec": "320"
+ },
+ {
+  "name": "impulse",
+  "rate": 64000,
+  "chunk_spec": "320"
+ },
+ {
+  "name": "constant",
+  "rate": 64000,
+  "chunk_spec": "320"
+ },
+ {
+  "name": "prng",
+  "rate": 64000,
+  "chunk_spec": "320"
+ },
+ {
+  "name": "prng_c160",
+  "rate": 64000,
+  "chunk_spec": "160"
+ },
+ {
+  "name": "prng_c64",
+  "rate": 64000,
+  "chunk_spec": "64"
+ },
+ {
+  "name": "prng_mixed",
+  "rate": 64000,
+  "chunk_spec": "320,160,64,480,2"
+ },
+ {
+  "name": "prng_long",
+  "rate": 64000,
+  "chunk_spec": "320"
+ },
+ {
+  "name": "rate_48000",
+  "rate": 48000,
+  "chunk_spec": "320"
+ },
+ {
+  "name": "rate_56000",
+  "rate": 56000,
+  "chunk_spec": "320"
+ },
+ {
+  "name": "rate_64000",
+  "rate": 64000,
+  "chunk_spec": "320"
+ }
+]

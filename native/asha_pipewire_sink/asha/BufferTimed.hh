@@ -1,0 +1,48 @@
+#pragma once
+
+#include "AudioPacket.hh"
+#include "Buffer.hh"
+
+#include <atomic>
+#include <cassert>
+#include <thread>
+
+namespace asha
+{
+
+// Measure the gap between packets if its more than 160ms, then buffer three
+// packets of silence before sending the traffic.
+//
+// Forwarding gate: this algorithm has no queue (single send buffer), so the
+// gate only needs to discard incoming audio at NextBuffer() and skip the
+// silence preload and the send in SendBuffer(). Device::SendAudio()
+// re-checks the gate as a final choke point.
+class BufferTimed: public Buffer
+{
+public:
+   BufferTimed(const std::shared_ptr<DeviceInterface>& d,
+               const std::shared_ptr<ForwardingGate>& gate)
+      :Buffer(d, gate) {}
+   virtual ~BufferTimed() override {}
+
+   virtual RawS16* NextBuffer() override
+   {
+      // While forwarding is held, discard incoming audio instead of handing
+      // the caller a buffer to fill.
+      const GateView view = m_gate->View();
+      if (view.held)
+         return nullptr;
+      m_buffer_generation = view.generation;
+      return &m_buffer;
+   }
+   virtual void SendBuffer() override;
+   virtual void StreamStart() override;
+   virtual void StreamStop() override;
+
+private:
+   RawS16 m_buffer;
+   uint64_t m_stamp = 0;
+   uint64_t m_buffer_generation = 0;
+};
+
+}

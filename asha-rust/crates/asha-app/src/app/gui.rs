@@ -1,0 +1,490 @@
+// SPDX-FileCopyrightText: 2026 Ja4e
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The GTK4 GUI wired onto the application (`app/wiring.py`'s GUI part).
+//!
+//! The GUI is a client of the existing owners, never a second backend:
+//! Devices come from the coordinator, latency application goes through
+//! The single combiner, and manual GATT writes go through the one
+//! Bluetooth manager. `GTK.ENABLED` (or `--gtk-ui`) turns it on; without
+//! It the application runs headless exactly as before.
+
+use std::sync::{Arc, Mutex};
+
+use crate::app::gui_original::resolve_design;
+use asha_bluetooth::gatt::WriteResult;
+use asha_bluetooth::manager::BluetoothManager;
+use asha_core::events::Event;
+use asha_core::{EventBus, Subscription};
+use asha_gui::host::GtkUiHost;
+use asha_gui::{
+    ConnectedDevice, DeviceSource, GattReadiness, GattWriter, GuiModel, GuiServices, GuiSettings,
+    ManualGattController, ManualGattSettings, ManualGattTexts,
+};
+
+use super::*;
+use crate::coordinator::DeviceKind;
+
+/// Everything the running GUI owns (dropped at shutdown).
+pub(super) struct GuiRuntime {
+    pub host: WindowHost,
+    pub controller: Arc<ManualGattController>,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// The active window host: the legacy Rust window or the original
+/// C++-port design. Both carry the SAME lifecycle guarantees —
+/// `open_ui` (re)presents the window, `destroy` tears it down, and a
+/// user close never stops the backend.
+#[derive(Clone)]
+pub enum WindowHost {
+    Legacy(Arc<GtkUiHost>),
+    Original(Arc<asha_gui::original::OriginalHost>),
+}
+
+impl WindowHost {
+    /// (Re)open the window. True when the window is up.
+    pub fn open_ui(&self) -> bool {
+        match self {
+            WindowHost::Legacy(h) => h.open_ui(),
+            // The original host re-feeds the model itself (its
+            // feeder closes over the lifecycle registry).
+            WindowHost::Original(h) => h.open(),
+        }
+    }
+
+    /// Tear the window down (app shutdown; both hosts are safe to
+    /// destroy when the GUI never started).
+    pub fn destroy(&self) {
+        match self {
+            WindowHost::Legacy(h) => h.destroy(),
+            WindowHost::Original(h) => h.destroy(),
+        }
+    }
+
+    /// Repaint the live window from its fed model (a confirmed runtime
+    /// control write). The legacy window refreshes through its own
+    /// event subscriptions; a closed original window stays closed.
+    pub fn refresh(&self) {
+        if let WindowHost::Original(h) = self {
+            h.refresh();
+        }
+    }
+}
+
+struct Devices {
+    coordinator: Arc<Coordinator>,
+}
+
+impl DeviceSource for Devices {
+    fn connected(&self) -> Vec<ConnectedDevice> {
+        let mut devices: Vec<ConnectedDevice> = self
+            .coordinator
+            .devices()
+            .into_iter()
+            .filter(|d| d.connected)
+            .map(|d| ConnectedDevice {
+                mac: d.mac,
+                name: d.name,
+                dtype: match d.kind {
+                    DeviceKind::Primary => "primary".to_owned(),
+                    DeviceKind::Secondary => "secondary".to_owned(),
+                },
+            })
+            .collect();
+        // Stable order for display and for the per-device write order.
+        devices.sort_by(|a, b| {
+            (a.dtype != "primary", &a.name, &a.mac).cmp(&(b.dtype != "primary", &b.name, &b.mac))
+        });
+        devices
+    }
+}
+
+struct Writer {
+    manager: Arc<Mutex<Option<Arc<BluetoothManager>>>>,
+    /// The volume choke point: a confirmed GUI manual write
+    /// Flows into the same sync the coordinator's post-connect write
+    /// Uses (running sink `VOLUME`, next spawn's `--volume`,
+    /// Post-connect re-assert, persisted ASHA.SINK_VOLUME) — the GUI
+    /// Path previously bypassed all of it.
+    volume: Arc<crate::app::volume_sync::VolumeSync>,
+}
+
+impl GattWriter for Writer {
+    fn write_manual_characteristic(
+        &self,
+        mac: &str,
+        uuid: &str,
+        volume: &str,
+        timeout: f64,
+    ) -> Result<bool, String> {
+        let digits = volume
+            .trim()
+            .strip_prefix("0x")
+            .or_else(|| volume.trim().strip_prefix("0X"))
+            .unwrap_or(volume.trim());
+        let byte = u8::from_str_radix(digits, 16)
+            .map_err(|_| format!("invalid volume byte {volume:?}"))?;
+        let manager = self
+            .manager
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| "Bluetooth manager not running".to_owned())?;
+        match manager.write_characteristic(mac, uuid, &[byte], false, Some(timeout)) {
+            WriteResult::Confirmed => {
+                //: the GUI's volume choice now outlives the
+                // Write (it previously never reached the sink sync or
+                // Any persistence).
+                self.volume.applied(byte);
+                Ok(true)
+            }
+            // Indeterminate and definitive failures are both "not
+            // Confirmed"; a manual write is never retried automatically.
+            WriteResult::Uncertain(_) | WriteResult::Failed(_) => Ok(false),
+            WriteResult::NotAvailable(reason) => Err(reason),
+        }
+    }
+
+    fn backend_name(&self) -> String {
+        "RustBluetoothManager".to_owned()
+    }
+}
+
+struct Services {
+    runtime: Arc<RuntimeState>,
+    combiner: Arc<Mutex<Combiner>>,
+    ///: the routing-backend factory (every latency
+    /// Application constructs its backend through it).
+    make_backend: Arc<dyn Fn() -> Box<dyn RoutingBackend> + Send + Sync>,
+    combiner_enabled: bool,
+    events: Arc<EventBus>,
+    devices: Arc<Devices>,
+    controller: Arc<ManualGattController>,
+    latency_defaults: (i64, i64),
+    configured_volume: String,
+    logger: Logger,
+}
+
+impl GuiServices for Services {
+    fn connected_devices(&self) -> Vec<ConnectedDevice> {
+        self.devices.connected()
+    }
+
+    fn latencies(&self) -> (i64, i64) {
+        self.runtime.get_latencies()
+    }
+
+    /// `handle_latency_pair`: both controls together through the one
+    /// Latency consumer. `true` means the consumer accepted the whole
+    /// Pair; it is not confirmation of physical output. With no
+    /// Combiner there is no live latency consumer, so nothing is
+    /// "applied" (the Python contract: never prepublish for it).
+    fn apply_latency_pair(&self, lat1: i64, lat2: i64) -> bool {
+        let previous = self.runtime.get_latencies();
+        // With no combiner there is no live latency consumer, and an
+        // Out-of-range pair is never handed to it.
+        let in_range = (LATENCY_MIN..=LATENCY_MAX).contains(&lat1)
+            && (LATENCY_MIN..=LATENCY_MAX).contains(&lat2);
+        let applied = if self.combiner_enabled && in_range {
+            let result = self.combiner.lock().unwrap().set_latencies(
+                lat1,
+                lat2,
+                (self.make_backend)().as_mut(),
+            );
+            match result {
+                Ok(_) => {
+                    self.runtime.set_latencies(lat1, lat2);
+                    true
+                }
+                Err(reject) => {
+                    self.logger
+                        .error(&format!("Latency pair application failed: {reject:?}"));
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        for (key, old, new) in [
+            ("AUDIO.LAT1", previous.0, lat1),
+            ("AUDIO.LAT2", previous.1, lat2),
+        ] {
+            self.events.publish(&Event::ConfigChanged {
+                key: key.to_owned(),
+                old_value: serde_json::json!(old),
+                new_value: serde_json::json!(new),
+                source: "gtk".to_owned(),
+                applied_live: applied,
+                restart_backend: false,
+            });
+        }
+        self.logger.info(&format!(
+            "Latency pair {}: {previous:?} -> {:?}",
+            if applied {
+                "applied live"
+            } else {
+                "not applied"
+            },
+            (lat1, lat2)
+        ));
+        applied
+    }
+
+    fn latency_defaults(&self) -> (i64, i64) {
+        self.latency_defaults
+    }
+
+    fn configured_gatt_volume(&self) -> String {
+        self.configured_volume.clone()
+    }
+
+    fn gatt_readiness(&self) -> Option<GattReadiness> {
+        Some(self.controller.readiness())
+    }
+}
+
+impl Application {
+    /// Whether the GUI is requested (`GTK.ENABLED`, i.e. `--gtk-ui`).
+    pub(super) fn gui_requested(&self) -> bool {
+        self.config
+            .resolver
+            .get("GTK.ENABLED", asha_config::TypeHint::Bool, None, None, None)
+            .as_bool()
+            .unwrap_or(false)
+    }
+
+    /// Build the manual-GATT controller and the GTK host, subscribe the
+    /// Trigger path and open the window. A GUI that cannot start never
+    /// Stops the ASHA session: the failure is logged and the
+    /// Application continues headless.
+    pub(super) fn start_gui(self: &Arc<Self>) {
+        match self.build_gui() {
+            Ok(runtime) => {
+                runtime.controller.start();
+                //: GTK.DESIGN — the original C++-derived
+                // Window (the default) or the legacy Rust window.
+                // Both share the ONE services backend and the same
+                // Close/reopen guarantees (closing never stops the
+                // Backend; the second instance's SIGUSR1 reopens).
+                let design = crate::app::gui_original::resolve_design(&self.config.resolver);
+                self.logger.info(&format!(
+                    "[GUI] window design: {} (GTK.DESIGN)",
+                    match design {
+                        asha_gui::GtkDesign::Original => "original (C++ port)",
+                        asha_gui::GtkDesign::Legacy => "legacy",
+                    }
+                ));
+                let opened = runtime.host.open_ui();
+                if opened {
+                    self.logger.info("[GUI] GTK4 window opened");
+                } else {
+                    self.logger
+                        .warn("[GUI] the GTK4 window did not open in time; continuing headless");
+                }
+                *self.gui.lock().unwrap() = Some(runtime);
+            }
+            Err(e) => self
+                .logger
+                .error(&format!("[GUI] not started ({e}); continuing headless")),
+        }
+    }
+
+    fn build_gui(self: &Arc<Self>) -> Result<GuiRuntime, String> {
+        let resolver = &self.config.resolver;
+        let settings = GuiSettings::from_resolver(resolver)?;
+        let gatt_settings = ManualGattSettings::from_resolver(resolver)?;
+        let gatt_texts = ManualGattTexts::from_resolver(resolver)?;
+        let devices = Arc::new(Devices {
+            coordinator: Arc::clone(&self.coordinator),
+        });
+        let controller = Arc::new(ManualGattController::new(
+            gatt_settings,
+            gatt_texts,
+            Arc::new(Writer {
+                manager: Arc::clone(&self.manager_slot),
+                volume: Arc::clone(&self.volume_sync),
+            }),
+            Arc::clone(&devices) as Arc<dyn DeviceSource>,
+            Arc::clone(&self.event_bus),
+        ));
+        let services: Arc<dyn GuiServices> = Arc::new(Services {
+            runtime: Arc::clone(&self.runtime),
+            combiner: Arc::clone(&self.combiner),
+            make_backend: Arc::clone(&self.routing.make_backend),
+            combiner_enabled: self.combiner_enabled,
+            events: Arc::clone(&self.event_bus),
+            devices,
+            controller: Arc::clone(&controller),
+            latency_defaults: audio_latencies(resolver),
+            configured_volume: resolver
+                .get(
+                    "GATT.VOLUME_VALUE",
+                    asha_config::TypeHint::Str,
+                    None,
+                    None,
+                    None,
+                )
+                .as_str()
+                .unwrap_or("0xff")
+                .to_owned(),
+            logger: Logger::new("GUI"),
+        });
+        // The original-design latency wiring shares this services
+        // object (cloned before the model consumes it).
+        let services_for_original = Arc::clone(&services);
+        let model = Arc::new(GuiModel::new(
+            settings,
+            services,
+            Arc::clone(&self.event_bus),
+        ));
+        // GTK.DESIGN selects the window the session runs: the legacy
+        // Rust window (with its full subscriptions) or the original
+        // C++-port grid (fed from the lifecycle registry). Both are
+        // driven through the same WindowHost lifecycle.
+        let host = match resolve_design(resolver) {
+            asha_gui::GtkDesign::Legacy => WindowHost::Legacy(Arc::new(GtkUiHost::new(
+                model,
+                &self.event_bus,
+                self.combiner_enabled,
+            ))),
+            asha_gui::GtkDesign::Original => {
+                let lifecycle = Arc::clone(&self.device_lifecycle);
+                let controls = super::gui_original::RuntimeControls::new(
+                    Arc::clone(&self.manager_slot),
+                    Arc::clone(&self.device_lifecycle),
+                    Arc::clone(&self.volume_sync),
+                    Arc::clone(&self.event_bus),
+                    Logger::new("GUI"),
+                    resolver,
+                );
+                let controls_volume = Arc::clone(&controls);
+                let controls_mic = Arc::clone(&controls);
+                let controls_rssi = Arc::clone(&controls);
+                let volume_actions = asha_gui::original::VolumeActions {
+                    commit: Arc::new(move |mac: String, value: i8| {
+                        controls_volume.commit_stream_volume(mac, value)
+                    }),
+                    commit_microphone: Arc::new(move |mac: String, value: u8| {
+                        controls_mic.commit_microphone(mac, value)
+                    }),
+                    commit_rssi: Arc::new(move |value: i64| controls_rssi.commit_rssi(value)),
+                };
+                // The window title follows the same GTK.WINDOW_TITLE
+                // the legacy window uses (the CLI --gtk-window-title
+                // lands there too); the C++ reference's title is the
+                // fallback.
+                let title = resolver
+                    .get(
+                        "GTK.WINDOW_TITLE",
+                        asha_config::TypeHint::Str,
+                        None,
+                        None,
+                        None,
+                    )
+                    .as_str()
+                    .unwrap_or("ASHA Devices")
+                    .to_owned();
+                // GTK.SHOW_LATENCY_CONTROLS (off by default): the
+                // original window stays the pure C++ volume design;
+                // when on, the PYTHON design's latency block is
+                // appended in the SAME window (volume + latency
+                // together), wired to the same latency services the
+                // legacy window's Apply/Reset use.
+                let show_latency = resolver
+                    .get(
+                        "GTK.SHOW_LATENCY_CONTROLS",
+                        asha_config::TypeHint::Bool,
+                        None,
+                        None,
+                        None,
+                    )
+                    .as_bool()
+                    .unwrap_or(false);
+                let latency = show_latency.then(|| {
+                    let services_get = Arc::clone(&services_for_original);
+                    let services_apply = Arc::clone(&services_for_original);
+                    let services_defaults = Arc::clone(&services_for_original);
+                    (
+                        asha_gui::original::LatencyBlock::from_resolver(resolver),
+                        asha_gui::original::LatencyActions {
+                            get: Arc::new(move || services_get.latencies()),
+                            apply: Arc::new(move |lat1, lat2| {
+                                services_apply.apply_latency_pair(lat1, lat2)
+                            }),
+                            defaults: Arc::new(move || services_defaults.latency_defaults()),
+                        },
+                    )
+                });
+                WindowHost::Original(Arc::new(asha_gui::original::OriginalHost::new(
+                    asha_gui::original::OriginalHostConfig {
+                        title,
+                        model_feed: Arc::new(move || super::gui_original::feed_model(&lifecycle)),
+                        latency,
+                        volume: Some(volume_actions),
+                    },
+                )))
+            }
+        };
+
+        // The GUI's ManualGattTrigger feeds the one controller.
+        let controller_for_trigger = Arc::clone(&controller);
+        let trigger = self.event_bus.subscribe("ManualGattTrigger", move |event| {
+            if let Event::ManualGattTrigger { volume, request_id } = event {
+                controller_for_trigger.submit(volume, *request_id);
+            }
+        });
+        // A backend GUI-reopen request (the second instance's SIGUSR1).
+        // The original Python entry logged the received signal in the
+        // Holder before reopening ("... received - reopening GUI"); the
+        // Result line additionally gives process-level evidence that
+        // The window really came back.
+        let host_for_reopen = host.clone();
+        let logger_for_reopen = self.logger;
+        let reopen = self.event_bus.subscribe("GuiReopenRequested", move |_| {
+            let host = host_for_reopen.clone();
+            let logger = logger_for_reopen;
+            // Never open a window from the event dispatch thread.
+            let _ = std::thread::Builder::new()
+                .name("gui-reopen".to_owned())
+                .spawn(move || {
+                    logger.info("[GUI] GUI-reopen signal received - reopening the window");
+                    if host.open_ui() {
+                        logger.info("[GUI] GTK4 window reopened");
+                    } else {
+                        logger.warn("[GUI] the window did not reopen; continuing headless");
+                    }
+                });
+        });
+        // The original window repaints from the fed model after any
+        // runtime control commit (the confirmed value, or the observed
+        // value after a mismatch).
+        let host_for_refresh = host.clone();
+        let refresh = self.event_bus.subscribe("OriginalRefreshRequested", move |_| {
+            host_for_refresh.refresh();
+        });
+        Ok(GuiRuntime {
+            host,
+            controller,
+            _subscriptions: vec![trigger, reopen, refresh],
+        })
+    }
+
+    /// The GUI controller (None headless): paused around backend teardown.
+    pub(super) fn gui_controller(&self) -> Option<Arc<ManualGattController>> {
+        self.gui
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|g| Arc::clone(&g.controller))
+    }
+
+    /// Tear the GUI down: no new manual writes, then the window.
+    pub(super) fn stop_gui(&self) {
+        let runtime = self.gui.lock().unwrap().take();
+        if let Some(runtime) = runtime {
+            runtime.controller.shutdown();
+            runtime.host.destroy();
+        }
+    }
+}

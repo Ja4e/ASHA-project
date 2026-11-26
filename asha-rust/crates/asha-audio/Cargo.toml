@@ -1,0 +1,24 @@
+[package]
+name = "asha-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The audio coordination layer: the packet-loss policy engine, the routing-backend abstraction (legacy pactl + native PipeWire) with the pactl sink-topology state machine and the G.722 codec boundary (port of the Python asha_manager.audio package)"
+
+[features]
+# The native PipeWire routing backend — links the system
+# libpipewire-0.3 through the same vendored `pipewire` crate asha-sink
+# uses. Default OFF: building it needs libpipewire headers, and
+# AUDIO.BACKEND stays `legacy` until the native backend has been
+# implemented AND verified on a machine with a real PipeWire server.
+pipewire = ["dep:pipewire"]
+
+[dependencies]
+asha-g722.workspace = true
+asha-core.workspace = true
+serde.workspace = true
+libc.workspace = true
+pipewire = { version = "0.10", optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true

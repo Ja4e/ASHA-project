@@ -1,0 +1,28 @@
+[package]
+name = "asha-sink-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The native ASHA PipeWire sink binary: the composition root wiring the asha-sink core (gate/aggregator/buffers/G.722 pipelines) to the PipeWire frontend and the BlueZ manager"
+
+[dependencies]
+asha-sink = { workspace = true, features = ["pipewire"] }
+asha-bluetooth = { workspace = true, features = ["side"] }
+asha-protocol = { workspace = true }
+# The log-redaction engine (asha-core::redaction): the
+# sink bridge parses the forwarded ASHA_LOG_REDACT* env triple here,
+# redacts the subscriber's events and the binary's direct elog! lines,
+# and registers the PipeWire node labels at the source.
+asha-core = { workspace = true }
+tokio = { workspace = true }
+libc = { workspace = true }
+# The sink binary's tracing bridge
+# (src/tracing_bridge.rs): installs the process-wide subscriber that
+# mirrors the asha-sink crate's `tracing` diagnostics onto stderr (the
+# PTY the manager reads). Already in the graph transitively via
+# asha-sink; declared directly for the bridge's Subscriber impl.
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,1084 @@
+{
+        "APP": {
+                "COMPATIBILITY": {
+                        "RESERVED": {
+                                "DEFAULT_RETRY_INTERVAL": 0.0,
+                                "MAX_TIMEOUT": "random:600,1200"
+                        },
+                        "SEPARATE_BOOLEAN": false
+                },
+                "HARDWARE_PROFILES": {
+                        "CACHE_ENABLED": true,
+                        "CACHE_PATH": "",
+                        "CONFIG_PATH": "",
+                        "ENABLED": false
+                },
+                "PATHS": {
+                        "CONFIG_ENCODING": "utf-8",
+                        "CONFIG_PATH": "~/.config/asha_manager/config.json"
+                },
+                "SESSION": {
+                        "DEVICES": {
+                                "MAX_DEVICES": 2,
+                                "PRIMARY_DEVICES": [],
+                                "SECONDARY_DEVICES": [],
+                                "SECONDARY_MAX_CONNECTIONS": 0,
+                                "SECONDARY_SINGLE_DEVICE_MAX": 1,
+                                "SECONDARY_SINGLE_DEVICE_MODE": true
+                        },
+                        "MODE": {
+                                "CLEAN_STATE": false,
+                                "DISABLE_ADVERTISEMENT": false,
+                                "DISCONNECT_ON_EXIT": false,
+                                "ENABLE_BLUETOOTH": false,
+                                "LOUDNESS": false,
+                                "MANUAL_PAIRING": false,
+                                "PAIR_MODE": false,
+                                "PRIMARY_ONLY": false,
+                                "RECONNECT": false,
+                                "RESET_ON_FAILURE": false,
+                                "SECONDARY_ONLY": false
+                        }
+                }
+        },
+        "ASHA": {
+                "FORWARDING": {
+                        "HOLD": {
+                                "ENABLED": false,
+                                "ENGAGE": "recovery",
+                                "ON_HOLD_FAILURE": "abort",
+                                "RECONNECT_COOLDOWN": 2.0,
+                                "RELEASE_ON_SHUTDOWN": true,
+                                "REQUEST_TIMEOUT": 5.0,
+                                "RESTART_VIA": "auto",
+                                "SOCKET_PATH": "",
+                                "WORKER_JOIN_TIMEOUT": 3.0
+                        },
+                        "RECOVERY": {
+                                "AUTO_RECOVER": false,
+                                "AUTO_RECOVER_DELAY": 3.0,
+                                "AUTO_RECOVER_MAX_ATTEMPTS": 3
+                        }
+                },
+                "SINK": {
+                        "ARGS": {
+                                "ARGS": [
+                                        "--buffer_algorithm",
+                                        "threaded",
+                                        "--phy2m",
+                                        "--timeout",
+                                        "200"
+                                ],
+                                "EXTRA_ARGS": [],
+                                "WRAPPER_CMD": [
+                                        "stdbuf",
+                                        "-oL"
+                                ]
+                        },
+                        "BUILD": {
+                                "AUTO_SETCAP": false,
+                                "BUILD_LOCK_FILE": "build.lock",
+                                "BUILD_LOCK_PERMS": 384,
+                                "BUILD_TIMEOUT": 1800.0,
+                                "CLONE_TIMEOUT": 600.0,
+                                "CMAKE_ARGS": [
+                                        ".."
+                                ],
+                                "CMAKE_CMD": [
+                                        "cmake"
+                                ],
+                                "CONFIGURE_TIMEOUT": 300.0,
+                                "GIT_CMD": [
+                                        "git",
+                                        "clone"
+                                ],
+                                "GIT_REV_PARSE_CMD": [
+                                        "git",
+                                        "rev-parse",
+                                        "HEAD"
+                                ],
+                                "LOCK_POLL_INTERVAL": 0.1,
+                                "LOCK_TIMEOUT": 300.0,
+                                "MAKE_ARGS": [],
+                                "MAKE_CMD": [
+                                        "make"
+                                ],
+                                "REVISION_TIMEOUT": 30.0,
+                                "SETCAP_CMD": [
+                                        "sudo",
+                                        "/usr/sbin/setcap",
+                                        "cap_net_raw=ep"
+                                ],
+                                "SETCAP_TIMEOUT": 10.0
+                        },
+                        "LIFECYCLE": {
+                                "CRITICAL_RESTART": true,
+                                "FORCE_KILL_SIGNAL": "SIGKILL",
+                                "KILL_EXISTING_DEADLINE": 10.0,
+                                "KILL_POLL_INTERVAL": 0.2,
+                                "KILL_RETRY_COUNT": 10,
+                                "KILL_SETTLE_DELAY": 1.0,
+                                "PERSIST_ON_EXIT": false,
+                                "POST_SIGKILL_WAIT_TIMEOUT": 2.0,
+                                "RESTART_ON_CRITICAL": true,
+                                "RESTART_SINK_MIN_PAUSE_SECONDS": 30.0,
+                                "RESTART_SINK_ON_STREAMING_TRANSITION": false,
+                                "SHUTDOWN_GRACE_TIMEOUT": 5.0,
+                                "SHUTDOWN_SIGNAL": "SIGINT",
+                                "SUPPRESS_RESTART_DURING_PARTIAL_RESTART": true,
+                                "TERMINATE_GRACE": 1.0,
+                                "TERMINATE_POLL": 0.1,
+                                "TERMINATE_SIGNAL": "SIGTERM",
+                                "TERMINATE_WAIT_TIMEOUT": 3.0,
+                                "TIMEOUT_TEARDOWN": true
+                        },
+                        "PARSER": {
+                                "CONNECTED_FALSE_MARKER": "Connected: false",
+                                "CRIT_PATTERN": "(Connected: false|Assertion !m_sock|InProgress|NoReply|Timeout was reached|Failed: Not connected|Removing Sink)",
+                                "DECODE_ERRORS": "ignore",
+                                "ENCODING": "utf-8",
+                                "LINE_DELIM": "\n",
+                                "PARSER_MAX_BUF_SIZE": 65536,
+                                "PAUSED_MARKER": "PAUSED",
+                                "RAW_MIRROR_DECODE_ERRORS": "replace",
+                                "READY_MARKER": "Properties read callback",
+                                "READY_PATTERN": "(Connection Ready Callback Set|Properties read callback)",
+                                "REMOVE_MARKER": "Removing bluetooth device",
+                                "REMOVE_PATTERN": "Removing bluetooth device\\s+(.+)",
+                                "RING_MARKER": "Ring Occupancy:",
+                                "RING_PATTERN": "Ring Occupancy:\\s*(\\d+)\\s+High:\\s*(\\d+)\\s+Ring Dropped:\\s*(\\d+)\\s+Total:\\s*(\\d+)\\s+Adapter Dropped:\\s*(\\d+)\\s+Total:\\s*(\\d+)\\s+Silence:\\s*(\\d+)\\s+Total:\\s*(\\d+)(?:\\s+Rssi:\\s*(\\d+),\\s*(\\d+))?",
+                                "STATE_MARKER": "on_change_state",
+                                "STATE_NEW_PREFIX": "new: ",
+                                "STREAMING_MARKER": "STREAMING"
+                        },
+                        "PROCESS": {
+                                "ASHA_MONITOR_LIFECYCLE_JOIN_TIMEOUT": 5.0,
+                                "ASHA_MONITOR_READ_BUF_SIZE": 4096,
+                                "ASHA_MONITOR_SELECT_TIMEOUT": 0.5,
+                                "CLOSE_FDS": true,
+                                "DRAIN_SELECT_CAP": 0.2,
+                                "READER_DRAIN_TIMEOUT": 8.0,
+                                "READER_THREAD_JOIN_TIMEOUT": 2.0,
+                                "USE_PROCESS_GROUP": true,
+                                "USE_PTY": true
+                        },
+                        "SILENCE": {
+                                "FOREVER": false,
+                                "HOLD_SECONDS": 30.0
+                        },
+                        "SOURCE": {
+                                "AUTO_BUILD": false,
+                                "BUILD_SUBDIR": "build",
+                                "CLONE_DIR": "~/asha_pipewire_sink",
+                                "EXECUTABLE_CANDIDATES": [
+                                        "asha-sink-app",
+                                        "asha_pipewire_sink",
+                                        "asha"
+                                ],
+                                "EXECUTABLE_NAME": "asha_pipewire_sink",
+                                "EXPECTED_COMMIT": "",
+                                "INTERNAL_DIR": "~/.local/share/asha_manager/asha_pipewire_sink",
+                                "REPO_URL": "https://github.com/thewierdnut/asha_pipewire_sink.git",
+                                "SINK_SOURCE": "external",
+                                "SOURCE_COMMIT_FILE": "VENDORED_COMMIT",
+                                "SOURCE_DIR": "native/asha_pipewire_sink",
+                                "TARGET_DIR": "",
+                                "VERIFY_COMMIT": true
+                        },
+                        "STARTUP": {
+                                "READ_BUF_SIZE": 1024,
+                                "SELECT_TIMEOUT": 0.1,
+                                "STARTUP_DELAY": 0.5,
+                                "STARTUP_READY_MARKER": "",
+                                "STARTUP_READY_TIMEOUT": 10.0
+                        }
+                },
+                "STREAM": {
+                        "CONTROL": {
+                                "AUDIO_STATUS_ID": "38663f1a-e711-4cac-b641-326b56404837",
+                                "AUDIO_TYPE": 3,
+                                "CODEC": 1,
+                                "CONTROL_ID": "f0d4de7e-4a88-476c-9d9f-1937b0996cc0",
+                                "ENABLED": false,
+                                "OPCODE_START": 1,
+                                "OPCODE_STOP": 2,
+                                "OTHER_STATE": "auto",
+                                "RECOVERY": {
+                                        "RESTART_AFTER_STOP": false,
+                                        "RESTART_ON_STREAMING_TO_PAUSED": false
+                                },
+                                "REPORT_STATE_EVENTS": true,
+                                "RETRIGGER_AFTER_RECONNECT": false,
+                                "START_DISPATCH_ENABLED": true,
+                                "STOP_DISPATCH_ENABLED": true,
+                                "STOP_FLAG_REARM": "per-pause-episode",
+                                "STOP_MIN_PAUSE_SECONDS": 30.0,
+                                "WORKER_JOIN_TIMEOUT": 5.0,
+                                "WRITE_TIMEOUT": 10.0
+                        },
+                        "READINESS": {
+                                "READY_MODE": "events",
+                                "READY_POLL_INTERVAL": 0.25,
+                                "READY_TIMEOUT": 20.0,
+                                "TIMEOUT_QS": 30
+                        },
+                        "RECOVERY": {
+                                "START_DELAY_S": 0.5,
+                                "START_ENABLED": true,
+                                "START_MAX_RETRIES": 3,
+                                "START_ON_UNCERTAIN": "never",
+                                "START_UNLIMITED": false,
+                                "STOP_DELAY_S": 0.5,
+                                "STOP_ENABLED": true,
+                                "STOP_MAX_RETRIES": 3,
+                                "STOP_ON_UNCERTAIN": "never",
+                                "STOP_UNLIMITED": false
+                        }
+                },
+                "VOLUME": {
+                        "ENCODING": {
+                                "VOLUME_BYTE_BASE": 16,
+                                "VOLUME_BYTE_FORMAT": "0x%02X",
+                                "VOLUME_BYTE_MODULUS": 256,
+                                "VOLUME_BYTE_SIGN_BOUNDARY": 128
+                        },
+                        "GATT": {
+                                "PER_DEVICE_VOLUME": true,
+                                "VOLUME_SEC_VALUE": "0xff",
+                                "VOLUME_VALUE": "0xff"
+                        },
+                        "SINK": {
+                                "SINK_VOLUME": -64,
+                                "STARTUP_ENABLED": true,
+                                "STARTUP_VALUE": "0xC0"
+                        },
+                        "START_PAYLOAD": {
+                                "VOLUME": "0x00",
+                                "VOLUME_BASE": 16
+                        }
+                }
+        },
+        "AUDIO": {
+                "BACKEND": {
+                        "FALLBACK_POLICY": "once",
+                        "MODE": "legacy"
+                },
+                "LATENCY": {
+                        "LAT1": 34,
+                        "LAT2": 0,
+                        "RESET_LATENCY_ON_RECONNECT": false
+                },
+                "PACKET_LOSS": {
+                        "AFFECT_SINK": "asha",
+                        "COOLDOWN": "random:2.0,4.0",
+                        "DETECTION_MODE": "drift_spike",
+                        "DRIFT_LIMIT": 6,
+                        "ENABLED": false,
+                        "HISTORY_SIZE": 50,
+                        "MAX_LATENCY": 200,
+                        "RECONNECT_LOSS_COUNT": 3,
+                        "RECONNECT_ON_LOSS": false,
+                        "RECONNECT_WHEN_MAXED_OUT": false,
+                        "RESET_ON_MANUAL_ADJUST": true,
+                        "RESET_ON_RECONNECT": true,
+                        "SPIKE_COUNT": 2,
+                        "SPIKE_THRESHOLD": 20,
+                        "STEP": 5,
+                        "SUSTAINED_LOSS_SECONDS": 5.0,
+                        "THRESHOLD": 3
+                },
+                "ROUTING": {
+                        "CHAN1": "both",
+                        "CHAN2": "both",
+                        "CHANNEL_MAP_LEFT": "front-left,front-left",
+                        "CHANNEL_MAP_RIGHT": "front-right,front-right",
+                        "COMB": "combined_asha",
+                        "DEFAULT_SINK_TTL": 0,
+                        "DESC1": "ASHA Null",
+                        "DESC2": "BT Null",
+                        "DESC3": "Combined",
+                        "ENABLED": true,
+                        "JOIN_TIMEOUT": "random:1.5,3.0",
+                        "LOOPBACK_VOLUME": "",
+                        "MODE": "legacy",
+                        "MODULE_COMBINE_SINK": "module-combine-sink",
+                        "MODULE_LOOPBACK": "module-loopback",
+                        "MODULE_NULL_SINK": "module-null-sink",
+                        "MONITOR_INTERVAL": "random:0.8,1.5",
+                        "PACTL_CMD": "pactl",
+                        "PACTL_GET_DEFAULT_SINK": [
+                                "get-default-sink"
+                        ],
+                        "PACTL_GET_SINK_VOLUME": [
+                                "get-sink-volume"
+                        ],
+                        "PACTL_LIST_SHORT_MODULES": [
+                                "list",
+                                "short",
+                                "modules"
+                        ],
+                        "PACTL_LIST_SHORT_SINKS": [
+                                "list",
+                                "short",
+                                "sinks"
+                        ],
+                        "PACTL_LOAD_MODULE": [
+                                "load-module"
+                        ],
+                        "PACTL_SET_DEFAULT_SINK": [
+                                "set-default-sink"
+                        ],
+                        "PACTL_SET_SINK_VOLUME": [
+                                "set-sink-volume"
+                        ],
+                        "PACTL_SINK_PARAM_CHANNEL_MAP": "channel_map",
+                        "PACTL_SINK_PARAM_DESCRIPTION": "device.description",
+                        "PACTL_SINK_PARAM_LATENCY_MSEC": "latency_msec",
+                        "PACTL_SINK_PARAM_SINK": "sink",
+                        "PACTL_SINK_PARAM_SINK_NAME": "sink_name",
+                        "PACTL_SINK_PARAM_SLAVES": "slaves",
+                        "PACTL_SINK_PARAM_SOURCE": "source",
+                        "PACTL_SINK_PARAM_SOURCE_MONITOR_SUFFIX": ".monitor",
+                        "PACTL_SINK_PARAM_VOLUME": "volume",
+                        "PACTL_SINK_PARAM_VOLUME_SUFFIX": "%",
+                        "PACTL_UNLOAD_MODULE": [
+                                "unload-module"
+                        ],
+                        "RECONCILE_INTERVAL": 30.0,
+                        "SINK1": "asha_null",
+                        "SINK2": "bt_null",
+                        "SINK_POLL_INTERVAL": "random:0.3,0.7",
+                        "SINK_TTL": "random:1.5,3.0",
+                        "SINK_WAIT_TIMEOUT": "random:15.0,25.0",
+                        "START_CONCURRENT": true,
+                        "START_MIN_SIDES": 1,
+                        "TARGET1": "asha_sink",
+                        "TARGET1_MODE": "name",
+                        "TARGET2": "bt_sink",
+                        "TARGET2_MODE": "name",
+                        "VOLUME_PERCENT": "Volume:.*?(\\d+)%",
+                        "ZOMBIE_CLEANUP_INTERVAL": 30.0,
+                        "ZOMBIE_RECONCILE_INTERVAL": 30.0
+                }
+        },
+        "BLUETOOTH": {
+                "ADAPTER": {
+                        "PATH": {
+                                "ADAPTER_IFACE": "org.bluez.Adapter1",
+                                "ADAPTER_PATH": "/org/bluez/hci0",
+                                "DEFAULT_ADAPTER": "hci0",
+                                "SYSFS_ADAPTER_DIR": "/sys/class/bluetooth"
+                        },
+                        "POWER": {
+                                "ADAPTER_PROPERTY_TIMEOUT": 2.0,
+                                "COMMAND_TIMEOUT": 30.0,
+                                "HELPER_LOCALE": "C",
+                                "INIT_COMMANDS": [
+                                        [
+                                                "rfkill",
+                                                "unblock",
+                                                "bluetooth"
+                                        ],
+                                        [
+                                                "bluetoothctl",
+                                                "power",
+                                                "on"
+                                        ]
+                                ],
+                                "INIT_POLL_INTERVAL": 1.0,
+                                "INIT_POWERED_TIMEOUT": 30.0,
+                                "PERMISSION_ERROR_MARKERS": [
+                                        "permission denied",
+                                        "operation not permitted",
+                                        "access denied",
+                                        "interactive authentication required",
+                                        "authentication is required",
+                                        "not authorized",
+                                        "not permitted"
+                                ],
+                                "POWERED_ON_MARKER": "Powered: yes",
+                                "POWER_CONTROL": false,
+                                "POWER_OFF_CMD": [
+                                        "bluetoothctl",
+                                        "power",
+                                        "off"
+                                ],
+                                "POWER_OFF_TIMEOUT": 5.0,
+                                "PROPERTY_CALL_TIMEOUT": 2.0,
+                                "RFKILL_SYSFS_DIR": "/sys/class/rfkill",
+                                "RFKILL_UNBLOCK_CMD": [
+                                        "rfkill",
+                                        "unblock",
+                                        "bluetooth"
+                                ],
+                                "SERVICE_ACTIVE_STATES": [
+                                        "active"
+                                ],
+                                "SERVICE_STARTABLE_EXIT_CODES": [
+                                        0,
+                                        3
+                                ],
+                                "SERVICE_STARTABLE_STATES": [
+                                        "inactive",
+                                        "failed"
+                                ],
+                                "SERVICE_START_CMD": [
+                                        "systemctl",
+                                        "--no-ask-password",
+                                        "start",
+                                        "bluetooth.service"
+                                ],
+                                "SERVICE_STATUS_CMD": [
+                                        "systemctl",
+                                        "is-active",
+                                        "bluetooth.service"
+                                ],
+                                "SERVICE_TRANSITION_STATES": [
+                                        "activating",
+                                        "reloading"
+                                ],
+                                "SHOW_CMD": "show"
+                        }
+                },
+                "ADVERTISEMENT": {
+                        "ADVERTISEMENT_TIMEOUT": 10.0,
+                        "AD_IFACE": "org.bluez.LEAdvertisement1",
+                        "AD_INCLUDES": [
+                                "tx-power"
+                        ],
+                        "AD_INTERFACE_WAIT_TIMEOUT": 5.0,
+                        "AD_LEGACY_ADVERTISING": true,
+                        "AD_LOCAL_NAME": "ASHA Stream",
+                        "AD_MANAGER_IFACE": "org.bluez.LEAdvertisingManager1",
+                        "AD_PATH_BASE": "/org/bluez/example/advertisement",
+                        "AD_THREAD_JOIN_TIMEOUT": 2.0,
+                        "AD_TYPE": "peripheral"
+                },
+                "CONNECTION": {
+                        "ATTEMPT": {
+                                "ALLOW_MAC_REPLACEMENT": true,
+                                "ALREADY_CONNECTED_MARKER": "already connected",
+                                "AUDIO_START_MIN_PRIMARY": 1,
+                                "AUDIO_START_MIN_SECONDARY": 1,
+                                "AUDIO_START_POOL_SIZE": 1,
+                                "CONNECT_ASYNC_TIMEOUT_BUFFER": 2.0,
+                                "CONNECT_ATTEMPT_TIMEOUT": "random:25.0,45.0",
+                                "CONNECT_FAILURE_COOLDOWN": 30.0,
+                                "CONNECT_FAILURE_COOLDOWN_THRESHOLD": 1,
+                                "CONNECT_FAILURE_HISTORY_MAX": 512,
+                                "CONNECT_MARKER": "Connection successful",
+                                "CONNECT_MAX_RETRIES": 2,
+                                "CONNECT_PROC_KILL_WAIT": 0.4,
+                                "CONNECT_RAW_SNIPPET_CHARS": 120,
+                                "CONNECT_SEMAPHORE_TIMEOUT": 5.0,
+                                "CONNECT_WORKER_POOL_SIZE": 4,
+                                "DBUS_PROBE_TIMEOUT": 1.0,
+                                "DEVICE_NOT_AVAILABLE_MARKER": "not available",
+                                "ENABLE_ASYNC_LOOP": true,
+                                "FIRST_ATTEMPT_NO_DELAY": true,
+                                "IN_PROGRESS_MARKER": "org.bluez.Error.InProgress",
+                                "MAX_CONCURRENT_CONNECT_ATTEMPTS": 2,
+                                "POST_CONNECT_POOL_SIZE": 4,
+                                "PRE_CONNECT_DELAY": "random:1.5,2.5",
+                                "PRE_CONNECT_POLL_INTERVAL": 0.05,
+                                "RECONNECT_POOL_MAX_WORKERS": 4,
+                                "RETRY_DELAY": "random:0.4,1.0"
+                        },
+                        "DELAY": {
+                                "APPLY_TO": "all",
+                                "CONNECTION_ENABLED": false,
+                                "CONNECTION_SECONDS": 5.0,
+                                "ONLY_AFTER_BOTH": true,
+                                "RESET_AFTER_DISCONNECT": true
+                        },
+                        "MONITOR": {
+                                "ACTIVE_SLEEP": 10.0,
+                                "CHECK_TTL": 5.0,
+                                "CONNECTED_MARKER": "Connected: yes",
+                                "CONNECTED_NOT_MARKER": "Connected: no",
+                                "ENABLED": false,
+                                "IDLE_SLEEP": 1.0,
+                                "JOIN_TIMEOUT": 5.0,
+                                "LOSS_CONFIRMATION_CHECKS": 2,
+                                "VERIFY_CONNECTED_CMD": "info"
+                        },
+                        "RECONNECT": {
+                                "APPLY_GATT_ON_RECONNECT": true,
+                                "ASYNC_TIMEOUT_BUFFER": 5.0,
+                                "PARTIAL_RESTART_CLEAR_DEVICES": true,
+                                "PARTIAL_RESTART_CLEAR_PROCESSED": true,
+                                "SECONDARY_BACKOFF_MULTIPLIER": 1.5,
+                                "SECONDARY_ENABLED": true,
+                                "SECONDARY_INITIAL_DELAY": 5.0,
+                                "SECONDARY_MAX_ATTEMPTS": 10,
+                                "SECONDARY_MAX_DELAY": 60.0,
+                                "SECONDARY_MODE": "incremental",
+                                "SECONDARY_RETRY_ATTEMPTS": 2,
+                                "TOTAL_TIMEOUT": 30.0
+                        },
+                        "REMOVAL": {
+                                "DISCONNECT_CMD": "disconnect",
+                                "ON_ASHA_FAILURE": false,
+                                "ON_CONNECT_FAILURE": false,
+                                "ON_EXIT": false,
+                                "ON_RETRY_EXHAUSTED": false,
+                                "ON_UNEXPECTED_DISCONNECT": false,
+                                "REMOVE_CMD": "remove",
+                                "REMOVE_ON_TIMEOUT": false
+                        }
+                },
+                "CONTROLLER": {
+                        "RECOVERY": {
+                                "FAILURE_THRESHOLD": 3,
+                                "MAX_RESTARTS": 0,
+                                "POLL_INTERVAL": 0.1,
+                                "RESTART_ENABLED": false,
+                                "STATE_TIMEOUT": 10.0,
+                                "UNBLOCK_ON_FAILURE": false,
+                                "UNBLOCK_ON_LATE_CANCEL": false
+                        },
+                        "RFKILL": {
+                                "BUSCTL_COMMAND": [
+                                        "busctl"
+                                ],
+                                "COMMAND_TIMEOUT": 5.0,
+                                "GDBUS_COMMAND": [
+                                        "gdbus"
+                                ],
+                                "GNOME_AIRPLANE_PROPERTY": "BluetoothAirplaneMode",
+                                "GNOME_PROPERTIES_IFACE": "org.freedesktop.DBus.Properties",
+                                "GNOME_RFKILL_IFACE": "org.gnome.SettingsDaemon.Rfkill",
+                                "GNOME_RFKILL_PATH": "/org/gnome/SettingsDaemon/Rfkill",
+                                "GNOME_RFKILL_SERVICE": "org.gnome.SettingsDaemon.Rfkill",
+                                "OFF_ON_EXIT": false,
+                                "RFKILL_DEVICE": "/dev/rfkill"
+                        }
+                },
+                "DBUS": {
+                        "ADDRESS_PARSE_WINDOW": 200,
+                        "ASYNC_WIRE_BUDGET_FRACTION": 0.8,
+                        "ASYNC_WIRE_TIMEOUT_CAP": 10.0,
+                        "CACHE_MAX_SIZE": 64,
+                        "CALL_TIMEOUT": 15.0,
+                        "CONNECT_PATH_RESOLVE_ATTEMPTS": 2,
+                        "CONNECT_PROXY_MARGIN": 5.0,
+                        "CONNECT_TIMEOUT": 30.0,
+                        "CONNECT_UNKNOWN_OUTCOME_ERRORS": [
+                                "org.freedesktop.DBus.Error.NoReply",
+                                "org.freedesktop.DBus.Error.Timeout",
+                                "org.bluez.Error.InProgress"
+                        ],
+                        "DEVICE_IFACE": "org.bluez.Device1",
+                        "DEVICE_PATH_FMT": "/org/bluez/%s/dev_%s",
+                        "GATT_CHAR_IFACE": "org.bluez.GattCharacteristic1",
+                        "GATT_READ_TIMEOUT_ERROR_SUFFIXES": [
+                                "NoReply",
+                                "Timeout",
+                                "TimedOut"
+                        ],
+                        "GATT_READ_UNSUPPORTED_ERROR_SUFFIXES": [
+                                "NotSupported"
+                        ],
+                        "GATT_SERVICE_IFACE": "org.bluez.GattService1",
+                        "INTERFACE_WAIT_POLL_INTERVAL": 0.01,
+                        "INTERFACE_WAIT_TIMEOUT": 5.0,
+                        "MAINLOOP_START_DELAY": 0.05,
+                        "MISSING_OBJECT_ERROR_MARKERS": [
+                                "UnknownObject"
+                        ],
+                        "OBJECT_MANAGER_IFACE": "org.freedesktop.DBus.ObjectManager",
+                        "PATH_LOG_DEVICE_LIMIT": 6,
+                        "PATH_MISS_LOG_INTERVAL": 30.0,
+                        "PATH_NEG_TTL": 10.0,
+                        "PROPERTIES_IFACE": "org.freedesktop.DBus.Properties",
+                        "PROP_BUSCTL_COMMAND": [
+                                "busctl"
+                        ],
+                        "PROP_DBUS_SEND_COMMAND": [
+                                "dbus-send"
+                        ],
+                        "PROP_GDBUS_COMMAND": [
+                                "gdbus"
+                        ],
+                        "PROP_READ_TIMEOUT": 1.5,
+                        "PROP_SNIPPET_CHARS": 200,
+                        "PROP_SWEEP_RETRY_SECS": 5.0,
+                        "PROP_TOOL_ORDER": [
+                                "busctl",
+                                "dbus-send",
+                                "gdbus"
+                        ],
+                        "SERVICE_NAME": "org.bluez",
+                        "SHORT_UUID_PATTERN": "^[0-9a-f]{4}$",
+                        "STALE_OBJECT_ERROR_MARKERS": [
+                                "DoesNotExist"
+                        ],
+                        "STARTUP_POLL_INTERVAL": 0.2,
+                        "STARTUP_PROXY_MARGIN": 10.0,
+                        "STARTUP_TIMEOUT": 20.0,
+                        "TRACE": "",
+                        "USE_DBUS": false,
+                        "UUID_BASE_FMT": "0000%s-0000-1000-8000-00805f9b34fb",
+                        "WORKER_JOIN_TIMEOUT": 5.0
+                },
+                "DISCOVERY": {
+                        "BLACKLIST": {
+                                "NAME_SUBSTRINGS": [
+                                        "Example Hearing Aid DFU"
+                                ]
+                        },
+                        "ENUMERATION": {
+                                "DEVICES_COMMAND": "devices",
+                                "DEVICE_PATTERN": "^Device (([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}) (.*)$",
+                                "FETCH_WAIT_TIMEOUT": 10.0,
+                                "NEGATIVE_TTL": 2.0,
+                                "TTL": 5.0
+                        },
+                        "FILTERS": {
+                                "DFU_PATTERN": "(?i)\\bDFU\\b",
+                                "FILTER_DFU": true,
+                                "MAC_PATTERN": "^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$",
+                                "PRIORITY_PRIMARY": true
+                        },
+                        "SCAN": {
+                                "CHG_PATTERN": "^\\[CHG\\] Device (([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}) Name: (.*)$",
+                                "COMMAND": "scan on",
+                                "DBUS_POLL_INTERVAL": 2.0,
+                                "DECODE_ERRORS": "ignore",
+                                "DISCOVERY_IN_PROGRESS_ERRORS": [
+                                        "org.bluez.Error.InProgress"
+                                ],
+                                "DISCOVERY_TIMEOUT": 5.0,
+                                "DISCOVERY_VERIFY_STOPPED_SIGNAL": true,
+                                "ENCODING": "utf-8",
+                                "LINE_DELIM": "\n",
+                                "MAX_LINE_CHARS": 0,
+                                "NEW_PATTERN": "^\\[NEW\\] Device (([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}) (.*)$",
+                                "POLL_DEVICES_ENABLED": true,
+                                "POLL_INTERVAL": 2.0,
+                                "PROCESSED_TTL": 0.0,
+                                "RESTART_DELAY": 1.0,
+                                "SCANNER_MAX_PROCESSED_SIZE": 1000,
+                                "SCANNER_PROC_WAIT_TIMEOUT": 2.0,
+                                "SCANNER_READ_BUF_SIZE": 4096,
+                                "SCANNER_SELECT_TIMEOUT": 0.5,
+                                "SCAN_THREAD_JOIN_TIMEOUT": 5.0,
+                                "WRAPPER_CMD": [
+                                        "stdbuf",
+                                        "-oL"
+                                ]
+                        }
+                },
+                "GATT": {
+                        "CHARACTERISTIC": {
+                                "VOLUME_ID": "00e4ca9e-ab14-41e4-8823-f9e70c7e91df",
+                                "VOLUME_SEC_ID": "00e4ca9e-ab14-41e4-8823-f9e70c7e91df"
+                        },
+                        "RETRY": {
+                                "VOLUME_DELAY_S": 0.5,
+                                "VOLUME_ENABLED": false,
+                                "VOLUME_MAX_RETRIES": 0,
+                                "VOLUME_ON_UNCERTAIN": "never",
+                                "VOLUME_UNLIMITED": false
+                        },
+                        "TRANSPORT": {
+                                "SERVICES_RESOLVED_POLL_INTERVAL": 0.2,
+                                "SERVICES_RESOLVED_TIMEOUT": "",
+                                "SERVICES_RESOLVED_UUID_HINT": "0000fdf0-0000-1000-8000-00805f9b34fb"
+                        },
+                        "TRIGGER": {
+                                "ALLOW": true,
+                                "FREQUENCY_INT": 3,
+                                "TRIGGER_DURATION": 0.3,
+                                "TRIGGER_MODE": "increment"
+                        },
+                        "WRITE": {
+                                "BATCH_PER_CALL_TIMEOUT": "random:2.0,4.0",
+                                "BATCH_TIMEOUT": 15.0,
+                                "BLUETOOTHCTL_TIMEOUT": 10.0,
+                                "ECHO_TIMEOUT": "random:4.0,6.0",
+                                "FAIL_LOG_EXCERPT_CHARS": 300,
+                                "FAIL_MARKERS": [
+                                        "failed to write",
+                                        "not connected",
+                                        "unable to connect",
+                                        "failed to connect",
+                                        "connection refused",
+                                        "operation failed"
+                                ],
+                                "GATT_METHOD": "echo",
+                                "GATT_SELECT_TIMEOUT": "random:0.5,1.5",
+                                "GATT_TIMEOUT": "random:6.0,10.0",
+                                "GATT_UUID_LONG_PATTERN": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                                "GATT_UUID_SHORT_PATTERN": "^[0-9a-fA-F]{4}$",
+                                "GATT_VALUE_PATTERN": "^(0[xX])?[0-9a-fA-F]+$",
+                                "GATT_WRITE_TIMEOUT": "random:2.0,4.0",
+                                "MARKER_PREFIX": "__ASHA_GATT_WRITE_OK_",
+                                "MAX_CONCURRENT": 3,
+                                "WRITE_DELAY": "random:0.05,0.15",
+                                "WRITE_SUCCESS_MARKER": "Write successful"
+                        }
+                },
+                "PAIRING": {
+                        "AGENT": {
+                                "AGENT": false,
+                                "AGENT_AUTO_AUTHORIZE": true,
+                                "AGENT_CANCEL_ERROR": "org.bluez.Error.Canceled",
+                                "AGENT_CAPABILITY": "NoInputNoOutput",
+                                "AGENT_IFACE": "org.bluez.Agent1",
+                                "AGENT_MANAGER_IFACE": "org.bluez.AgentManager1",
+                                "AGENT_MANAGER_PATH": "/org/bluez",
+                                "AGENT_OFF_CMD": [
+                                        "bluetoothctl",
+                                        "agent",
+                                        "off"
+                                ],
+                                "AGENT_PATH": "/org/asha_manager/agent",
+                                "AGENT_PROCEED_ON_FAILURE": false,
+                                "AGENT_PROXY_TIMEOUT": 10.0,
+                                "AGENT_WIRE_TIMEOUT": 5.0,
+                                "NORMAL_AGENT_CMD": [
+                                        "bluetoothctl",
+                                        "agent",
+                                        "on"
+                                ],
+                                "PAIRABLE_OFF_CMD": [
+                                        "bluetoothctl",
+                                        "pairable",
+                                        "off"
+                                ],
+                                "PAIRABLE_ON_CMD": [
+                                        "bluetoothctl",
+                                        "pairable",
+                                        "on"
+                                ],
+                                "PAIR_INIT_COMMANDS": [
+                                        [
+                                                "bluetoothctl",
+                                                "discoverable",
+                                                "on"
+                                        ],
+                                        [
+                                                "bluetoothctl",
+                                                "agent",
+                                                "KeyboardDisplay"
+                                        ]
+                                ]
+                        },
+                        "HOUSEKEEPING": {
+                                "BONDED_MARKER": "Bonded: yes",
+                                "DISABLE_DISCOVERABLE_MODE": "all",
+                                "DISCOVERABLE_OFF_MARKER": "Discoverable: no",
+                                "HK_SETTLE": 0.4,
+                                "PAIRABLE_OFF_MARKER": "Pairable: no",
+                                "PAIRED_MARKER": "Paired: yes",
+                                "PAIR_BEFORE_CONNECT": false,
+                                "PAIR_PROXY_MARGIN": 5.0,
+                                "PAIR_TIMEOUT": 10.0,
+                                "PAIR_TIMEOUT_ERROR_MARKERS": [
+                                        "NoReply"
+                                ],
+                                "PAIR_TRUST_ALL": true,
+                                "PAIR_TRUST_MACS": [],
+                                "PAIR_UNKNOWN_STATE_POLICY": "fail_closed",
+                                "TRUSTED_MARKER": "Trusted: yes"
+                        },
+                        "MANUAL": {
+                                "INITIAL_DELAY": 3.54,
+                                "LOCK_POLL_INTERVAL": 0.1,
+                                "MANUAL_PAIR_ABORT_DETAIL": "le-connection-abort-by-local",
+                                "MANUAL_PAIR_ABORT_ERROR": "org.bluez.Error.Failed",
+                                "MANUAL_PAIR_PROXY_TIMEOUT": 65.0,
+                                "MANUAL_PAIR_REJECTED_ERRORS": [
+                                        "org.bluez.Error.AuthenticationRejected",
+                                        "org.bluez.Error.AuthenticationCanceled",
+                                        "org.bluez.Error.AuthenticationFailed",
+                                        "org.bluez.Error.AuthenticationTimeout",
+                                        "org.bluez.Error.NotReady",
+                                        "org.bluez.Error.NotSupported",
+                                        "org.bluez.Error.AlreadyExists",
+                                        "org.freedesktop.DBus.Error.UnknownObject"
+                                ],
+                                "MANUAL_PAIR_RETRYABLE_ERRORS": [
+                                        "org.bluez.Error.ConnectionAttemptFailed"
+                                ],
+                                "MANUAL_PAIR_WIRE_TIMEOUT": 60.0
+                        }
+                },
+                "SCAN": {
+                        "RECONCILE_INTERVAL": 30.0
+                },
+                "TRANSPORT": {
+                        "BLUETOOTHCTL": {
+                                "COMMAND": {
+                                        "BLUETOOTHCTL_CMD": [
+                                                "bluetoothctl"
+                                        ],
+                                        "CONNECT_CMD": "connect",
+                                        "DISCOVERABLE_OFF_CMD": "discoverable off",
+                                        "ECHO_CMD": "echo",
+                                        "EXIT_CMD": "exit",
+                                        "GATT_SELECT_ATTR_CMD": "gatt.select-attribute",
+                                        "GATT_WRITE_CMD": "gatt.write",
+                                        "INFO_CMD": "info",
+                                        "PAIRABLE_OFF_CMD": "pairable off",
+                                        "PAIR_CMD": "pair",
+                                        "SCRIPT_TEMPLATE": "connect %s\ngatt.select-attribute %s\ngatt.write %s\nexit\n",
+                                        "SHOW_CMD": "show",
+                                        "TRUST_CMD": "trust"
+                                },
+                                "POOL": {
+                                        "CIRCUIT_COOLDOWN": 30.0,
+                                        "CIRCUIT_THRESHOLD": 5,
+                                        "KILL_WAIT_TIMEOUT": 5.0,
+                                        "MAX_WORKERS": 3
+                                }
+                        }
+                }
+        },
+        "DIAGNOSTICS": {
+                "SNAPSHOT": {
+                        "EMPTY_NAME_ROLE": "unknown",
+                        "GATT_SEQ_PREFIX": "gatt-seq-",
+                        "GATT_SEQ_ROLE": "GATT state-change per-device poke sequence",
+                        "POOL_EXECUTOR_PREFIX": "ThreadPoolExecutor",
+                        "POOL_EXECUTOR_ROLE": "thread pool worker",
+                        "THREAD_ROLE_MAP": {
+                                "scanner-enumerate": "Bluetooth discovery: known-device enumeration poll",
+                                "scanner-scanline": "Bluetooth discovery: bluetoothctl scan-line parser",
+                                "async-loop": "shared asyncio event loop",
+                                "asha-reader": "ASHA subprocess output reader/health monitor",
+                                "MainThread": "process main thread"
+                        },
+                        "UNCLASSIFIED_ROLE": "unclassified"
+                }
+        },
+        "LOGGING": {
+                "DIAGNOSTICS": {
+                        "CMD_ERROR_PREVIEW_CHARS": 200,
+                        "DEVICE_LIFECYCLE": false,
+                        "TRACE_STALE_AFTER": 300.0
+                },
+                "LEVELS": {
+                        "DEBUG": false,
+                        "ZBUS_DEBUG": false
+                },
+                "OUTPUT": {
+                        "COLOR_ASHA": "BLUE",
+                        "COLOR_AUDIO": "MAGENTA",
+                        "COLOR_CONFIG": "MAGENTA",
+                        "COLOR_CONN_ERROR": "RED",
+                        "COLOR_CONN_INFO": "BLUE",
+                        "COLOR_CONN_SUCCESS": "GREEN",
+                        "COLOR_CONN_WARNING": "YELLOW",
+                        "COLOR_DEBUG": "CYAN",
+                        "COLOR_DELAY": "CYAN",
+                        "COLOR_DEV_DEVICE": "BLUE",
+                        "COLOR_DEV_PRIMARY": "GREEN",
+                        "COLOR_DEV_SECONDARY": "YELLOW",
+                        "COLOR_ERR": "RED",
+                        "COLOR_GATT": "CYAN",
+                        "COLOR_GTK": "CYAN",
+                        "COLOR_INFO": "GREEN",
+                        "COLOR_PKTLOSS": "YELLOW",
+                        "COLOR_RECONN": "MAGENTA",
+                        "COLOR_WARN": "YELLOW",
+                        "DATE_FORMAT": "%H:%M:%S",
+                        "FORMAT": "%(asctime)s [%(levelname)s] %(message)s",
+                        "REDACT_EXTRA": [],
+                        "REDACT_SENSITIVE": false
+                }
+        },
+        "PERSISTENCE": {
+                "SAVE": {
+                        "CONFIG_LOCK": true,
+                        "CONFIG_TMP_SUFFIX": ".tmp",
+                        "JSON_INDENT": 2,
+                        "LATENCIES_ENABLED": true,
+                        "SAVE_CONFIG_COOLDOWN": 1.0,
+                        "SAVE_ON_APPLY": true,
+                        "VOLUMES_ENABLED": true
+                }
+        },
+        "RUNTIME": {
+                "CLEANUP": {
+                        "PROC_NAME": "asha_pipewire_sink",
+                        "REAP_MAX_ITER": 50,
+                        "REAP_SLEEP": 0.01,
+                        "SIGNAL": "SIGTERM"
+                },
+                "DELAYS": {
+                        "OFF": true
+                },
+                "ENV": {
+                        "CLI_OVER_ENV": false,
+                        "DBUS_TRACE_KEY": "ASHA_DBUS_TRACE",
+                        "DELAY_SECONDS_KEY": "ASHA_DELAY_CONNECTION_SECONDS",
+                        "FALSY_VALUES": [
+                                "0",
+                                "false",
+                                "no",
+                                "off"
+                        ],
+                        "GATT_VOLUME_OVERRIDE_KEY": "ASHA_GATT_VOLUME_OVERRIDE",
+                        "LOCK_FD_KEY": "_ASHA_LOCK_FD",
+                        "LOCK_PATH_KEY": "_ASHA_LOCK_PATH",
+                        "PREFIX": "ASHA_",
+                        "PRI_O_KEY": "PRI_O",
+                        "SEC_O_KEY": "SEC_O",
+                        "TRUTHY_VALUES": [
+                                "1",
+                                "true",
+                                "yes",
+                                "on"
+                        ]
+                },
+                "IO": {
+                        "COMMAND": {
+                                "CACHE_MAX_SIZE": 256,
+                                "DECODE_ERRORS": "strict",
+                                "DEFAULT_TIMEOUT": "random:8.0,12.0",
+                                "DEFAULT_TTL": 0.0,
+                                "ENCODING": "",
+                                "MERGE_STDERR": true
+                        },
+                        "SUBPROCESS": {
+                                "BUF_SIZE": 1,
+                                "CLOSE_FDS": true,
+                                "COMMAND_TERMINATOR": "\n",
+                                "DECODE_ERRORS": "replace",
+                                "DRAIN_MAX_LINES": 50,
+                                "DRAIN_TIMEOUT": "random:0.3,0.7",
+                                "ENCODING": "utf-8",
+                                "MAX_LINES": 200,
+                                "PRE_SEND_DRAIN": 0.1,
+                                "READ_BUF_SIZE": 4096,
+                                "READ_TIMEOUT": "random:4.0,6.0",
+                                "RESPONSE_DELIMITER": "\n",
+                                "SELECT_TIMEOUT": "random:0.03,0.08",
+                                "SEND_SLEEP": "random:0.05,0.15",
+                                "TERMINATE_WAIT": "random:1.5,3.0"
+                        }
+                },
+                "LOCK": {
+                        "CLEANUP_COMMAND_TIMEOUT": 10.0,
+                        "DIR": "/run/user/{uid}/asha_manager",
+                        "DIR_PERMS": 448,
+                        "FALLBACK_PERMS": 384,
+                        "FILE": "process.lock",
+                        "FLUSH_DELAY": "random:0.05,0.2",
+                        "FLUSH_THREAD_JOIN_TIMEOUT": 2.0,
+                        "GUI_REOPEN_SIGNAL": "SIGUSR1",
+                        "MARK_RESTART_FLAG": true,
+                        "OWNER_CMDLINE_MARKERS": [
+                                "asha_manager"
+                        ],
+                        "OWNER_CMDLINE_SUFFIXES": [
+                                "__main__.py"
+                        ],
+                        "PERMS": "0o600",
+                        "PID_REUSE_THRESHOLD": 1.0,
+                        "REMOVE_ON_EXIT": true,
+                        "STATE_ENCODING": "utf-8",
+                        "STATE_FILE": "process.state",
+                        "STATE_TMP_SUFFIX": ".tmp",
+                        "VERSION": "3.0"
+                },
+                "PROCESS": {
+                        "EXIT_CODE_CONFIG_ERROR": 4,
+                        "EXIT_CODE_FORCED_SHUTDOWN": 1,
+                        "EXIT_CODE_LOCK_FAILED": 2,
+                        "EXIT_CODE_NO_DEVICES": 3,
+                        "EXIT_CODE_STARTUP_FAILED": 1,
+                        "EXIT_CODE_SUCCESS": 0,
+                        "HEALTH_CHECK_INTERVAL": 30.0,
+                        "HEALTH_JOIN_TIMEOUT": 2.0,
+                        "MAIN_LOOP_TICK": 0.5,
+                        "USE_DAEMON_THREADS": true
+                },
+                "SHUTDOWN": {
+                        "ASYNC_EXECUTOR_JOIN_TIMEOUT": 1.0,
+                        "ASYNC_LOOP_JOIN_TIMEOUT": 2.0,
+                        "ASYNC_TASK_CANCEL_DRAIN_TIMEOUT": 0.5,
+                        "JOIN_TIMEOUT": 2.0,
+                        "SHUTDOWN_JOIN_TIMEOUT": 30.0,
+                        "SHUTDOWN_WATCHDOG_TIMEOUT": 30.0
+                }
+        },
+        "UI": {
+                "APPLICATION": {
+                        "APPLICATION_ID": "com.asha.manager",
+                        "DESIGN": "original",
+                        "ENABLED": false,
+                        "KEEP_ON_RECONNECT": false
+                },
+                "GATT": {
+                        "ALLOW": true,
+                        "FREQUENCY_INT": 1,
+                        "GATT_APPLIED_TOOLTIP_HEADER": "Last applied (backend-confirmed, not readback):",
+                        "GATT_BOOKKEEPING_ERROR_PREFIX": "Backend confirmed; bookkeeping error",
+                        "GATT_BUSY_STATUS": "Bluetooth startup/restart/shutdown in progress",
+                        "GATT_BUSY_TEXT": "Not ready: Bluetooth startup/restart/shutdown in progress",
+                        "GATT_COMPLETED_TEMPLATE": "Completed: {volume} ({written} write(s))",
+                        "GATT_DISABLED_STATUS": "GTK GATT is disabled",
+                        "GATT_DISABLED_TEXT": "Not ready: manual GATT is disabled",
+                        "GATT_DISCONNECTED_STATUS": "Device disconnected before GTK GATT write",
+                        "GATT_EMPTY_ENTRY_STATUS": "Enter a hex volume value",
+                        "GATT_ENTRY_INVALID_TEXT": "Not ready: enter one hex byte",
+                        "GATT_INVALID_ENTRY_STATUS": "Enter one hex byte, e.g. 0xE0",
+                        "GATT_INVALID_PLACEHOLDER": "Invalid configured volume",
+                        "GATT_INVALID_VOLUME_STATUS": "Volume must be one hex byte, e.g. 0xE0",
+                        "GATT_MIXED_PLACEHOLDER": "Different device values",
+                        "GATT_NOT_ATTEMPTED_PREFIX": "Not attempted",
+                        "GATT_NO_DEVICES_STATUS": "No connected devices",
+                        "GATT_NO_DEVICES_TEXT": "Not ready: no connected devices",
+                        "GATT_ONLY_TITLE": "ASHA GATT Control",
+                        "GATT_QUEUED_TEMPLATE": "Queued: {volume}",
+                        "GATT_READY_TEXT": "Ready: manual GATT can be triggered",
+                        "GATT_ROW_MAX_WIDTH": 480,
+                        "GATT_SETTINGS_ERROR_PREFIX": "Not ready",
+                        "GATT_SUPERSEDED_STATUS": "Unsent GTK GATT writes canceled",
+                        "GATT_TRIGGER_LABEL": "Trigger GATT",
+                        "GATT_UNAVAILABLE_TEXT": "Not ready: manual GATT controller unavailable",
+                        "GATT_UNCONFIRMED_PREFIX": "Write not confirmed",
+                        "GATT_UNCONFIRMED_STOP_STATUS": "Write not confirmed; remaining repetitions stopped",
+                        "GATT_UNREADABLE_PLACEHOLDER": "Read unavailable",
+                        "GATT_VOLUME_ENTRY_MAX_LEN": 10,
+                        "GATT_VOLUME_HEADING": "GATT Volume (hex)",
+                        "GATT_VOLUME_TOOLTIP": "Configured automatic ASHA volume (GATT.VOLUME_VALUE); not write confirmation",
+                        "READ_TIMEOUT": 4.0,
+                        "RESOLUTION_STRATEGY": "fresh_per_write",
+                        "TRIGGER_DURATION": 0.0,
+                        "TRIGGER_MODE": "fixed",
+                        "VOLUME_ID": "00e4ca9e-ab14-41e4-8823-f9e70c7e91df",
+                        "VOLUME_SEC_ID": "00e4ca9e-ab14-41e4-8823-f9e70c7e91df",
+                        "VOLUME_VALUE": "0xff",
+                        "WRITE_TIMEOUT": 4.0
+                },
+                "GTK": {
+                        "APPLY_BUTTON_LABEL": "Apply",
+                        "DEVICES_NONE_TEXT": "Devices: none",
+                        "DEVICES_PREFIX": "Devices: ",
+                        "LATENCY_HEADING": "Latency Settings (ms)",
+                        "LATENCY_MAX": 500,
+                        "LATENCY_MIN": 0,
+                        "LATENCY_STEP": 1,
+                        "LAYOUT_SPACING": 10,
+                        "MARGIN": 10,
+                        "ORIGINAL_VOLUME_THROTTLE_MS": 500,
+                        "RESET_BUTTON_LABEL": "Reset to startup",
+                        "RESET_BUTTON_TOOLTIP": "Restore resolved startup configuration (ENV/CLI/file), not factory defaults",
+                        "RESTART_BUTTON_LABEL": "Restart GUI",
+                        "RESTART_CLOSE_TIMEOUT": 3.0,
+                        "SHOW_LATENCY_CONTROLS": false,
+                        "THREAD_JOIN_TIMEOUT": 3.0,
+                        "UI_POLL_INTERVAL": 0.1,
+                        "WIDGET_CREATE_TIMEOUT": 5.0,
+                        "WIDGET_POLL_INTERVAL": 0.05,
+                        "WINDOW_HEIGHT": 200,
+                        "WINDOW_READY_POLL_SLICE": 0.1,
+                        "WINDOW_TITLE": "ASHA Latency Control",
+                        "WINDOW_WIDTH": 300
+                }
+        }
+}

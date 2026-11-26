@@ -1,0 +1,11 @@
+[package]
+name = "asha-g722"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Bit-exact Rust port of the bundled G.722 encoder (g722/g722_encode.c, SpanDSP-derived, as modified for the ASHA PipeWire sink)"
+
+[dependencies]
+
+[dev-dependencies]
+serde_json = { workspace = true }

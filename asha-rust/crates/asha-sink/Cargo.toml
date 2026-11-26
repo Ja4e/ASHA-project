@@ -1,0 +1,33 @@
+[package]
+name = "asha-sink"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native ASHA PipeWire sink core: device/side state machines, forwarding gate, buffer algorithms, G.722 integration and control-server wiring (port of the C++ asha/ tree)"
+
+[features]
+# Real L2CAP LE CoC audio transport via raw syscalls (no bluez headers
+# needed; requires a Linux kernel with the bluetooth stack at runtime).
+default = []
+linux = []
+# The native PipeWire audio frontend (pw.rs): links against the
+# system libpipewire-0.3 via the pipewire crate.
+pipewire = ["dep:pipewire"]
+
+[dependencies]
+asha-protocol = { workspace = true }
+asha-g722 = { workspace = true }
+# The log-redaction engine (asha-core::redaction): the
+# crate's two identity-carrying direct prints (the PipeWire
+# stream-failure line and the config parse error) redact through it.
+asha-core = { workspace = true }
+tracing = { workspace = true }
+libc = { workspace = true }
+pipewire = { version = "0.10", optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+tempfile = { workspace = true }
+serde_json = { workspace = true }
+# the pw_live_soak test serializes its sample table to JSON.
+serde = { workspace = true }

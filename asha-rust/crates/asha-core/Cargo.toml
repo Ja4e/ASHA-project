@@ -1,0 +1,17 @@
+[package]
+name = "asha-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core runtime: typed events, re-entrancy-safe event bus, runtime state, requested-volume holder, service container, singleton process lock (behavioral port of asha_manager.core)"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+regex = { workspace = true }
+libc = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

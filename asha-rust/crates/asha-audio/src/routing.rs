@@ -1,0 +1,671 @@
+// SPDX-FileCopyrightText: 2026 Ja4e
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//!: the routing-backend boundary — the native replacement
+//! Surface for the `pactl` subprocess operations.
+//!
+//! The combiner's POLICY (state machine, bookkeeping, ordering) stays
+//! In [`crate::combiner`]; every server operation it needs is one
+//! Method of [`RoutingBackend`]:
+//!
+//! * [`PactlBackend`] — the LEGACY backend: the same `pactl` argv, byte
+//!   for byte, the existing [`PactlRunner`] implementations execute
+//!   today (the production [`crate::combiner::SubprocessRunner`], the
+//!   scripted runner in tests). It remains available forever behind
+//!   `AUDIO.BACKEND = legacy`.
+//! * `crate::pw::NativeBackend` (feature `pipewire`) — the native
+//!   pipeWire backend: one in-process `pipewire` context with a
+//!   registry listener (the replacement for the long-lived `pactl
+//!   subscribe` process) and a native virtual-sink/route topology (the
+//!   replacement for module-null-sink / module-loopback /
+//!   module-combine-sink). It cannot be compiled in this sandbox (no
+//!   libpipewire headers); see the report.
+//!
+//! Selection and fallback policy ([`BackendMode`], [`FallbackPolicy`],
+//! [`select_backend`]): resolved ONCE per session. `native-preferred`
+//! Falls back to the legacy backend exactly once at selection time
+//! (never per operation — an ambiguous operation result is surfaced as
+//! The operation's error, never as a silent backend switch); `fail`
+//! (and `native-only`) refuse instead of falling back.
+//!
+//! No G.722, no [`crate::g722`] dependency: this layer routes PCM
+//! Audio; codec selection is the ASHA sink application's concern and
+//! Stays independent of output routing.
+
+use crate::combiner::{
+    description_property, extract_volume_percent, parse_module_id, PactlProtocol, PactlRunner,
+};
+use crate::pulse_subscribe::PulseEventSource;
+
+/// One sink as the routing layer sees it (the identity resolution
+/// Surface,).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SinkInfo {
+    /// The sink's NAME — the pactl-level identity (`pactl list short
+    /// Sinks` column 2; PipeWire `node.name`).
+    pub name: String,
+    /// The human description (`pactl list sinks` `Description:`;
+    /// PipeWire `node.description`) when the backend can enumerate it.
+    pub description: Option<String>,
+}
+
+/// One foreign (not owned by us) topology module — the zombie
+/// Reconciliation surface. `argument` is the module's argument text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForeignModule {
+    pub id: String,
+    pub name: String,
+    pub argument: String,
+}
+
+/// The null-sink creation request (one per routing side).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NullSpec {
+    pub name: String,
+    pub description: String,
+}
+
+/// The loopback creation request (one per routing side): route
+/// `source` (a null sink's monitor) into `sink` (the target device).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoopbackSpec {
+    /// Full source name INCLUDING the `.monitor` suffix (legacy
+    /// Spelling; native backends interpret it as the virtual side).
+    pub source: String,
+    /// Target sink name.
+    pub sink: String,
+    pub latency_msec: i64,
+    /// The raw `AUDIO.LOOPBACK_VOLUME` value; `None` omits the
+    /// Argument (the documented default).
+    pub volume: Option<String>,
+    /// The channel-map restriction (`front-left,front-left` /
+    /// `front-right,front-right`) for one-channel routing; `None` =
+    /// Both channels.
+    pub channel_map: Option<String>,
+}
+
+/// The combined-sink creation request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CombineSpec {
+    pub name: String,
+    pub slaves: Vec<String>,
+    pub description: String,
+}
+
+/// The routing-backend boundary: every server operation the combiner
+/// Policy needs, behind ONE trait so the state machine is shared by
+/// The legacy and native implementations (no duplicated topology
+/// Logic). Implementations must be `Send` (dual-device operations run
+/// Per-side threads,).
+pub trait RoutingBackend: Send {
+    /// Stable backend id ("legacy-pactl" / "native-pipewire") for logs.
+    fn id(&self) -> &'static str;
+    /// One-line human description for the startup wiring log.
+    fn describe(&self) -> String;
+    /// Enumerate visible sinks (name identity). Legacy: `pactl list
+    /// Short sinks`. Native: the PipeWire registry snapshot of
+    /// `Audio/Sink` nodes.
+    fn list_sinks(&mut self) -> Result<Vec<SinkInfo>, String>;
+    /// Enumerate sinks WITH descriptions (identity resolution for the
+    /// `description` selector). Legacy: the full `pactl list sinks`
+    /// Parse. Native: the registry snapshot.
+    fn describe_sinks(&mut self) -> Result<Vec<SinkInfo>, String>;
+    /// The server's current default sink name, when knowable.
+    fn default_sink(&mut self) -> Result<Option<String>, String>;
+    /// Foreign topology modules for the zombie reconciliation.
+    fn list_modules(&mut self) -> Result<Vec<ForeignModule>, String>;
+    /// Whether this backend HAS module semantics to reconcile (native:
+    /// False — the zombie pass becomes a no-op instead of an error).
+    fn supports_module_reconcile(&self) -> bool {
+        true
+    }
+    /// Create one null sink; returns the backend's route/module id.
+    fn create_null(&mut self, spec: &NullSpec) -> Result<String, String>;
+    /// Create one loopback route; returns the backend's route/module id.
+    fn create_loopback(&mut self, spec: &LoopbackSpec) -> Result<String, String>;
+    /// Create the combined sink over the slave null sinks; returns the
+    /// Module/route id. Setting the default sink is a SEPARATE
+    /// Operation ([`RoutingBackend::set_default_sink`]) so the policy
+    /// Controls the ordering.
+    fn create_combined(&mut self, spec: &CombineSpec) -> Result<String, String>;
+    /// Make `sink` the server default.
+    fn set_default_sink(&mut self, sink: &str) -> Result<(), String>;
+    /// Read a sink's volume in percent (None = unknown/unparsed).
+    fn sink_volume_percent(&mut self, sink: &str) -> Result<Option<u32>, String>;
+    /// Set a sink's volume in percent.
+    fn set_sink_volume_percent(&mut self, sink: &str, percent: u32) -> Result<(), String>;
+    /// Tear down one route/module by id.
+    fn unload(&mut self, id: &str) -> Result<(), String>;
+    /// A cheaply-shared handle for backends that support it (the
+    /// Native backend: the same PipeWire context and registry, safe
+    /// For per-side instances). The legacy backend answers `None` —
+    /// Its instances are constructed fresh by the application's
+    /// Factory (a `SubprocessRunner` is stateless).
+    fn shared_handle(&self) -> Option<Box<dyn RoutingBackend>> {
+        None
+    }
+    /// A per-caller event source when this backend PROVIDES events
+    /// (native: the registry listener — the `pactl subscribe`
+    /// Replacement). Legacy: `None` (the application owns the
+    /// Long-lived `pactl subscribe` subscriber).
+    fn event_source(&self) -> Option<Box<dyn PulseEventSource>> {
+        None
+    }
+}
+
+// ----------------------------------------------------------- legacy backend
+
+/// The legacy `pactl` backend: wraps any [`PactlRunner`] and maps each
+/// [`RoutingBackend`] operation onto the SAME argv the combiner issued
+/// Before (wire-compatible — the scripted-runner tests keep
+/// Asserting the exact command strings). Generic over the runner so
+/// Tests can wrap `&mut ScriptedRunner` while production owns a
+/// `SubprocessRunner` (or creates one per dual-side thread).
+pub struct PactlBackend<R: PactlRunner> {
+    runner: R,
+    protocol: PactlProtocol,
+}
+
+impl<R: PactlRunner> PactlBackend<R> {
+    pub fn new(runner: R, protocol: PactlProtocol) -> Self {
+        PactlBackend { runner, protocol }
+    }
+
+    /// Recover the wrapped runner (test assertions).
+    pub fn into_inner(self) -> R {
+        self.runner
+    }
+
+    fn argv(&self, prefix: &[String], rest: &[String]) -> Vec<String> {
+        let mut argv = Vec::with_capacity(prefix.len() + rest.len());
+        argv.extend(prefix.iter().cloned());
+        argv.extend(rest.iter().cloned());
+        argv
+    }
+}
+
+impl<R: PactlRunner> RoutingBackend for PactlBackend<R> {
+    fn id(&self) -> &'static str {
+        "legacy-pactl"
+    }
+
+    fn describe(&self) -> String {
+        "legacy pactl subprocess backend (program via AUDIO.PACTL_CMD, protocol from AUDIO.PACTL_*)"
+            .to_owned()
+    }
+
+    fn list_sinks(&mut self) -> Result<Vec<SinkInfo>, String> {
+        let out = self.runner.run(&self.protocol.list_short_sinks);
+        Ok(crate::combiner::short_sink_names(&out)
+            .into_iter()
+            .map(|name| SinkInfo {
+                name,
+                description: None,
+            })
+            .collect())
+    }
+
+    fn describe_sinks(&mut self) -> Result<Vec<SinkInfo>, String> {
+        // The full (non-short) listing carries Name: and Description:.
+        // Derived from the configured list-short argv by dropping the
+        // "short" token, so a customized spelling stays consistent.
+        let mut full = self.protocol.list_short_sinks.clone();
+        full.retain(|arg| arg != "short");
+        let out = self.runner.run(&full);
+        if out.is_empty() {
+            return Err("pactl list sinks returned no output".into());
+        }
+        let mut sinks = Vec::new();
+        let mut name: Option<String> = None;
+        let mut description: Option<String> = None;
+        for line in out.lines() {
+            // The full listing indents property lines with a tab.
+            let line = line.trim();
+            if let Some(rest) = line.strip_prefix("Name:") {
+                if let (Some(n), Some(d)) = (name.take(), description.take()) {
+                    sinks.push(SinkInfo {
+                        name: n,
+                        description: Some(d),
+                    });
+                }
+                name = Some(rest.trim().to_owned());
+            } else if let Some(rest) = line.strip_prefix("Description:") {
+                description = Some(rest.trim().to_owned());
+            }
+        }
+        if let (Some(n), d) = (name.take(), description.take()) {
+            sinks.push(SinkInfo {
+                name: n,
+                description: d,
+            });
+        }
+        Ok(sinks)
+    }
+
+    fn default_sink(&mut self) -> Result<Option<String>, String> {
+        let out = self.runner.run(&self.protocol.get_default_sink);
+        let name = out.trim();
+        if name.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(name.to_owned()))
+    }
+
+    fn list_modules(&mut self) -> Result<Vec<ForeignModule>, String> {
+        let out = self.runner.run(&self.protocol.list_short_modules);
+        let mut modules = Vec::new();
+        for line in out.lines() {
+            let cols: Vec<&str> = line.split('\t').collect();
+            if cols.len() < 2 {
+                continue;
+            }
+            modules.push(ForeignModule {
+                id: cols[0].trim().to_owned(),
+                name: cols[1].trim().to_owned(),
+                argument: cols.get(2).copied().unwrap_or("").trim().to_owned(),
+            });
+        }
+        Ok(modules)
+    }
+
+    fn create_null(&mut self, spec: &NullSpec) -> Result<String, String> {
+        let argv = self.argv(
+            &self.protocol.load_module,
+            &[
+                self.protocol.module_null_sink.clone(),
+                format!("{}={}", self.protocol.param_sink_name, spec.name),
+                description_property(&self.protocol.param_description, &spec.description),
+            ],
+        );
+        let out = self.runner.run(&argv);
+        parse_module_id(&out)
+            .ok_or_else(|| "pactl load-module module-null-sink returned no module id".to_owned())
+    }
+
+    fn create_loopback(&mut self, spec: &LoopbackSpec) -> Result<String, String> {
+        let mut rest = vec![
+            self.protocol.module_loopback.clone(),
+            // The spec carries the null-sink name; the legacy wire
+            // Format appends the protocol's monitor suffix.
+            format!(
+                "{}={}{}",
+                self.protocol.param_source, spec.source, self.protocol.source_monitor_suffix
+            ),
+            format!("{}={}", self.protocol.param_sink, spec.sink),
+            format!("{}={}", self.protocol.param_latency_msec, spec.latency_msec),
+        ];
+        if let Some(volume) = &spec.volume {
+            // Empty LOOPBACK_VOLUME (the default) omits the argument:
+            // PulseAudio's module-loopback and newer PipeWire reject an
+            // Unknown 'volume' key.
+            rest.push(format!("{}={}", self.protocol.param_volume, volume));
+        }
+        if let Some(map) = &spec.channel_map {
+            rest.push(format!("{}={}", self.protocol.param_channel_map, map));
+        }
+        let argv = self.argv(&self.protocol.load_module, &rest);
+        let out = self.runner.run(&argv);
+        parse_module_id(&out)
+            .ok_or_else(|| "pactl load-module module-loopback returned no module id".to_owned())
+    }
+
+    fn create_combined(&mut self, spec: &CombineSpec) -> Result<String, String> {
+        let argv = self.argv(
+            &self.protocol.load_module,
+            &[
+                self.protocol.module_combine_sink.clone(),
+                format!("{}={}", self.protocol.param_sink_name, spec.name),
+                format!("{}={}", self.protocol.param_slaves, spec.slaves.join(",")),
+                description_property(&self.protocol.param_description, &spec.description),
+            ],
+        );
+        let out = self.runner.run(&argv);
+        parse_module_id(&out)
+            .ok_or_else(|| "pactl load-module module-combine-sink returned no module id".to_owned())
+    }
+
+    fn set_default_sink(&mut self, sink: &str) -> Result<(), String> {
+        self.runner
+            .run(&self.argv(&self.protocol.set_default_sink, &[sink.to_owned()]));
+        Ok(())
+    }
+
+    fn sink_volume_percent(&mut self, sink: &str) -> Result<Option<u32>, String> {
+        let argv = self.argv(&self.protocol.get_sink_volume, &[sink.to_owned()]);
+        let out = self.runner.run(&argv);
+        Ok(extract_volume_percent(&out).and_then(|v| v.parse().ok()))
+    }
+
+    fn set_sink_volume_percent(&mut self, sink: &str, percent: u32) -> Result<(), String> {
+        let argv = self.argv(
+            &self.protocol.set_sink_volume,
+            &[
+                sink.to_owned(),
+                format!("{percent}{}", self.protocol.volume_suffix),
+            ],
+        );
+        self.runner.run(&argv);
+        Ok(())
+    }
+
+    fn unload(&mut self, id: &str) -> Result<(), String> {
+        self.runner
+            .run(&self.argv(&self.protocol.unload_module, &[id.to_owned()]));
+        Ok(())
+    }
+}
+
+// -------------------------------------------------------- selection policy
+
+/// `AUDIO.BACKEND` — the routing backend selection .
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackendMode {
+    /// The pactl subprocess backend (the legacy implementation).
+    Legacy,
+    /// Native first; on native INITIALIZATION failure fall back to
+    /// Legacy exactly once per session (per-operation failures are
+    /// Surfaced, never switched).
+    NativePreferred,
+    /// Native only; a failure to initialize is a hard error.
+    NativeOnly,
+}
+
+impl BackendMode {
+    /// Resolve the registry spelling (`legacy` / `native-preferred` /
+    /// `native-only`).
+    pub fn resolve(text: &str) -> Option<Self> {
+        match text.trim() {
+            "legacy" => Some(BackendMode::Legacy),
+            "native-preferred" => Some(BackendMode::NativePreferred),
+            "native-only" => Some(BackendMode::NativeOnly),
+            _ => None,
+        }
+    }
+}
+
+/// `AUDIO.NATIVE_FALLBACK_POLICY` — what `native-preferred` does when
+/// The native backend cannot initialize.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FallbackPolicy {
+    /// Fall back to the legacy backend ONCE for the whole session
+    /// (default; logged with the reason).
+    Once,
+    /// Refuse: no routing backend (the combiner stays disabled with an
+    /// Error log; no silent fallback).
+    Fail,
+}
+
+impl FallbackPolicy {
+    /// Resolve the registry spelling (`once` / `fail`).
+    pub fn resolve(text: &str) -> Option<Self> {
+        match text.trim() {
+            "once" => Some(FallbackPolicy::Once),
+            "fail" => Some(FallbackPolicy::Fail),
+            _ => None,
+        }
+    }
+}
+
+/// The selection outcome the application logs and wires (:
+/// "clear logging identifying the selected backend and fallback
+/// Reason").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectionNote {
+    /// The chosen backend's id.
+    pub chosen: &'static str,
+    /// The backend we fell back FROM, when a fallback happened.
+    pub fell_back_from: Option<&'static str>,
+    /// Why (init failure text or "not compiled in"), when relevant.
+    pub reason: Option<String>,
+}
+
+/// The audio routing mode  — how the combiner maps
+/// Channels onto the two routing sides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoutingMode {
+    /// Exactly the configured chan1/chan2 behavior (legacy).
+    Legacy,
+    /// Both channels to every routing side.
+    Combined,
+    /// Left channel to routing side A (target 1), right channel to
+    /// Side B (target 2) — the separate physical outputs.
+    Separate,
+}
+
+impl RoutingMode {
+    /// Resolve the registry spelling (`legacy` / `combined` /
+    /// `separate`).
+    pub fn resolve(text: &str) -> Option<Self> {
+        match text.trim() {
+            "legacy" => Some(RoutingMode::Legacy),
+            "combined" => Some(RoutingMode::Combined),
+            "separate" => Some(RoutingMode::Separate),
+            _ => None,
+        }
+    }
+}
+
+/// Select the session's backend, ONCE ('s fallback policy).
+///
+/// `attempt_native` is called only when the mode asks for native; it
+/// Returns the connected native backend or the init-failure reason
+/// (an application built without the `pipewire` feature passes a
+/// Closure answering the "not compiled in" error). `make_legacy`
+/// Constructs the legacy backend with the CONFIGURED program and
+/// Protocol (never a hardcoded `pactl`). `Err` means the selected
+/// Mode could not be satisfied and NO fallback is allowed
+/// (`native-only`, or `native-preferred` with the `fail` policy) —
+/// The caller then keeps audio routing disabled and logs the error;
+/// It must NOT retry in a loop.
+pub fn select_backend(
+    mode: BackendMode,
+    policy: FallbackPolicy,
+    make_legacy: impl FnOnce() -> Box<dyn RoutingBackend>,
+    attempt_native: impl FnOnce() -> Result<Box<dyn RoutingBackend>, String>,
+) -> Result<(Box<dyn RoutingBackend>, SelectionNote), String> {
+    match mode {
+        BackendMode::Legacy => Ok((
+            make_legacy(),
+            SelectionNote {
+                chosen: "legacy-pactl",
+                fell_back_from: None,
+                reason: Some("AUDIO.BACKEND=legacy (explicit selection)".to_owned()),
+            },
+        )),
+        BackendMode::NativePreferred => match attempt_native() {
+            Ok(backend) => {
+                let note = SelectionNote {
+                    chosen: backend.id(),
+                    fell_back_from: None,
+                    reason: None,
+                };
+                Ok((backend, note))
+            }
+            Err(reason) => match policy {
+                FallbackPolicy::Once => {
+                    // The ONE session-level fallback, with the reason
+                    // Logged by the caller from the note.
+                    Ok((
+                        make_legacy(),
+                        SelectionNote {
+                            chosen: "legacy-pactl",
+                            fell_back_from: Some("native-pipewire"),
+                            reason: Some(reason),
+                        },
+                    ))
+                }
+                FallbackPolicy::Fail => Err(format!(
+                    "native backend failed to initialize and AUDIO.NATIVE_FALLBACK_POLICY=fail: {reason}"
+                )),
+            },
+        },
+        BackendMode::NativeOnly => match attempt_native() {
+            Ok(backend) => {
+                let note = SelectionNote {
+                    chosen: backend.id(),
+                    fell_back_from: None,
+                    reason: None,
+                };
+                Ok((backend, note))
+            }
+            Err(reason) => Err(format!(
+                "AUDIO.BACKEND=native-only and the native backend failed to initialize: {reason}"
+            )),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::combiner::SubprocessRunner;
+
+    /// A legacy factory that is never EXECUTED in these tests —
+    /// Constructing a SubprocessRunner spawns nothing until `run`.
+    fn make_legacy() -> Box<dyn RoutingBackend> {
+        Box::new(PactlBackend::new(
+            SubprocessRunner::new("pactl"),
+            PactlProtocol::default(),
+        ))
+    }
+
+    #[test]
+    fn backend_mode_and_fallback_spellings_resolve() {
+        assert_eq!(BackendMode::resolve("legacy"), Some(BackendMode::Legacy));
+        assert_eq!(
+            BackendMode::resolve("native-preferred"),
+            Some(BackendMode::NativePreferred)
+        );
+        assert_eq!(
+            BackendMode::resolve("native-only"),
+            Some(BackendMode::NativeOnly)
+        );
+        assert_eq!(BackendMode::resolve("nonsense"), None);
+        assert_eq!(FallbackPolicy::resolve("once"), Some(FallbackPolicy::Once));
+        assert_eq!(FallbackPolicy::resolve("fail"), Some(FallbackPolicy::Fail));
+        assert_eq!(FallbackPolicy::resolve("loop"), None);
+        assert_eq!(
+            RoutingMode::resolve("separate"),
+            Some(RoutingMode::Separate)
+        );
+        assert_eq!(
+            RoutingMode::resolve("combined"),
+            Some(RoutingMode::Combined)
+        );
+        assert_eq!(RoutingMode::resolve("legacy"), Some(RoutingMode::Legacy));
+    }
+
+    #[test]
+    fn legacy_selection_is_explicit() {
+        let (_, note) = select_backend(
+            BackendMode::Legacy,
+            FallbackPolicy::Once,
+            make_legacy,
+            || unreachable!("legacy mode never attempts native"),
+        )
+        .unwrap();
+        assert_eq!(note.chosen, "legacy-pactl");
+        assert!(note.fell_back_from.is_none());
+        assert!(note.reason.unwrap().contains("explicit selection"));
+    }
+
+    #[test]
+    fn native_preferred_falls_back_exactly_once_with_reason() {
+        let (_, note) = select_backend(
+            BackendMode::NativePreferred,
+            FallbackPolicy::Once,
+            make_legacy,
+            || Err("connect failed".to_owned()),
+        )
+        .unwrap();
+        assert_eq!(note.chosen, "legacy-pactl");
+        assert_eq!(note.fell_back_from, Some("native-pipewire"));
+        assert_eq!(note.reason.as_deref(), Some("connect failed"));
+    }
+
+    #[test]
+    fn native_preferred_fail_policy_refuses_instead_of_falling_back() {
+        let err = match select_backend(
+            BackendMode::NativePreferred,
+            FallbackPolicy::Fail,
+            make_legacy,
+            || Err("connect failed".to_owned()),
+        ) {
+            Ok(_) => panic!("fail policy must refuse"),
+            Err(err) => err,
+        };
+        assert!(err.contains("NATIVE_FALLBACK_POLICY=fail"));
+        assert!(err.contains("connect failed"));
+    }
+
+    #[test]
+    fn native_only_refuses_on_failure() {
+        let err = match select_backend(
+            BackendMode::NativeOnly,
+            FallbackPolicy::Once,
+            make_legacy,
+            { || Err("no libpipewire".to_owned()) },
+        ) {
+            Ok(_) => panic!("native-only must refuse on failure"),
+            Err(err) => err,
+        };
+        assert!(err.contains("native-only"));
+        assert!(err.contains("no libpipewire"));
+    }
+
+    #[test]
+    fn native_selection_success_reports_the_native_id() {
+        struct FakeNative;
+        impl RoutingBackend for FakeNative {
+            fn id(&self) -> &'static str {
+                "native-pipewire"
+            }
+            fn describe(&self) -> String {
+                "fake".into()
+            }
+            fn list_sinks(&mut self) -> Result<Vec<SinkInfo>, String> {
+                Ok(vec![])
+            }
+            fn describe_sinks(&mut self) -> Result<Vec<SinkInfo>, String> {
+                Ok(vec![])
+            }
+            fn default_sink(&mut self) -> Result<Option<String>, String> {
+                Ok(None)
+            }
+            fn list_modules(&mut self) -> Result<Vec<ForeignModule>, String> {
+                Ok(vec![])
+            }
+            fn create_null(&mut self, _: &NullSpec) -> Result<String, String> {
+                Err("unsupported".into())
+            }
+            fn create_loopback(&mut self, _: &LoopbackSpec) -> Result<String, String> {
+                Err("unsupported".into())
+            }
+            fn create_combined(&mut self, _: &CombineSpec) -> Result<String, String> {
+                Err("unsupported".into())
+            }
+            fn set_default_sink(&mut self, _: &str) -> Result<(), String> {
+                Err("unsupported".into())
+            }
+            fn sink_volume_percent(&mut self, _: &str) -> Result<Option<u32>, String> {
+                Ok(None)
+            }
+            fn set_sink_volume_percent(&mut self, _: &str, _: u32) -> Result<(), String> {
+                Err("unsupported".into())
+            }
+            fn unload(&mut self, _: &str) -> Result<(), String> {
+                Err("unsupported".into())
+            }
+        }
+        let (backend, note) = select_backend(
+            BackendMode::NativePreferred,
+            FallbackPolicy::Once,
+            make_legacy,
+            || Ok(Box::new(FakeNative)),
+        )
+        .unwrap();
+        assert_eq!(backend.id(), "native-pipewire");
+        assert_eq!(note.chosen, "native-pipewire");
+        assert!(note.fell_back_from.is_none());
+    }
+}
