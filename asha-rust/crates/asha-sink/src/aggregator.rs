@@ -327,47 +327,6 @@ impl Aggregator {
         }
     }
 
-    /// The `VOLUME` control command: apply one value to BOTH ears of
-    /// every live device NOW (the sink's own Volume-characteristic
-    /// write). Unlike [`note_volume_all`](Self::note_volume_all) this
-    /// writes the aid immediately; the manager's stdin `VOLUME` stays
-    /// record-only because it follows the manager's own confirmed
-    /// write. A positive value clamps to 0 in `Device::set_stream_volume`.
-    pub fn set_volume_all(&self, v: i8) {
-        let devices: Vec<Arc<Device>> = self
-            .devices
-            .lock()
-            .unwrap()
-            .values()
-            .map(|p| Arc::clone(&p.device))
-            .collect();
-        for d in devices {
-            d.set_stream_volume(true, v);
-            d.set_stream_volume(false, v);
-        }
-    }
-
-    /// The `MICROPHONE` control command: apply one 0..=255 value to
-    /// BOTH ears of every live device NOW (the External Volume
-    /// characteristic). Returns whether any side accepted the write;
-    /// an aid without the characteristic is skipped.
-    pub fn set_microphone_all(&self, v: u8) -> bool {
-        let devices: Vec<Arc<Device>> = self
-            .devices
-            .lock()
-            .unwrap()
-            .values()
-            .map(|p| Arc::clone(&p.device))
-            .collect();
-        let mut written = false;
-        for d in devices {
-            let left = d.set_microphone_volume(true, v);
-            let right = d.set_microphone_volume(false, v);
-            written |= left || right;
-        }
-        written
-    }
-
     pub fn restart_stream(&self) -> RestartResult {
         // Snapshot the devices and drop the lock first: device.restart
         // Fires the state-changed chain, which snapshots the aggregated
@@ -483,11 +442,5 @@ impl asha_protocol::gate::StreamControl for Aggregator {
     }
     fn restart_stream(&self) -> RestartResult {
         Aggregator::restart_stream(self)
-    }
-    fn set_volume(&self, volume: i8) {
-        self.set_volume_all(volume);
-    }
-    fn set_microphone(&self, volume: u8) {
-        self.set_microphone_all(volume);
     }
 }

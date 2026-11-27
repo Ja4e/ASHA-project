@@ -47,64 +47,14 @@ pub struct AshaIdentity {
     pub codecs: u8,
 }
 
-/// The display readings the original window shows for one device:
-/// read once at `DeviceReady` (battery / volume / microphone) plus the
-/// advertisement RSSI, then updated by confirmed runtime writes.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct DeviceReadings {
-    pub battery: Option<u8>,
-    pub rssi: Option<i16>,
-    pub stream_volume: Option<i8>,
-    pub mic_volume: Option<u8>,
-}
-
-/// The GATT characteristic UUIDs the readings read (`asha-sink`'s
-/// `uuids` module plus the two battery services).
-pub const ASHA_VOLUME_UUID: &str = "00e4ca9e-ab14-41e4-8823-f9e70c7e91df";
-pub const EXTERNAL_VOLUME_UUID: &str = "f3f594f9-e210-48f3-85e2-4b0cf235a9d3";
-pub const BATTERY_100_UUID: &str = "60fb6208-9b02-468e-aba8-b702dd6f543a";
-pub const BATTERY_10_UUID: &str = "24e1dff3-ae90-41bf-bfbd-2cf8df42bf87";
-
-/// Read one device's display readings through the manager's GATT
-/// client (the `DeviceReady` moment, on the event worker thread). A
-/// failed read leaves that field `None` — the window simply shows an
-/// insensitive control instead of a stale value.
-pub fn read_device_readings(manager: &BluetoothManager, mac: &str) -> DeviceReadings {
-    let battery = manager
-        .read_characteristic(mac, BATTERY_100_UUID, Some(2.0))
-        .ok()
-        .and_then(|b| b.first().copied())
-        .or_else(|| {
-            manager
-                .read_characteristic(mac, BATTERY_10_UUID, Some(2.0))
-                .ok()
-                .and_then(|b| b.first().copied())
-                .map(|tenths| tenths.saturating_mul(10))
-        });
-    let stream_volume = manager
-        .read_characteristic(mac, ASHA_VOLUME_UUID, Some(2.0))
-        .ok()
-        .and_then(|b| b.first().copied())
-        .map(|byte| byte as i8);
-    let mic_volume = manager
-        .read_characteristic(mac, EXTERNAL_VOLUME_UUID, Some(2.0))
-        .ok()
-        .and_then(|b| b.first().copied());
-    let rssi = manager.device(mac).map(|d| d.rssi).filter(|r| *r != 0);
-    DeviceReadings {
-        battery,
-        rssi,
-        stream_volume,
-        mic_volume,
-    }
-}
-
 /// Which ear a device is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
     Left,
     Right,
-}impl Side {
+}
+
+impl Side {
     pub fn name(&self) -> &'static str {
         match self {
             Side::Left => "left",
@@ -155,11 +105,6 @@ pub fn read_asha_identity(manager: &BluetoothManager, mac: &str) -> Option<AshaI
 pub struct DeviceLifecycleRegistry {
     table: DeviceLifecycleTable,
     identities: HashMap<String, AshaIdentity>,
-    /// The original window's display readings, per MAC.
-    readings: HashMap<String, DeviceReadings>,
-    /// The live Reconnect Rssi threshold (the C++ `Config::RssiPaired()`
-    /// equivalent; runtime-only in this port).
-    reconnect_rssi: i64,
     generations: HashMap<String, u64>,
     reconnect_counts: HashMap<String, u32>,
     next_generation: AtomicU64,
@@ -171,8 +116,6 @@ impl Default for DeviceLifecycleRegistry {
         DeviceLifecycleRegistry {
             table: DeviceLifecycleTable::new(),
             identities: HashMap::new(),
-            readings: HashMap::new(),
-            reconnect_rssi: -127,
             generations: HashMap::new(),
             reconnect_counts: HashMap::new(),
             next_generation: AtomicU64::new(1),
@@ -228,7 +171,6 @@ impl DeviceLifecycleRegistry {
             ManagerEvent::DeviceRemoved { mac } => {
                 self.table.remove(mac);
                 self.identities.remove(mac);
-                self.readings.remove(mac);
                 self.generations.remove(mac);
             }
             _ => {}
@@ -243,37 +185,6 @@ impl DeviceLifecycleRegistry {
     /// The recorded identity for a device, if any.
     pub fn identity(&self, mac: &str) -> Option<&AshaIdentity> {
         self.identities.get(mac)
-    }
-
-    /// Record the display readings read at `DeviceReady`.
-    pub fn set_readings(&mut self, mac: &str, readings: DeviceReadings) {
-        self.readings.insert(mac.to_owned(), readings);
-    }
-
-    /// The display readings for a device, if any were read.
-    pub fn readings(&self, mac: &str) -> Option<&DeviceReadings> {
-        self.readings.get(mac)
-    }
-
-    /// Record a confirmed runtime stream-volume write (the GUI commit
-    /// path repaints from this).
-    pub fn set_stream_volume(&mut self, mac: &str, volume: i8) {
-        self.readings.entry(mac.to_owned()).or_default().stream_volume = Some(volume);
-    }
-
-    /// Record a confirmed runtime microphone-volume write.
-    pub fn set_mic_volume(&mut self, mac: &str, volume: u8) {
-        self.readings.entry(mac.to_owned()).or_default().mic_volume = Some(volume);
-    }
-
-    /// The live Reconnect Rssi threshold.
-    pub fn reconnect_rssi(&self) -> i64 {
-        self.reconnect_rssi
-    }
-
-    /// Replace the live Reconnect Rssi threshold (the scale's commit).
-    pub fn set_reconnect_rssi(&mut self, rssi: i64) {
-        self.reconnect_rssi = rssi.clamp(-127, 0);
     }
 
     /// Per-side lookup: the first device of the pair `hi_sync_id` on

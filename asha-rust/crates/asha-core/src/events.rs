@@ -151,36 +151,6 @@ pub enum Event {
         message: String,
         generation: i64,
     },
-    /// The original window's volume slider committed a value on
-    /// release (the runtime write path).
-    StreamVolumeCommit {
-        mac: String,
-        value: i8,
-    },
-    /// The result of a [`Event::StreamVolumeCommit`]: `observed` is the
-    /// characteristic read-back (None on a read failure); `outcome` is
-    /// `confirmed`, `mismatch`, `timeout`, `read-failed` or
-    /// `sink-unavailable`.
-    StreamVolumeResult {
-        mac: String,
-        requested: i8,
-        observed: Option<i8>,
-        outcome: String,
-    },
-    /// The result of a microphone-volume commit (same outcome set as
-    /// [`Event::StreamVolumeResult`]).
-    MicrophoneVolumeResult {
-        mac: String,
-        requested: u8,
-        observed: Option<u8>,
-        outcome: String,
-    },
-    /// The original window's controls changed state and the window
-    /// should repaint from the fed model (a confirmed write or a
-    /// failed read-back that must restore the observed value).
-    OriginalRefreshRequested {
-        reason: String,
-    },
 }
 
 impl Event {
@@ -209,10 +179,6 @@ impl Event {
             Event::GattOperationResult(_) => "GattOperationResult",
             Event::GattAppliedValueUpdated { .. } => "GattAppliedValueUpdated",
             Event::AshaStreamControlState { .. } => "AshaStreamControlState",
-            Event::StreamVolumeCommit { .. } => "StreamVolumeCommit",
-            Event::StreamVolumeResult { .. } => "StreamVolumeResult",
-            Event::MicrophoneVolumeResult { .. } => "MicrophoneVolumeResult",
-            Event::OriginalRefreshRequested { .. } => "OriginalRefreshRequested",
         }
     }
 }

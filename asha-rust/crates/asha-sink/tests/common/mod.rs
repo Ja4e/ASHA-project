@@ -44,8 +44,6 @@ pub struct MockSideInner {
     pub stop_result: bool,
     pub calls: [CallInfo; 4],
     pub volume_calls: Vec<i8>,
-    /// Every microphone-volume write received, in order.
-    pub mic_calls: Vec<u8>,
     /// Every Start volume received, in order (the source of the ACP
     /// Start volume byte; a regression evidence).
     pub start_volumes: Vec<i8>,
@@ -86,7 +84,6 @@ impl MockSideHandle {
                 stop_result: true,
                 calls: [CallInfo::default(); 4],
                 volume_calls: Vec::new(),
-                mic_calls: Vec::new(),
                 start_volumes: Vec::new(),
                 writable: true,
                 write_status: WriteStatus::WriteOk,
@@ -216,11 +213,6 @@ impl SideTransport for MockSideHandle {
         self.inner.lock().unwrap().volume_calls.push(volume);
     }
 
-    fn set_microphone_volume(&mut self, volume: u8) -> bool {
-        self.inner.lock().unwrap().mic_calls.push(volume);
-        true
-    }
-
     fn write_audio_frame(&mut self, packet: &AudioPacket) -> WriteStatus {
         let mut inner = self.inner.lock().unwrap();
         inner.frames += 1;
@@ -317,9 +309,6 @@ impl SideTransport for SocketSide {
     }
     fn set_stream_volume(&mut self, volume: i8) {
         self.handle.set_stream_volume(volume)
-    }
-    fn set_microphone_volume(&mut self, volume: u8) -> bool {
-        self.handle.set_microphone_volume(volume)
     }
     fn write_audio_frame(&mut self, packet: &AudioPacket) -> WriteStatus {
         self.handle.write_audio_frame(packet)

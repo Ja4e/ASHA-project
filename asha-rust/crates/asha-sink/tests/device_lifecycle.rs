@@ -12,7 +12,6 @@ use std::sync::Arc;
 
 use asha_g722::{Encoder, EncoderRate};
 use asha_protocol::client::{AshaForwardingController, StreamEventSubscriber};
-use asha_protocol::gate::StreamControl;
 use asha_protocol::StreamViewState;
 use asha_sink::aggregator::Aggregator;
 use asha_sink::audio::RawS16;
@@ -901,38 +900,6 @@ fn post_start_volume_write_matches_the_phone() {
     assert_eq!(left.volume_calls(), vec![-64, -32]);
 }
 
-/// The `VOLUME` control command is the runtime write path: it applies
-/// the value to BOTH ears immediately and does not disturb the stream
-/// lifecycle (no Stop/Start, no generation bump).
-#[test]
-fn control_volume_writes_both_ears_without_a_restart() {
-    let gate = Arc::new(ForwardingGate::new());
-    let agg = Aggregator::new(gate, SinkConfig::default());
-    let left = MockSideHandle::new(true, 77);
-    let right = MockSideHandle::new(false, 77);
-    agg.on_add_device("/dev/l", "PairHA", left.props, left.clone().boxed());
-    agg.on_add_device("/dev/r", "PairHA", right.props, right.clone().boxed());
-    agg.side_ready("/dev/l");
-    agg.side_ready("/dev/r");
-    let device = agg.device_of(77).expect("device");
-    device.stream_start();
-    agg.on_side_start_status("/dev/l", true);
-    agg.on_side_start_status("/dev/r", true);
-    assert_eq!(agg.view_stream().state, StreamViewState::Streaming);
-    let generation = agg.view_stream().generation;
-
-    let left_before = left.volume_calls();
-    let right_before = right.volume_calls();
-    StreamControl::set_volume(agg.as_ref(), -32);
-    assert_eq!(left.volume_calls()[left_before.len()..], [-32]);
-    assert_eq!(right.volume_calls()[right_before.len()..], [-32]);
-    assert_eq!(
-        agg.view_stream().generation,
-        generation,
-        "a volume write never restarts the stream"
-    );
-}
-
 // ---------------------------------------------------------------------
 // Control server end-to-end (asha-protocol over a real unix socket)
 // ---------------------------------------------------------------------
@@ -981,13 +948,6 @@ async fn control_end_to_end_over_real_socket() {
     let ss = c.query_stream().await.expect("stream");
     assert_eq!(ss.state, StreamViewState::Stopped);
     assert_eq!(ss.devices, 1);
-
-    // VOLUME: the runtime write reaches BOTH ears, and the response
-    // carries the applied value.
-    let vol = c.set_volume(-32).await.expect("volume");
-    assert_eq!(vol.value, -32);
-    assert_eq!(left.volume_calls(), vec![-32]);
-    assert_eq!(right.volume_calls(), vec![-32]);
 
     // SUBSCRIBE before the transitions, then restart through STREAM.
     let sub = StreamEventSubscriber::new(path.to_str().unwrap());

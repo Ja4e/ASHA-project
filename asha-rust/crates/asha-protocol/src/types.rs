@@ -85,31 +85,6 @@ pub enum RestartResult {
     None,
 }
 
-/// The sink's answer to `VOLUME` (client side): the value it applied.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct VolumeState {
-    pub value: i8,
-}
-
-impl fmt::Display for VolumeState {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.value)
-    }
-}
-
-/// The sink's answer to `MICROPHONE` (client side): the value it
-/// applied.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MicrophoneState {
-    pub value: u8,
-}
-
-impl fmt::Display for MicrophoneState {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.value)
-    }
-}
-
 /// A snapshot of the native ASHA stream lifecycle (client side).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamState {
@@ -236,8 +211,6 @@ pub enum Command {
     Ping,
     Stream,
     Restart,
-    Volume,
-    Microphone,
 }
 
 impl Command {
@@ -249,8 +222,6 @@ impl Command {
             Command::Ping => "PING",
             Command::Stream => "STREAM",
             Command::Restart => "RESTART",
-            Command::Volume => "VOLUME",
-            Command::Microphone => "MICROPHONE",
         }
     }
 }
@@ -263,8 +234,6 @@ pub enum Response {
     Gate(GateState),
     Stream(StreamState),
     Restart(RestartOutcome),
-    Volume(VolumeState),
-    Microphone(MicrophoneState),
 }
 
 /// Parse one response line against the command that produced it.
@@ -277,10 +246,8 @@ pub enum Response {
 pub fn parse_response(command: Command, line: &str) -> Result<Response, ControlError> {
     let resp = line.trim();
     if let Some(err) = resp.strip_prefix("ERR ") {
-        if matches!(
-            command,
-            Command::Stream | Command::Restart | Command::Volume | Command::Microphone
-        ) && (err.to_ascii_uppercase().starts_with("UNKNOWN") || resp == "ERR NO_STREAM_CONTROL")
+        if matches!(command, Command::Stream | Command::Restart)
+            && (err.to_ascii_uppercase().starts_with("UNKNOWN") || resp == "ERR NO_STREAM_CONTROL")
         {
             return Err(ControlError::Unsupported(format!(
                 "sink does not support '{}': {}",
@@ -345,24 +312,6 @@ pub fn parse_response(command: Command, line: &str) -> Result<Response, ControlE
                 command.as_str(),
                 resp
             )))
-        }
-        Command::Volume => {
-            // OK VOLUME <i8>
-            if parts.len() == 3 && parts[0] == "OK" && parts[1] == "VOLUME" {
-                if let Ok(value) = parts[2].parse::<i8>() {
-                    return Ok(Response::Volume(VolumeState { value }));
-                }
-            }
-            Err(unrecognized(command, resp))
-        }
-        Command::Microphone => {
-            // OK MICROPHONE <u8>
-            if parts.len() == 3 && parts[0] == "OK" && parts[1] == "MICROPHONE" {
-                if let Ok(value) = parts[2].parse::<u8>() {
-                    return Ok(Response::Microphone(MicrophoneState { value }));
-                }
-            }
-            Err(unrecognized(command, resp))
         }
         Command::Ping => {
             if resp == "OK PONG" {
@@ -558,51 +507,6 @@ mod tests {
             }))
         );
         assert!(parse_response(Command::Restart, "OK RESTART MAYBE GEN 4").is_err());
-    }
-
-    #[test]
-    fn volume_grammar() {
-        assert_eq!(
-            parse_response(Command::Volume, "OK VOLUME -32"),
-            Ok(Response::Volume(VolumeState { value: -32 }))
-        );
-        assert_eq!(
-            parse_response(Command::Volume, "OK VOLUME 0"),
-            Ok(Response::Volume(VolumeState { value: 0 }))
-        );
-        // Missing / malformed / out-of-range values are protocol errors.
-        assert!(parse_response(Command::Volume, "OK VOLUME").is_err());
-        assert!(parse_response(Command::Volume, "OK VOLUME -129").is_err());
-        assert!(parse_response(Command::Volume, "OK VOLUME x").is_err());
-        // A sink without stream control is Unsupported, not a rejection.
-        assert!(matches!(
-            parse_response(Command::Volume, "ERR NO_STREAM_CONTROL"),
-            Err(ControlError::Unsupported(_))
-        ));
-        assert!(matches!(
-            parse_response(Command::Volume, "ERR UNKNOWN_COMMAND"),
-            Err(ControlError::Unsupported(_))
-        ));
-    }
-
-    #[test]
-    fn microphone_grammar() {
-        assert_eq!(
-            parse_response(Command::Microphone, "OK MICROPHONE 128"),
-            Ok(Response::Microphone(MicrophoneState { value: 128 }))
-        );
-        assert_eq!(
-            parse_response(Command::Microphone, "OK MICROPHONE 255"),
-            Ok(Response::Microphone(MicrophoneState { value: 255 }))
-        );
-        // Missing / malformed / out-of-range values are protocol errors.
-        assert!(parse_response(Command::Microphone, "OK MICROPHONE").is_err());
-        assert!(parse_response(Command::Microphone, "OK MICROPHONE 256").is_err());
-        assert!(parse_response(Command::Microphone, "OK MICROPHONE -1").is_err());
-        assert!(matches!(
-            parse_response(Command::Microphone, "ERR NO_STREAM_CONTROL"),
-            Err(ControlError::Unsupported(_))
-        ));
     }
 
     #[test]

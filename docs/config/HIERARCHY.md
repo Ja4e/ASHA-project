@@ -94,7 +94,7 @@ Validation messages name the canonical setting and keep the registered name in p
 
 ## Canonical hierarchy
 
-693 settings in 70 groups. Each row lists the registered name; its CLI flag and ENV name follow the pattern above (canonical flag `--` + lower-case name with `.`/`_` as `-`; ENV `ASHA_` + name with `.` as `_`).
+695 settings in 71 groups. Each row lists the registered name; its CLI flag and ENV name follow the pattern above (canonical flag `--` + lower-case name with `.`/`_` as `-`; ENV `ASHA_` + name with `.` as `_`).
 
 ### APP
 
@@ -743,6 +743,13 @@ Validation messages name the canonical setting and keep the registered name in p
 | `BLUETOOTH.DISCOVERY.SCAN.SCANNER_SELECT_TIMEOUT` | `APP.SCANNER_SELECT_TIMEOUT` | active |
 | `BLUETOOTH.DISCOVERY.SCAN.SCAN_THREAD_JOIN_TIMEOUT` | `APP.SCAN_THREAD_JOIN_TIMEOUT` | active |
 | `BLUETOOTH.DISCOVERY.SCAN.WRAPPER_CMD` | `SCAN.WRAPPER_CMD` | active |
+
+#### `BLUETOOTH.GATT`
+
+| Canonical name | Registered name | Status |
+|---|---|---|
+| `BLUETOOTH.GATT.MIC_VOLUME_ID` | `GATT.MIC_VOLUME_ID` | active |
+| `BLUETOOTH.GATT.MIC_VOLUME_SEC_ID` | `GATT.MIC_VOLUME_SEC_ID` | active |
 
 #### `BLUETOOTH.GATT.CHARACTERISTIC`
 

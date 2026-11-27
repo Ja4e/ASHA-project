@@ -1032,12 +1032,6 @@ impl BluetoothManager {
         self.monitor.device(mac)
     }
 
-    /// Replace the live RSSI auto-connect threshold for paired devices
-    /// (the GUI's Reconnect Rssi scale).
-    pub fn set_rssi_paired(&self, rssi: i16) {
-        self.monitor.set_rssi_paired(rssi);
-    }
-
     /// The resolver (GATT path caches) — for consumers that need
     /// Direct characteristic resolution on the same connection.
     pub fn resolver(&self) -> &Arc<Resolver> {

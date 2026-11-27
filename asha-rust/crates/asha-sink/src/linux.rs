@@ -431,9 +431,6 @@ pub trait GattCommands: Send {
     fn audio_control_command(&mut self, payload: &[u8]) -> bool;
     /// Write the volume characteristic.
     fn volume_write(&mut self, volume: i8);
-    /// Write the External Volume (microphone) characteristic; `false`
-    /// when the characteristic is absent or the write failed.
-    fn microphone_volume_write(&mut self, volume: u8) -> bool;
 }
 
 /// A full side over L2CAP + GATT (`class Side` minus the D-Bus
@@ -517,12 +514,6 @@ impl SideTransport for L2capSide {
         let volume = volume.min(0);
         self.volume = volume;
         self.gatt.volume_write(volume);
-    }
-
-    fn set_microphone_volume(&mut self, volume: u8) -> bool {
-        // Side::SetMicrophoneVolume: the External Volume
-        // characteristic carries one byte; absent on most aids.
-        self.gatt.microphone_volume_write(volume)
     }
 
     fn write_audio_frame(&mut self, packet: &AudioPacket) -> WriteStatus {

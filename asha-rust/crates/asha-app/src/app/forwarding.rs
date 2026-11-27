@@ -147,7 +147,7 @@ impl ForwardingHoldSettings {
         }
     }
 
-    pub fn resolved_path(&self) -> String {
+    fn resolved_path(&self) -> String {
         let p = self.socket_path.trim();
         if !p.is_empty() {
             return p.to_string();
@@ -229,8 +229,6 @@ pub enum Response {
     Pong,
     Stream(StreamState),
     Restart(RestartOutcome),
-    Volume(i8),
-    Microphone(u8),
 }
 
 // ---------------------------------------------------------------------------
@@ -291,8 +289,6 @@ impl From<proto::Response> for Response {
             proto::Response::Gate(g) => Response::Gate(g.into()),
             proto::Response::Stream(s) => Response::Stream(s.into()),
             proto::Response::Restart(r) => Response::Restart(r.into()),
-            proto::Response::Volume(v) => Response::Volume(v.value),
-            proto::Response::Microphone(m) => Response::Microphone(m.value),
         }
     }
 }
@@ -364,50 +360,19 @@ impl ForwardingClient {
 
     /// Send one request line and read one response line.
     pub fn request(&mut self, command: proto::Command) -> Result<Response, ControlError> {
-        self.request_line(command, command.as_str())
-    }
-
-    /// Send one request with an argument (`VOLUME -32`,
-    /// `MICROPHONE 128`) and read one response line.
-    pub fn request_line(
-        &mut self,
-        command: proto::Command,
-        line: &str,
-    ) -> Result<Response, ControlError> {
-        self.request_raw(line)?;
+        self.request_raw(command)?;
         let line = self.read_line()?;
         proto::parse_response(command, &line)
             .map(Response::from)
             .map_err(protocol_error)
     }
 
-    /// Apply one stream volume through the sink's own write path.
-    pub fn set_volume(&mut self, volume: i8) -> Result<i8, ControlError> {
-        let volume = volume.min(0);
-        match self.request_line(proto::Command::Volume, &format!("VOLUME {volume}"))? {
-            Response::Volume(v) => Ok(v),
-            _ => Err(ControlError::Protocol(
-                "VOLUME answered by a non-volume response".into(),
-            )),
-        }
-    }
-
-    /// Apply one microphone volume through the sink's own write path.
-    pub fn set_microphone(&mut self, volume: u8) -> Result<u8, ControlError> {
-        match self.request_line(proto::Command::Microphone, &format!("MICROPHONE {volume}"))? {
-            Response::Microphone(v) => Ok(v),
-            _ => Err(ControlError::Protocol(
-                "MICROPHONE answered by a non-microphone response".into(),
-            )),
-        }
-    }
-
-    fn request_raw(&mut self, line: &str) -> Result<(), ControlError> {
+    fn request_raw(&mut self, command: proto::Command) -> Result<(), ControlError> {
         if self.stream.is_none() {
             self.connect()?;
         }
         let stream = self.stream.as_mut().expect("connected");
-        let wire = format!("{line}\n");
+        let wire = format!("{}\n", command.as_str());
         match stream
             .write_all(wire.as_bytes())
             .and_then(|_| stream.flush())
@@ -417,7 +382,8 @@ impl ForwardingClient {
                 // The connection is in an unknown state: drop it.
                 self.close();
                 Err(ControlError::Unavailable(format!(
-                    "write failed during '{line}': {e}"
+                    "write failed during '{}': {e}",
+                    command.as_str()
                 )))
             }
         }

@@ -112,7 +112,6 @@ fn original_window_with_latency_block_maps_and_reopens() {
         model.reconnect_rssi = Some(-70);
         model.left = OriginalDeviceModel {
             alias: format!("LeftAid{n}"),
-            mac: Some("AA:BB:CC:DD:EE:01".into()),
             battery: Some(88),
             rssi: Some(-61),
             stream_volume: Some(-30),
@@ -141,6 +140,7 @@ fn original_window_with_latency_block_maps_and_reopens() {
         // block rides in the SAME window as the C++ volume grid.
         latency: Some((test_latency_block(), actions)),
         volume: None,
+        volume_throttle_ms: 500,
     });
 
     assert!(

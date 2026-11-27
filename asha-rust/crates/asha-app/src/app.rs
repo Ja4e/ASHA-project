@@ -1470,15 +1470,6 @@ impl Application {
                     ));
                     self.device_lifecycle.lock().unwrap().set_identity(identity);
                 }
-                // The original window's display readings (battery,
-                // stream volume, microphone volume, rssi): one read at
-                // the connected moment, on this worker thread.
-                let readings =
-                    crate::app::device_lifecycle::read_device_readings(manager, mac);
-                self.device_lifecycle
-                    .lock()
-                    .unwrap()
-                    .set_readings(mac, readings);
             }
         }
         self.publish_device_event(event);

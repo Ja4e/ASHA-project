@@ -192,12 +192,6 @@ pub trait SideTransport: Send {
     /// The volume characteristic, plus the persisted config item).
     fn set_stream_volume(&mut self, volume: i8);
 
-    /// Set the microphone (external) volume (0..=255; the External
-    /// Volume characteristic write). Backends without the
-    /// characteristic report `false` and change nothing
-    /// (`Side::SetMicrophoneVolume`).
-    fn set_microphone_volume(&mut self, volume: u8) -> bool;
-
     /// Write one 161-byte audio frame on the L2CAP CoC socket
     /// (`Side::WriteAudioFrame`, full status mapping).
     fn write_audio_frame(&mut self, packet: &AudioPacket) -> WriteStatus;
