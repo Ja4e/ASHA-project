@@ -1879,11 +1879,13 @@ mod lock_cleanup_tests {
     /// Timeout: the recorded ids are test-controlled scripts, so the
     /// Observable side effects land in the temp dir.
     fn cleanup_manager(dir: &tempfile::TempDir, timeout_s: f64) -> ProcessLockManager {
-        let mut config = LockConfig::default();
-        config.cleanup = CleanupSettings {
-            pactl_cmd: "sh".to_string(),
-            pactl_unload_module: vec!["-c".to_string()],
-            cleanup_command_timeout: timeout_s,
+        let config = LockConfig {
+            cleanup: CleanupSettings {
+                pactl_cmd: "sh".to_string(),
+                pactl_unload_module: vec!["-c".to_string()],
+                cleanup_command_timeout: timeout_s,
+            },
+            ..LockConfig::default()
         };
         ProcessLockManager::new(
             dir.path().join("process.lock"),

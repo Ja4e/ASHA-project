@@ -165,6 +165,8 @@ pub struct Application {
     /// The combined physical-output volume controller
     /// (AUDIO.OUTPUT_VOLUME_*): the GUI slider's backend.
     output_volume: Arc<crate::app::combined_output::OutputVolumeController>,
+    /// The system-mode volume authority (see the App field).
+    system_volume: Arc<crate::app::combined_output::SystemVolumeAuthority>,
     ///: the routing targets' identity registry
     /// (`AUDIO.TARGET1_MODE` / `AUDIO.TARGET2_MODE`).
     target_registry: Arc<Mutex<TargetPair>>,
@@ -409,6 +411,10 @@ impl Application {
             Arc::clone(&routing.make_backend),
             Logger::new("DUAL-BARRIER"),
         );
+        let system_volume = crate::app::combined_output::SystemVolumeAuthority::new(
+            Arc::clone(&routing.make_backend),
+            logger,
+        );
         let output_volume = crate::app::combined_output::OutputVolumeController::from_resolver(
             &config.resolver,
             Arc::clone(&routing.make_backend),
@@ -514,6 +520,7 @@ impl Application {
                 combiner: Arc::clone(&combiner),
                 routing: Arc::clone(&routing),
                 output_volume: Arc::clone(&output_volume),
+                system_volume: Arc::clone(&system_volume),
                 target_registry: Arc::clone(&target_registry),
                 device_lifecycle: Arc::clone(&device_lifecycle),
                 start_concurrent,
@@ -727,6 +734,7 @@ impl Application {
             routing,
             dual_barrier,
             output_volume,
+            system_volume,
             target_registry,
             device_lifecycle,
             packet_loss,
@@ -1092,12 +1100,26 @@ impl Application {
                 let running = self.combiner.lock().unwrap().is_running();
                 let mut audio_event = false;
                 let mut server_restarted = false;
+                let mut system_volume_event = false;
                 if let Some(ch) = listen_drain.as_ref() {
                     while let Some(ev) = ch.try_recv() {
                         if ev == asha_audio::pulse_subscribe::PulseEvent::ServerRestarted {
                             server_restarted = true;
                         } else if ev.is_audio_relevant() {
                             audio_event = true;
+                        }
+                        // The system volume authority's event drive: a
+                        // sink change or a server change (the default
+                        // sink moves) re-observes the authority —
+                        // event-driven, never a periodic rewrite, and
+                        // the observation only READS (the default sink
+                        // is never written by the application).
+                        if matches!(
+                            ev,
+                            asha_audio::pulse_subscribe::PulseEvent::Sink { .. }
+                                | asha_audio::pulse_subscribe::PulseEvent::ServerChanged
+                        ) {
+                            system_volume_event = true;
                         }
                         //: a sink removal invalidates the
                         // Target that resolved to it (stale runtime
@@ -1114,7 +1136,30 @@ impl Application {
                 if server_restarted {
                     self.on_audio_server_restarted();
                     last_monitor = Instant::now();
-                } else if running {
+                }
+                // The system observation: a short-lived worker (never
+                // the run loop's thread), epoch-guarded inside the
+                // authority, followed by the GUI model refresh.
+                if system_volume_event
+                    && self.output_volume.mode() == crate::app::combined_output::VolumeMode::System
+                {
+                    let authority = Arc::clone(&self.system_volume);
+                    let controller = Arc::clone(&self.output_volume);
+                    let bus = Arc::clone(&self.event_bus);
+                    let _ = std::thread::Builder::new()
+                        .name("system-volume-observer".to_owned())
+                        .spawn(move || {
+                            if let Some(snapshot) = authority.observe_and_mirror() {
+                                controller.note_system_observation(&snapshot);
+                            }
+                            // The read-only slider's observed value
+                            // refreshes with the model.
+                            bus.publish(&asha_core::events::Event::DeviceTelemetry {
+                                mac: String::new(),
+                            });
+                        });
+                }
+                if !server_restarted && running {
                     if audio_event {
                         self.monitor_pass();
                         last_monitor = Instant::now();
@@ -2333,6 +2378,8 @@ fn resolver_f64(resolver: &asha_config::ConfigResolver, key: &str, default: f64)
 
 struct AppDeps {
     output_volume: Arc<crate::app::combined_output::OutputVolumeController>,
+    /// The system-mode volume authority (see the App field).
+    system_volume: Arc<crate::app::combined_output::SystemVolumeAuthority>,
     manager: Arc<Mutex<Option<Arc<BluetoothManager>>>>,
     sink: Arc<AshaProcessManager>,
     /// The volume choke point: write_volume routes every
@@ -2602,6 +2649,7 @@ impl CoordinatorDeps for AppDeps {
         }
         let combiner = Arc::clone(&self.combiner);
         let output_volume = Arc::clone(&self.output_volume);
+        let system_volume_for_start = Arc::clone(&self.system_volume);
         let volume_target_registry = Arc::clone(&self.target_registry);
         let make = Arc::clone(&self.routing.make_backend);
         let make_for_events = Arc::clone(&make);
@@ -2670,12 +2718,30 @@ impl CoordinatorDeps for AppDeps {
                                 reg.target2.effective_name().to_owned(),
                             ]
                         };
-                        output_volume.set_targets(targets);
+                        output_volume.set_targets(targets.clone());
                         let status = output_volume.apply(output_volume.status().percent);
                         logger.info(&format!(
                             "[OUTPUT-VOLUME] re-applied after routing start: {}% via {:?}",
                             status.percent, status.mechanism
                         ));
+                        // The system volume authority's targets follow the
+                        // same refresh (its epoch bumps; stale
+                        // observations are dropped) and one
+                        // observation lands immediately so the GUI's
+                        // read-only slider never shows a stale zero.
+                        system_volume_for_start.set_targets(targets);
+                        if output_volume.mode() == crate::app::combined_output::VolumeMode::System {
+                            if let Some(snapshot) = system_volume_for_start.observe_and_mirror() {
+                                output_volume.note_system_observation(&snapshot);
+                                logger.info(&format!(
+                                    "[system-VOLUME] observed after routing start: {}",
+                                    match snapshot.cubic_percent {
+                                        Some(p) => format!("{p}% (pulse cubic scale)"),
+                                        None => "no default sink observed".to_owned(),
+                                    }
+                                ));
+                            }
+                        }
                     }
                     report.outcome
                 } else {

@@ -344,6 +344,12 @@ enum Pending {
     /// The volume probe's step machine (verified readback with a
     /// delta-then-restore write, then the route hardware check).
     ProbeStep { state: ProbeState },
+    /// `observe_sink`: the node's Props after the round trip, parsed
+    /// into the full observation (linear + mute + hardware).
+    ObserveRead {
+        reply: Sender<Result<Option<crate::routing::SinkObservation>, String>>,
+        node: u32,
+    },
 }
 
 impl Pending {
@@ -451,6 +457,32 @@ enum Cmd {
     },
     SetBranchVolume {
         linear: f32,
+        reply: Sender<Result<(), String>>,
+    },
+    /// One branch's LIVE channel selection (the GUI's
+    /// LEFT/RIGHT/BOTH buttons).
+    SetBranchChannel {
+        source: String,
+        mode: crate::routing::ChannelMode,
+        reply: Sender<Result<(), String>>,
+    },
+    /// Read one sink's effective volume state (linear + mute +
+    /// hardware flag) — the system volume authority's observation.
+    ObserveSink {
+        name: String,
+        reply: Sender<Result<Option<crate::routing::SinkObservation>, String>>,
+    },
+    /// Set one sink's volume as the LINEAR amplitude (the desktop
+    /// mirror path — no percent round trip).
+    SetSinkVolumeLinear {
+        name: String,
+        linear: f32,
+        reply: Sender<Result<(), String>>,
+    },
+    /// Set one sink's mute flag (volumes preserved).
+    SetSinkMute {
+        name: String,
+        muted: bool,
         reply: Sender<Result<(), String>>,
     },
     Shutdown,
@@ -1154,6 +1186,131 @@ fn handle_cmd(cmd: Cmd, ctx: &LoopCtx, main_loop: &pw::main_loop::MainLoopRc) {
             let _ = reply.send(Ok(()));
         }
 
+        // The LIVE channel selection: the branch named by its null
+        // sink (the side's source). A missing branch is an explicit
+        // error (the side is not currently routed), never a silent
+        // no-op.
+        Cmd::SetBranchChannel {
+            source,
+            mode,
+            reply,
+        } => {
+            let mut applied = false;
+            for_each_branch(ctx, |branch| {
+                if branch.source == source {
+                    branch.shared.set_channel(mode);
+                    applied = true;
+                }
+                branch.shared.gate.generation()
+            });
+            let _ = reply.send(if applied {
+                Ok(())
+            } else {
+                Err(format!(
+                    "no routed branch for source {source} (the side is not currently                      shared; the selection applies at the next routing start)"
+                ))
+            });
+        }
+
+        // The linear mirror write: the default sink's observed linear,
+        // unchanged, verified by readback (no percent conversion).
+        Cmd::SetSinkVolumeLinear {
+            name,
+            linear,
+            reply,
+        } => {
+            let Some((node_id, node)) = bind_node(ctx, &name) else {
+                let _ = reply.send(Err(format!(
+                    "the sink {name} has no node in the graph (cannot set volume)"
+                )));
+                return;
+            };
+            let channels = ctx
+                .graph
+                .borrow()
+                .node_props
+                .get(&node_id)
+                .map(|p| p.effective().len())
+                .unwrap_or(2)
+                .max(1);
+            let expected = vec![linear; channels];
+            let pod = crate::pw_pod::props_pod(&expected);
+            let pod = match pw::spa::pod::Pod::from_bytes(&pod) {
+                Some(p) => p,
+                None => {
+                    let _ = reply.send(Err("the Props pod did not serialize".into()));
+                    return;
+                }
+            };
+            node.set_param(pw::spa::param::ParamType::Props, 0, pod);
+            let pending = Pending::VolumeWritten {
+                reply,
+                node: node_id,
+                expected,
+            };
+            if let Err((e, pending)) = sync_then(ctx, pending) {
+                pending.fail(e);
+            }
+        }
+
+        // The system volume authority's read: the node's Props, verified by
+        // the round trip, parsed into the observation.
+        Cmd::ObserveSink { name, reply } => {
+            let Some((node_id, node)) = bind_node(ctx, &name) else {
+                let _ = reply.send(Ok(None));
+                return;
+            };
+            node.subscribe_params(&[pw::spa::param::ParamType::Props]);
+            node.enum_params(0, Some(pw::spa::param::ParamType::Props), 0, u32::MAX);
+            let pending = Pending::ObserveRead {
+                reply,
+                node: node_id,
+            };
+            if let Err((e, pending)) = sync_then(ctx, pending) {
+                pending.fail(e);
+            }
+        }
+
+        // Mute with the volumes PRESERVED: re-emit the node's current
+        // channel volumes plus the mute flag, verified by readback.
+        Cmd::SetSinkMute { name, muted, reply } => {
+            let Some((node_id, node)) = bind_node(ctx, &name) else {
+                let _ = reply.send(Err(format!(
+                    "the sink {name} has no node in the graph (cannot set mute)"
+                )));
+                return;
+            };
+            let (channels, current) = ctx
+                .graph
+                .borrow()
+                .node_props
+                .get(&node_id)
+                .map(|p| (p.effective().len().max(1), p.effective()))
+                .unwrap_or((2, vec![1.0, 1.0]));
+            let volumes = if current.is_empty() {
+                vec![1.0; channels]
+            } else {
+                current
+            };
+            let pod = crate::pw_pod::props_pod_with_mute(&volumes, muted);
+            let pod = match pw::spa::pod::Pod::from_bytes(&pod) {
+                Some(p) => p,
+                None => {
+                    let _ = reply.send(Err("the Props pod did not serialize".into()));
+                    return;
+                }
+            };
+            node.set_param(pw::spa::param::ParamType::Props, 0, pod);
+            let pending = Pending::VolumeWritten {
+                reply,
+                node: node_id,
+                expected: volumes,
+            };
+            if let Err((e, pending)) = sync_then(ctx, pending) {
+                pending.fail(e);
+            }
+        }
+
         Cmd::Shutdown => {
             ctx.inner.disconnected.store(true, Ordering::SeqCst);
             main_loop.quit();
@@ -1563,6 +1720,20 @@ fn dispatch(ctx: &LoopCtx, pending: Pending) {
                 .map(linear_to_percent);
             let _ = reply.send(Ok(percent));
         }
+        Pending::ObserveRead { reply, node } => {
+            let observed =
+                ctx.graph
+                    .borrow()
+                    .node_props
+                    .get(&node)
+                    .map(|p| crate::routing::SinkObservation {
+                        linear: p.effective().first().copied().unwrap_or(1.0),
+                        channels: p.effective().len(),
+                        muted: p.muted,
+                        hardware: p.hardware,
+                    });
+            let _ = reply.send(Ok(observed));
+        }
         Pending::ProbeStep { state } => probe_advance(ctx, state),
     }
 }
@@ -1918,6 +2089,44 @@ impl RoutingBackend for NativeBackend {
 
     fn set_branch_volume(&mut self, linear: f32) -> Result<(), String> {
         self.call(|reply| Cmd::SetBranchVolume { linear, reply })
+    }
+
+    fn set_branch_channel(
+        &mut self,
+        source: &str,
+        mode: crate::routing::ChannelMode,
+    ) -> Result<(), String> {
+        self.call(|reply| Cmd::SetBranchChannel {
+            source: source.to_owned(),
+            mode,
+            reply,
+        })
+    }
+
+    fn observe_sink(
+        &mut self,
+        name: &str,
+    ) -> Result<Option<crate::routing::SinkObservation>, String> {
+        self.call(|reply| Cmd::ObserveSink {
+            name: name.to_owned(),
+            reply,
+        })
+    }
+
+    fn set_sink_volume_linear(&mut self, name: &str, linear: f32) -> Result<(), String> {
+        self.call(|reply| Cmd::SetSinkVolumeLinear {
+            name: name.to_owned(),
+            linear,
+            reply,
+        })
+    }
+
+    fn set_sink_mute(&mut self, name: &str, muted: bool) -> Result<(), String> {
+        self.call(|reply| Cmd::SetSinkMute {
+            name: name.to_owned(),
+            muted,
+            reply,
+        })
     }
 
     fn probe_output_volume(&mut self, targets: &[String]) -> Result<VolumeProbeReport, String> {

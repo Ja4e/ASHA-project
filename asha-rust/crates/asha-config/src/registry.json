@@ -242,8 +242,11 @@
       "START_MIN_SIDES": 1,
       "START_CONCURRENT": true,
       "DUAL_BARRIER": "strict",
-      "OUTPUT_VOLUME_MODE": "auto",
-      "OUTPUT_VOLUME_DEFAULT": 100
+      "OUTPUT_VOLUME_MODE": "software",
+      "OUTPUT_VOLUME_DEFAULT": 100,
+      "COMBINER_ENABLED": true,
+      "SHARING_ENABLED": true,
+      "SHARING_COUNT": 2
     },
     "REGEX": {
       "RING_PATTERN": "Ring Occupancy:\\s*(\\d+)\\s+High:\\s*(\\d+)\\s+Ring Dropped:\\s*(\\d+)\\s+Total:\\s*(\\d+)\\s+Adapter Dropped:\\s*(\\d+)\\s+Total:\\s*(\\d+)\\s+Silence:\\s*(\\d+)\\s+Total:\\s*(\\d+)(?:\\s+Rssi:\\s*(\\d+),\\s*(\\d+))?",
@@ -1691,7 +1694,10 @@
     "GATT.MIC_VOLUME_SEC_ID": "BLUETOOTH.GATT.MIC_VOLUME_SEC_ID",
     "AUDIO.DUAL_BARRIER": "AUDIO.DUAL_BARRIER",
     "AUDIO.OUTPUT_VOLUME_MODE": "AUDIO.OUTPUT_VOLUME_MODE",
-    "AUDIO.OUTPUT_VOLUME_DEFAULT": "AUDIO.OUTPUT_VOLUME_DEFAULT"
+    "AUDIO.OUTPUT_VOLUME_DEFAULT": "AUDIO.OUTPUT_VOLUME_DEFAULT",
+    "AUDIO.COMBINER_ENABLED": "AUDIO.COMBINER_ENABLED",
+    "AUDIO.SHARING_ENABLED": "AUDIO.SHARING_ENABLED",
+    "AUDIO.SHARING_COUNT": "AUDIO.SHARING_COUNT"
   },
   "pinned_change_class": {
     "APP.ALLOW_MAC_REPLACEMENT": "session_restart",
@@ -2398,7 +2404,10 @@
     "GATT.MIC_VOLUME_SEC_ID": "session_restart",
     "AUDIO.DUAL_BARRIER": "session_restart",
     "AUDIO.OUTPUT_VOLUME_MODE": "session_restart",
-    "AUDIO.OUTPUT_VOLUME_DEFAULT": "live"
+    "AUDIO.OUTPUT_VOLUME_DEFAULT": "live",
+    "AUDIO.COMBINER_ENABLED": "live",
+    "AUDIO.SHARING_ENABLED": "live",
+    "AUDIO.SHARING_COUNT": "live"
   },
   "status": {
     "APP.DEFAULT_RETRY_INTERVAL": "reserved",
@@ -13223,14 +13232,14 @@
     },
     {
       "key": "AUDIO.OUTPUT_VOLUME_MODE",
-      "default": "auto",
+      "default": "software",
       "source_keys": [
         "AUDIO.OUTPUT_VOLUME_MODE"
       ],
       "cli_dest": "output_volume_mode",
       "cli_flag": "--output-volume-mode",
       "env_name": "ASHA_AUDIO_OUTPUT_VOLUME_MODE",
-      "doc": "The combined physical-output volume mode: auto (hardware when both targets verify, else the identical software gain), hardware (identical verified node volume on both targets), software (the identical branch gain on both branches).",
+      "doc": "The combined physical-output volume mode: auto (hardware when both targets verify, else the identical software gain), hardware (identical verified node volume on both targets), software (the identical branch gain on both branches, hardware pinned at maximum), system (the desktop/system volume authority owns the volume: the application observes the default sink, mirrors it to every additional shared output and keeps its own gain at unity — standard PipeWire/PulseAudio interfaces, no desktop-specific dependency).",
       "canonical_key": "AUDIO.OUTPUT_VOLUME_MODE",
       "canonical_cli_dest": "output_volume_mode",
       "canonical_cli_flag": "--output-volume-mode",
@@ -13400,6 +13409,48 @@
       "canonical_cli_dest": "logging_diagnostics_device_lifecycle",
       "canonical_cli_flag": "--logging-diagnostics-device-lifecycle",
       "canonical_env_name": "ASHA_LOGGING_DIAGNOSTICS_DEVICE_LIFECYCLE"
+    },
+    {
+      "key": "AUDIO.COMBINER_ENABLED",
+      "default": true,
+      "source_keys": [
+        "AUDIO.COMBINER_ENABLED"
+      ],
+      "cli_dest": "audio_combiner_enabled",
+      "cli_flag": "--audio-combiner-enabled",
+      "env_name": "ASHA_AUDIO_COMBINER_ENABLED",
+      "canonical_key": "AUDIO.COMBINER_ENABLED",
+      "canonical_cli_dest": "audio_combiner_enabled",
+      "canonical_cli_flag": "--audio-combiner-enabled",
+      "canonical_env_name": "ASHA_AUDIO_COMBINER_ENABLED"
+    },
+    {
+      "key": "AUDIO.SHARING_ENABLED",
+      "default": true,
+      "source_keys": [
+        "AUDIO.SHARING_ENABLED"
+      ],
+      "cli_dest": "audio_sharing_enabled",
+      "cli_flag": "--audio-sharing-enabled",
+      "env_name": "ASHA_AUDIO_SHARING_ENABLED",
+      "canonical_key": "AUDIO.SHARING_ENABLED",
+      "canonical_cli_dest": "audio_sharing_enabled",
+      "canonical_cli_flag": "--audio-sharing-enabled",
+      "canonical_env_name": "ASHA_AUDIO_SHARING_ENABLED"
+    },
+    {
+      "key": "AUDIO.SHARING_COUNT",
+      "default": 2,
+      "source_keys": [
+        "AUDIO.SHARING_COUNT"
+      ],
+      "cli_dest": "audio_sharing_count",
+      "cli_flag": "--audio-sharing-count",
+      "env_name": "ASHA_AUDIO_SHARING_COUNT",
+      "canonical_key": "AUDIO.SHARING_COUNT",
+      "canonical_cli_dest": "audio_sharing_count",
+      "canonical_cli_flag": "--audio-sharing-count",
+      "canonical_env_name": "ASHA_AUDIO_SHARING_COUNT"
     }
   ],
   "schema": {
@@ -16347,13 +16398,26 @@
       "choices": [
         "auto",
         "hardware",
-        "software"
+        "software",
+        "system"
       ]
     },
     "AUDIO.OUTPUT_VOLUME_DEFAULT": {
       "type": "int",
       "min": 0,
       "max": 150
+    },
+    "AUDIO.COMBINER_ENABLED": {
+      "type": "bool"
+    },
+    "AUDIO.SHARING_ENABLED": {
+      "type": "bool"
+    },
+    "AUDIO.SHARING_COUNT": {
+      "type": "int",
+      "min": 1,
+      "max": 2,
+      "numeric_value": true
     }
   },
   "int_strict_keys": [

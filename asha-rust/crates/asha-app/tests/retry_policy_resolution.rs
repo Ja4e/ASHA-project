@@ -19,7 +19,7 @@
 //! Never constructed by hand.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use asha_app::app::stream_control::{

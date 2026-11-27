@@ -263,11 +263,15 @@
                         "FALLBACK_POLICY": "once",
                         "MODE": "legacy"
                 },
+                "COMBINER_ENABLED": true,
+                "DUAL_BARRIER": "strict",
                 "LATENCY": {
                         "LAT1": 34,
                         "LAT2": 0,
                         "RESET_LATENCY_ON_RECONNECT": false
                 },
+                "OUTPUT_VOLUME_DEFAULT": 100,
+                "OUTPUT_VOLUME_MODE": "software",
                 "PACKET_LOSS": {
                         "AFFECT_SINK": "asha",
                         "COOLDOWN": "random:2.0,4.0",
@@ -359,7 +363,9 @@
                         "VOLUME_PERCENT": "Volume:.*?(\\d+)%",
                         "ZOMBIE_CLEANUP_INTERVAL": 30.0,
                         "ZOMBIE_RECONCILE_INTERVAL": 30.0
-                }
+                },
+                "SHARING_COUNT": 2,
+                "SHARING_ENABLED": true
         },
         "BLUETOOTH": {
                 "ADAPTER": {
@@ -1034,7 +1040,7 @@
                         "GATT_NOT_ATTEMPTED_PREFIX": "Not attempted",
                         "GATT_NO_DEVICES_STATUS": "No connected devices",
                         "GATT_NO_DEVICES_TEXT": "Not ready: no connected devices",
-                        "GATT_ONLY_TITLE": "ASHA GATT Control",
+                        "GATT_ONLY_TITLE": "ASHA Manager",
                         "GATT_QUEUED_TEMPLATE": "Queued: {volume}",
                         "GATT_READY_TEXT": "Ready: manual GATT can be triggered",
                         "GATT_ROW_MAX_WIDTH": 480,
@@ -1079,7 +1085,7 @@
                         "WIDGET_POLL_INTERVAL": 0.05,
                         "WINDOW_HEIGHT": 200,
                         "WINDOW_READY_POLL_SLICE": 0.1,
-                        "WINDOW_TITLE": "ASHA Latency Control",
+                        "WINDOW_TITLE": "ASHA Manager",
                         "WINDOW_WIDTH": 300
                 }
         }

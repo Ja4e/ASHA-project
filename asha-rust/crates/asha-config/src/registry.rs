@@ -266,6 +266,8 @@ mod tests {
 
     #[test]
     fn registry_loads() {
+        // 708 = 705 + the combiner/sharing keys (AUDIO.COMBINER_ENABLED,
+        // AUDIO.SHARING_ENABLED, AUDIO.SHARING_COUNT)
         // 705 = 699 (689 + the ten dual-device/routing/GUI keys:
         // AUDIO.BACKEND, AUDIO.NATIVE_FALLBACK_POLICY, AUDIO.ROUTING_MODE,
         // AUDIO.TARGET1_MODE, AUDIO.TARGET2_MODE, AUDIO.START_MIN_SIDES,
@@ -276,8 +278,8 @@ mod tests {
         // the earlier 699 pin predated them)
         // + the dual-output keys (AUDIO.DUAL_BARRIER,
         // AUDIO.OUTPUT_VOLUME_MODE, AUDIO.OUTPUT_VOLUME_DEFAULT).
-        assert_eq!(REGISTRY.options.len(), 705);
-        assert_eq!(REGISTRY.schema.len(), 705);
+        assert_eq!(REGISTRY.options.len(), 708);
+        assert_eq!(REGISTRY.schema.len(), 708);
         assert!(!REGISTRY.canonical.is_empty());
     }
 

@@ -27,6 +27,9 @@ use pipewire::spa::utils::{Id, SpaTypes};
 pub const PROP_VOLUME: u32 = spa_sys::SPA_PROP_volume;
 /// The `channelVolumes` prop key of a `Props` object.
 pub const PROP_CHANNEL_VOLUMES: u32 = spa_sys::SPA_PROP_channelVolumes;
+/// The Props `mute` flag (Bool) — the pulse-pulse/pipewire mute
+/// surface used by the default-sink mirroring path.
+pub const PROP_MUTE: u32 = spa_sys::SPA_PROP_mute;
 
 /// One parsed `Props` pod: the volumes plus the prop flags observed
 /// on `channelVolumes` (the `HARDWARE` bit is the hardware-mixer
@@ -41,6 +44,9 @@ pub struct ParsedVolumes {
     /// True when the `channelVolumes` property carried the SPA
     /// `HARDWARE` flag (a route's hardware mixer volume).
     pub hardware: bool,
+    /// The `mute` flag when the pod carries it (False when absent —
+    /// an absent flag means not muted).
+    pub muted: bool,
 }
 
 impl ParsedVolumes {
@@ -59,6 +65,37 @@ impl ParsedVolumes {
 ///
 /// `volume` (the scalar) is written as the first channel, matching
 /// the shape the reference session manager produces.
+/// The Props pod carrying the volumes AND the mute flag (the
+/// mirroring path's write shape: volumes preserved, mute set).
+pub fn props_pod_with_mute(channel_volumes: &[f32], muted: bool) -> Vec<u8> {
+    let scalar = channel_volumes.first().copied().unwrap_or(1.0);
+    let obj = Object {
+        type_: SpaTypes::ObjectParamProps.as_raw(),
+        id: ParamType::Props.as_raw(),
+        properties: vec![
+            Property {
+                key: PROP_VOLUME,
+                flags: PropertyFlags::empty(),
+                value: Value::Float(scalar),
+            },
+            Property {
+                key: PROP_CHANNEL_VOLUMES,
+                flags: PropertyFlags::empty(),
+                value: Value::ValueArray(ValueArray::Float(channel_volumes.to_vec())),
+            },
+            Property {
+                key: PROP_MUTE,
+                flags: PropertyFlags::empty(),
+                value: Value::Bool(muted),
+            },
+        ],
+    };
+    PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &Value::Object(obj))
+        .expect("serialize Props")
+        .0
+        .into_inner()
+}
+
 pub fn props_pod(channel_volumes: &[f32]) -> Vec<u8> {
     let scalar = channel_volumes.first().copied().unwrap_or(1.0);
     let obj = Object {
@@ -95,6 +132,7 @@ pub fn parse_props(pod: &Pod) -> Option<ParsedVolumes> {
     }
     let mut channel = None;
     let mut hardware = false;
+    let mut muted = false;
     if let Some(prop) = obj.find_prop(Id(PROP_CHANNEL_VOLUMES)) {
         hardware = prop.flags().contains(PodPropFlags::HARDWARE);
         channel = read_float_array(prop.value());
@@ -102,6 +140,9 @@ pub fn parse_props(pod: &Pod) -> Option<ParsedVolumes> {
     let scalar = obj
         .find_prop(Id(PROP_VOLUME))
         .and_then(|prop| read_float(prop.value()));
+    if let Some(prop) = obj.find_prop(Id(PROP_MUTE)) {
+        muted = read_bool(prop.value()).unwrap_or(false);
+    }
     if channel.is_none() && scalar.is_none() {
         return None;
     }
@@ -109,6 +150,7 @@ pub fn parse_props(pod: &Pod) -> Option<ParsedVolumes> {
         channel: channel.unwrap_or_default(),
         scalar,
         hardware,
+        muted,
     })
 }
 
@@ -130,6 +172,13 @@ pub fn parse_route_props(pod: &Pod) -> Option<ParsedVolumes> {
 }
 
 /// Read one scalar `Float` pod.
+fn read_bool(pod: &Pod) -> Option<bool> {
+    match pod.downcast_as::<bool>() {
+        Ok(value) => Some(value),
+        Err(pod) => pod.downcast_as::<i32>().ok().map(|v| v != 0),
+    }
+}
+
 fn read_float(pod: &Pod) -> Option<f32> {
     let raw = pod.as_raw_ptr();
     unsafe {

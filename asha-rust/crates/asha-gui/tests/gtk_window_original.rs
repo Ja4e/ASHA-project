@@ -107,23 +107,24 @@ fn original_window_maps_closes_and_reopens_on_a_real_display() {
     let feeds_in_feed = Arc::clone(&feeds);
     let feed = move || {
         let n = feeds_in_feed.fetch_add(1, Ordering::SeqCst);
-        let mut model = OriginalWindowModel::default();
-        model.sink_name = format!("asha_test_{n:x}");
-        model.hisync = Some(0xabcd);
-        model.left = OriginalDeviceModel {
-            alias: format!("LeftAid{n}"),
-            battery: Some(88),
-            rssi: Some(-61),
-            stream_volume: Some(-30),
-            mic_volume: Some(200),
-            streaming: true,
-            last_error: None,
-        };
-        model.right = OriginalDeviceModel {
-            alias: String::new(),
-            ..OriginalDeviceModel::default()
-        };
-        model
+        OriginalWindowModel {
+            sink_name: format!("asha_test_{n:x}"),
+            hisync: Some(0xabcd),
+            left: OriginalDeviceModel {
+                alias: format!("LeftAid{n}"),
+                battery: Some(88),
+                rssi: Some(-61),
+                stream_volume: Some(-30),
+                mic_volume: Some(200),
+                streaming: true,
+                last_error: None,
+            },
+            right: OriginalDeviceModel {
+                alias: String::new(),
+                ..OriginalDeviceModel::default()
+            },
+            ..OriginalWindowModel::default()
+        }
     };
     let host = OriginalHost::new(OriginalHostConfig {
         title: "ASHA Devices".to_owned(),
@@ -132,6 +133,7 @@ fn original_window_maps_closes_and_reopens_on_a_real_display() {
         // design only (GTK.SHOW_LATENCY_CONTROLS off).
         latency: None,
         volume: None,
+        combiner: None,
         volume_throttle_ms: 500,
     });
     let baseline = viewable_root_children();

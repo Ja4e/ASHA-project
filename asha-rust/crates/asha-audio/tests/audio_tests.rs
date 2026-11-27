@@ -19,7 +19,7 @@ use asha_audio::routing::PactlBackend;
 /// Combiner consumes the [`asha_audio::routing::RoutingBackend`]
 /// Boundary; the wire arguments the scripts assert are exactly what
 /// [`PactlBackend`] issues).
-fn backend<'a, R: PactlRunner>(runner: &'a mut R) -> PactlBackend<&'a mut R> {
+fn backend<R: PactlRunner>(runner: &mut R) -> PactlBackend<&mut R> {
     PactlBackend::new(runner, PactlProtocol::default())
 }
 
@@ -733,12 +733,11 @@ mod subscriber_events {
         // Scripted runner answers "1" for every load), and an
         // Unrelated module: only the two foreign indexes are reaped.
         let mut runner = TwoPhaseRunner::new(&["asha_sink", "bt_sink"], &[]);
-        runner.modules = format!(
-            "1\tmodule-loopback\tsink=asha_sink latency_msec=34\n\
+        runner.modules = "1\tmodule-loopback\tsink=asha_sink latency_msec=34\n\
              42\tmodule-loopback\tsink=asha_sink latency_msec=34\n\
              43\tmodule-null-sink\tsink_name=bt_null\n\
              50\tmodule-suspend-sink\t(whatever)\n"
-        );
+            .to_owned();
         let mut comb = combiner();
         assert_eq!(
             comb.start(&mut backend(&mut runner), 1.0, 0.01, |_| {}),

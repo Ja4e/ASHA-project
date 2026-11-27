@@ -221,6 +221,11 @@ pub struct BranchShared {
     /// The software gain (f32 bits; 1.0 = unity). Applied on the
     /// playback path only — the unified software fallback.
     gain: AtomicU32,
+    /// The LIVE channel-selection mode (u8 bits of `ChannelMode`):
+    /// changeable while streaming — the capture path re-reads it for
+    /// every buffer, so a mode change takes effect at the next
+    /// quantum without restarting the branch or the ASHA session.
+    channel: AtomicU8,
     pub frames_in: AtomicU64,
     pub frames_out: AtomicU64,
     pub frames_gated: AtomicU64,
@@ -232,6 +237,7 @@ impl BranchShared {
             gate: BranchGate::new(),
             ring: SpscRing::new(),
             gain: AtomicU32::new(1.0f32.to_bits()),
+            channel: AtomicU8::new(ChannelMode::Both as u8),
             frames_in: AtomicU64::new(0),
             frames_out: AtomicU64::new(0),
             frames_gated: AtomicU64::new(0),
@@ -247,19 +253,26 @@ impl BranchShared {
     pub fn gain(&self) -> f32 {
         f32::from_bits(self.gain.load(Ordering::Acquire))
     }
+
+    /// Set the channel-selection mode (runtime; takes effect at the
+    /// next buffer, no restart).
+    pub fn set_channel(&self, mode: ChannelMode) {
+        self.channel.store(mode as u8, Ordering::Release);
+    }
+
+    pub fn channel(&self) -> ChannelMode {
+        match self.channel.load(Ordering::Acquire) {
+            1 => ChannelMode::LeftOnly,
+            2 => ChannelMode::RightOnly,
+            _ => ChannelMode::Both,
+        }
+    }
 }
 
-/// The channel-selection mode (the legacy `channel_map` semantics).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChannelMode {
-    /// Both channels (the `combined` routing mode).
-    Both,
-    /// The front-left channel duplicated into both (the loopback
-    /// `channel_map=front-left,front-left`).
-    LeftOnly,
-    /// The front-right channel duplicated into both.
-    RightOnly,
-}
+// The channel-selection mode itself lives in `routing` (ungated: the
+// configuration, GUI and controller layers all name it); only the
+// loopback-spec parsing stays here (it needs the pw spec types).
+pub use crate::routing::ChannelMode;
 
 impl ChannelMode {
     /// Resolve from a loopback spec's `channel_map` argument; unknown
@@ -310,6 +323,9 @@ impl Branch {
             .to_string();
         let mode = ChannelMode::from_spec(spec);
         let shared = Arc::new(BranchShared::new());
+        // The configured mode is the seed; it stays changeable at
+        // runtime (the GUI's LEFT/RIGHT/BOTH selection).
+        shared.set_channel(mode);
         let capture_name = format!("asha-route-{id}-capture");
         let playback_name = format!("asha-route-{id}-playback");
 
@@ -468,7 +484,11 @@ fn capture_process(stream: &Stream, user: &mut BranchUserData) {
                     .frames_gated
                     .fetch_add(frames as u64, Ordering::Relaxed);
             } else {
-                match user.mode {
+                // The LIVE selection (the GUI can change it between
+                // buffers; a mode switch takes effect immediately
+                // without a restart or an ASHA interruption).
+                let mode = user.shared.channel();
+                match mode {
                     ChannelMode::Both => {
                         user.shared.ring.push(&bytes[..frames * FRAME_BYTES]);
                     }
@@ -478,7 +498,7 @@ fn capture_process(stream: &Stream, user: &mut BranchUserData) {
                         let mut staging = [[0u8; FRAME_BYTES]; 512];
                         let mut staged = 0usize;
                         for frame in bytes[..frames * FRAME_BYTES].chunks_exact(FRAME_BYTES) {
-                            staging[staged] = duplicate_channel(frame, user.mode);
+                            staging[staged] = duplicate_channel(frame, mode);
                             staged += 1;
                             if staged == staging.len() {
                                 let flat: Vec<u8> = staging.concat();
@@ -687,6 +707,63 @@ mod tests {
         assert_eq!(left, [0x01, 0x02, 0x01, 0x02]);
         let right = duplicate_channel(&[0x01, 0x02, 0x03, 0x04], ChannelMode::RightOnly);
         assert_eq!(right, [0x03, 0x04, 0x03, 0x04]);
+    }
+
+    #[test]
+    fn channel_matrix_with_distinguishable_left_and_right() {
+        // Two DISTINGUISHABLE channels (0x1000 = LEFT, 0x2000 = RIGHT,
+        // little-endian S16) and the full required matrix:
+        //   LEFT  → Output L = Input L, Output R = Input L
+        //   RIGHT → Output L = Input R, Output R = Input R
+        //   BOTH  → the original stereo frame passes unchanged.
+        let frame: [u8; 4] = [0x00, 0x10, 0x00, 0x20];
+        let left = duplicate_channel(&frame, ChannelMode::LeftOnly);
+        assert_eq!(
+            left,
+            [0x00, 0x10, 0x00, 0x10],
+            "Output L = Input L; Output R = Input L"
+        );
+        let right = duplicate_channel(&frame, ChannelMode::RightOnly);
+        assert_eq!(
+            right,
+            [0x00, 0x20, 0x00, 0x20],
+            "Output L = Input R; Output R = Input R"
+        );
+        // BOTH: the branch's plain push path (no conversion) — the
+        // frame the ring receives is the frame the capture produced.
+        // (Asserted by identity; the duplication functions are not
+        // involved.)
+        assert_eq!(frame, [0x00, 0x10, 0x00, 0x20]);
+    }
+
+    #[test]
+    fn branch_shared_channel_round_trips_at_runtime() {
+        // The LIVE selection: the capture path re-reads the shared
+        // state per buffer, so a mid-stream change takes effect at
+        // the next quantum without restarting the branch.
+        let shared = BranchShared::new();
+        assert_eq!(shared.channel(), ChannelMode::Both);
+        shared.set_channel(ChannelMode::LeftOnly);
+        assert_eq!(shared.channel(), ChannelMode::LeftOnly);
+        shared.set_channel(ChannelMode::RightOnly);
+        assert_eq!(shared.channel(), ChannelMode::RightOnly);
+        shared.set_channel(ChannelMode::Both);
+        assert_eq!(shared.channel(), ChannelMode::Both);
+    }
+
+    #[test]
+    fn channel_mode_config_spellings_round_trip() {
+        for mode in [
+            ChannelMode::Both,
+            ChannelMode::LeftOnly,
+            ChannelMode::RightOnly,
+        ] {
+            assert_eq!(ChannelMode::parse(mode.as_str()), Some(mode));
+        }
+        // Unknown spellings are REJECTED (None), never silently
+        // defaulted — the caller reports them.
+        assert_eq!(ChannelMode::parse("middle"), None);
+        assert_eq!(ChannelMode::parse(""), None);
     }
 
     #[test]

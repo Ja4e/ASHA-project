@@ -106,21 +106,22 @@ fn original_window_with_latency_block_maps_and_reopens() {
     let feeds_in_feed = Arc::clone(&feeds);
     let feed = move || {
         let n = feeds_in_feed.fetch_add(1, Ordering::SeqCst);
-        let mut model = OriginalWindowModel::default();
-        model.sink_name = format!("asha_test_{n:x}");
-        model.hisync = Some(0xabcd);
-        model.reconnect_rssi = Some(-70);
-        model.left = OriginalDeviceModel {
-            alias: format!("LeftAid{n}"),
-            battery: Some(88),
-            rssi: Some(-61),
-            stream_volume: Some(-30),
-            mic_volume: Some(200),
-            streaming: true,
-            last_error: None,
-        };
-        model.right = OriginalDeviceModel::blank();
-        model
+        OriginalWindowModel {
+            sink_name: format!("asha_test_{n:x}"),
+            hisync: Some(0xabcd),
+            reconnect_rssi: Some(-70),
+            left: OriginalDeviceModel {
+                alias: format!("LeftAid{n}"),
+                battery: Some(88),
+                rssi: Some(-61),
+                stream_volume: Some(-30),
+                mic_volume: Some(200),
+                streaming: true,
+                last_error: None,
+            },
+            right: OriginalDeviceModel::blank(),
+            ..OriginalWindowModel::default()
+        }
     };
     let actions = LatencyActions {
         get: Arc::new(|| (34, 0)),
@@ -140,6 +141,7 @@ fn original_window_with_latency_block_maps_and_reopens() {
         // block rides in the SAME window as the C++ volume grid.
         latency: Some((test_latency_block(), actions)),
         volume: None,
+        combiner: None,
         volume_throttle_ms: 500,
     });
 

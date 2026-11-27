@@ -1,0 +1,421 @@
+module,type,value,auto_category,final_category,disposition,related_setting,reason
+asha_manager/__main__.py,str,'__main__',MATCH,IDENTIFIER,4-structural,,Python entry-point idiom
+asha_manager/app/__init__.py,str,'.application',OTHER,OTHER,4-structural,,lazy package resolver (PEP 562): submodule-map keys and the private-name check are structural by construction
+asha_manager/app/__init__.py,str,'_',MATCH,IDENTIFIER,4-structural,,lazy package resolver (PEP 562): submodule-map keys and the private-name check are structural by construction
+asha_manager/app/application.py,bool,False,DEFAULT_ARG,BOOL_STATE,4-structural,,"call-mode parameter default (keep_state, blocking, permanent, force_refresh, enabling, ...); not a policy duplicate of a registered key"
+asha_manager/app/application.py,bool,True,DEFAULT_ARG,BOOL_STATE,4-structural,,"call-mode parameter default (keep_state, blocking, permanent, force_refresh, enabling, ...); not a policy duplicate of a registered key"
+asha_manager/app/wiring.py,str,'GATT.Volume.ID',OTHER,CONFIG_KEY,4-structural,GATT.VOLUME_ID,historical nested-file alias key (compatibility read); implementation moved from core/bootstrap.py to app/wiring.py
+asha_manager/app/wiring.py,str,'GATT.Volume_Sec.ID',OTHER,CONFIG_KEY,4-structural,GATT.VOLUME_SEC_ID,historical nested-file alias key (compatibility read); implementation moved from core/bootstrap.py to app/wiring.py
+asha_manager/audio/__init__.py,str,'.combiner',OTHER,OTHER,4-structural,,lazy package resolver (PEP 562): submodule-map keys and the private-name check are structural by construction
+asha_manager/audio/__init__.py,str,'.packet_loss',OTHER,OTHER,4-structural,,lazy package resolver (PEP 562): submodule-map keys and the private-name check are structural by construction
+asha_manager/audio/__init__.py,str,'_',MATCH,IDENTIFIER,4-structural,,lazy package resolver (PEP 562): submodule-map keys and the private-name check are structural by construction
+asha_manager/audio/combiner.py,str,"'\\s*=\\s*[""\\\']?([^""\\\';\\s,]+)'",PATTERN,PATTERN,3-protocol-abi-invariant,,"PulseAudio/PipeWire modarg value grammar (optional quote, ends at quote/space/comma) used to read back loaded module arguments"
+asha_manager/audio/combiner.py,str,'auto',DEFAULT_ARG,INTERNAL_ENUM,4-structural,,latency-change source label ('auto' vs manual) consumed by the combiner
+asha_manager/audio/combiner.py,str,'left',INTERNAL_ENUM,CHOICE_SET,4-structural,AUDIO.CHAN1 / AUDIO.CHAN2,accepted routing value; the channel map itself is AUDIO.CHANNEL_MAP_LEFT
+asha_manager/audio/combiner.py,str,'right',INTERNAL_ENUM,CHOICE_SET,4-structural,AUDIO.CHAN1 / AUDIO.CHAN2,accepted routing value; the channel map itself is AUDIO.CHANNEL_MAP_RIGHT
+asha_manager/audio/combiner.py,str,"'sink_properties=""'",PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,PulseAudio/PipeWire modarg with a quoted property value (module-null-sink / module-combine-sink grammar)
+asha_manager/bluetooth/__init__.py,str,'.backend',OTHER,OTHER,4-structural,,lazy package resolver (PEP 562): submodule-map keys and the private-name check are structural by construction
+asha_manager/bluetooth/__init__.py,str,'.bluetoothctl.pool',OTHER,OTHER,4-structural,,lazy package resolver (PEP 562): submodule-map keys and the private-name check are structural by construction
+asha_manager/bluetooth/__init__.py,str,'.cache',OTHER,OTHER,4-structural,,lazy package resolver (PEP 562): submodule-map keys and the private-name check are structural by construction
+asha_manager/bluetooth/__init__.py,str,'.manager',OTHER,OTHER,4-structural,,lazy package resolver (PEP 562): submodule-map keys and the private-name check are structural by construction
+asha_manager/bluetooth/__init__.py,str,'_',MATCH,IDENTIFIER,4-structural,,lazy package resolver (PEP 562): submodule-map keys and the private-name check are structural by construction
+asha_manager/bluetooth/advertisement.py,bool,False,DEFAULT_ARG,BOOL_STATE,4-structural,,"call-mode parameter default (keep_state, blocking, permanent, force_refresh, enabling, ...); not a policy duplicate of a registered key"
+asha_manager/bluetooth/advertisement.py,str,'Advertisement_',OTHER,IDENTIFIER,4-structural,,generated Python class-name prefix
+asha_manager/bluetooth/advertisement.py,str,'GetAll',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/advertisement.py,str,'Includes',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/advertisement.py,str,'LegacyAdvertising',DATA_KEY,PROTOCOL,3-protocol-abi-invariant,,BlueZ org.bluez.LEAdvertisement1 property name (advertising-api)
+asha_manager/bluetooth/advertisement.py,str,'LocalName',DATA_KEY,PROTOCOL,3-protocol-abi-invariant,,BlueZ org.bluez.LEAdvertisement1 property name (advertising-api)
+asha_manager/bluetooth/advertisement.py,str,'Release',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/advertisement.py,str,'ServiceUUIDs',DATA_KEY,PROTOCOL,3-protocol-abi-invariant,,BlueZ org.bluez.LEAdvertisement1 property name (advertising-api)
+asha_manager/bluetooth/advertisement.py,str,'Type',DATA_KEY,PROTOCOL,3-protocol-abi-invariant,,BlueZ org.bluez.LEAdvertisement1 property name (advertising-api)
+asha_manager/bluetooth/advertisement.py,str,'a{sv}',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,D-Bus type signature fixed by the method API
+asha_manager/bluetooth/agent.py,str,'AuthorizeService',IDENTIFIER,PROTOCOL,3-protocol-abi-invariant,,org.bluez.Agent1 method name (agent-api)
+asha_manager/bluetooth/agent.py,str,'RequestAuthorization',IDENTIFIER,PROTOCOL,3-protocol-abi-invariant,,org.bluez.Agent1 method name (agent-api)
+asha_manager/bluetooth/agent.py,str,'RequestConfirmation',IDENTIFIER,PROTOCOL,3-protocol-abi-invariant,,org.bluez.Agent1 method name (agent-api)
+asha_manager/bluetooth/agent.py,str,'RequestPasskey',IDENTIFIER,PROTOCOL,3-protocol-abi-invariant,,org.bluez.Agent1 method name (agent-api)
+asha_manager/bluetooth/agent.py,str,'RequestPinCode',IDENTIFIER,PROTOCOL,3-protocol-abi-invariant,,org.bluez.Agent1 method name (agent-api)
+asha_manager/bluetooth/agent.py,str,'o',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,D-Bus type signature fixed by the method API
+asha_manager/bluetooth/agent.py,str,'os',INTERNAL_ENUM,PROTOCOL,3-protocol-abi-invariant,,org.bluez.Agent1 method D-Bus signature
+asha_manager/bluetooth/agent.py,str,'ou',INTERNAL_ENUM,PROTOCOL,3-protocol-abi-invariant,,org.bluez.Agent1 method D-Bus signature
+asha_manager/bluetooth/agent.py,str,'ouq',INTERNAL_ENUM,PROTOCOL,3-protocol-abi-invariant,,org.bluez.Agent1 method D-Bus signature
+asha_manager/bluetooth/agent.py,str,'u',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,D-Bus type signature fixed by the method API
+asha_manager/bluetooth/asha_control.py,bool,False,DEFAULT_ARG,BOOL_STATE,4-structural,,call-mode parameter default (recovery flag of the native-start dispatch); not a policy duplicate of a registered key
+asha_manager/bluetooth/asha_control.py,str,'ASHA %s %s',OTHER,OTHER,6-diagnostic,,retry engine decision-log label
+asha_manager/bluetooth/asha_control.py,str,'TimeoutError',MATCH,MATCH,3-protocol-abi-invariant,,outcome classification: exception type names mean the remote write outcome is unknown
+asha_manager/bluetooth/asha_control.py,str,'TimeoutExpired',MATCH,MATCH,3-protocol-abi-invariant,,outcome classification: exception type names mean the remote write outcome is unknown
+asha_manager/bluetooth/asha_control.py,str,'manual',DEFAULT_ARG,INTERNAL_ENUM,4-structural,,explicit-request source label ('manual' vs 'recovery'/'gui'); diagnostic only, never a policy duplicate of a registered key
+asha_manager/bluetooth/asha_control.py,str,'sink',DEFAULT_ARG,DEFAULT_ARG,4-structural,,reader-thread entry-point default; every caller passes the real source
+asha_manager/bluetooth/asha_monitor.py,bool,True,DEFAULT_ARG,BOOL_STATE,4-structural,,"call-mode parameter default (keep_state, blocking, permanent, force_refresh, enabling, ...); not a policy duplicate of a registered key"
+asha_manager/bluetooth/backend/bluetoothctl.py,bool,True,DEFAULT_ARG,BOOL_STATE,4-structural,,"call-mode parameter default (keep_state, blocking, permanent, force_refresh, enabling, ...); not a policy duplicate of a registered key"
+asha_manager/bluetooth/backend/bluetoothctl.py,str,'ServicesResolved',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/backend/dbus.py,bool,False,DEFAULT_ARG,BOOL_STATE,4-structural,,"call-mode parameter default (keep_state, blocking, permanent, force_refresh, enabling, ...); not a policy duplicate of a registered key"
+asha_manager/bluetooth/backend/dbus.py,bool,True,DEFAULT_ARG,BOOL_STATE,4-structural,,"call-mode parameter default (keep_state, blocking, permanent, force_refresh, enabling, ...); not a policy duplicate of a registered key"
+asha_manager/bluetooth/backend/dbus.py,str,'/',FORMAT,FORMAT,3-protocol-abi-invariant,,D-Bus object-path separator
+asha_manager/bluetooth/backend/dbus.py,str,'Address',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/backend/dbus.py,str,'Bonded',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/backend/dbus.py,str,'Connect',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/backend/dbus.py,str,'Connected',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/backend/dbus.py,str,'DBUS',CONFIG_KEY,CONFIG_KEY,4-structural,DBUS.SHORT_UUID_PATTERN,"DEFAULTS section lookup for the registered pattern, not a pattern itself"
+asha_manager/bluetooth/backend/dbus.py,str,'Device',OTHER,PROTOCOL,3-protocol-abi-invariant,,BlueZ GattService1/GattCharacteristic1 property name
+asha_manager/bluetooth/backend/dbus.py,str,'Discovering',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/backend/dbus.py,str,'GetManagedObjects',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/backend/dbus.py,str,'InterfacesAdded',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/backend/dbus.py,str,'InterfacesRemoved',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/backend/dbus.py,str,'Name',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/backend/dbus.py,str,'NameOwnerChanged',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/backend/dbus.py,str,'No such property',MATCH,PROTOCOL,3-protocol-abi-invariant,,BlueZ gdbus properties_get error text for an unexported property (InvalidArgs)
+asha_manager/bluetooth/backend/dbus.py,str,'Pair',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/backend/dbus.py,str,'Paired',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/backend/dbus.py,str,'PowerState',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/backend/dbus.py,str,'Powered',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/backend/dbus.py,str,'PropertiesChanged',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/backend/dbus.py,str,'ReadValue',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/backend/dbus.py,str,'RegisterAdvertisement',IDENTIFIER,PROTOCOL,3-protocol-abi-invariant,DBUS.AD_MANAGER_IFACE,org.bluez.LEAdvertisingManager1 method name; the interface name itself is configured
+asha_manager/bluetooth/backend/dbus.py,str,'RegisterAgent',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/backend/dbus.py,str,'SHORT_UUID_PATTERN',PATTERN,CONFIG_KEY,4-structural,DBUS.SHORT_UUID_PATTERN,DEFAULTS leaf lookup for the registered pattern
+asha_manager/bluetooth/backend/dbus.py,str,'Service',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/backend/dbus.py,str,'ServicesResolved',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/backend/dbus.py,str,'Trusted',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/backend/dbus.py,str,'UUID',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/backend/dbus.py,str,'UnregisterAdvertisement',IDENTIFIER,PROTOCOL,3-protocol-abi-invariant,DBUS.AD_MANAGER_IFACE,org.bluez.LEAdvertisingManager1 method name; the interface name itself is configured
+asha_manager/bluetooth/backend/dbus.py,str,'UnregisterAgent',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/backend/dbus.py,str,'continue_without_agent',MATCH,IDENTIFIER,4-structural,,proxy method name in the lifecycle-call allow list
+asha_manager/bluetooth/backend/dbus.py,str,'off',INTERNAL_ENUM,INTERNAL_ENUM,4-structural,,internal trace-mode token
+asha_manager/bluetooth/backend/dbus.py,str,'on',INTERNAL_ENUM,INTERNAL_ENUM,3-protocol-abi-invariant,,BlueZ Adapter1.PowerState value at the adapter observer; also the internal trace-mode token
+asha_manager/bluetooth/backend/dbus.py,str,'org.freedesktop.DBus',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,D-Bus bus-daemon service/interface name
+asha_manager/bluetooth/backend/dbus.py,str,'org.freedesktop.DBus.Error.InvalidArgs',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,Standard D-Bus error name
+asha_manager/bluetooth/backend/dbus.py,str,'sv',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,D-Bus type signature fixed by the method API
+asha_manager/bluetooth/backend/dbus.py,str,'y',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,D-Bus type signature fixed by the method API
+asha_manager/bluetooth/bluetoothctl/pool.py,bool,True,DEFAULT_ARG,BOOL_STATE,4-structural,,"call-mode parameter default (keep_state, blocking, permanent, force_refresh, enabling, ...); not a policy duplicate of a registered key"
+asha_manager/bluetooth/bluetoothctl/pool.py,str,'ServicesResolved',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/bluetoothctl/pool.py,str,'re_',MATCH,IDENTIFIER,4-structural,,settings-field prefix for compiled pattern fields
+asha_manager/bluetooth/bluez_state.py,str,'(?:^|[^0-9a-f])%s(?:[^0-9a-f]|$)',PATTERN,PATTERN,4-structural,,word-boundary wrapper around an escaped UUID for substring search in bluetoothctl info text
+asha_manager/bluetooth/bluez_state.py,str,'0000%s-0000-1000-8000-00805f9b34fb',OTHER,PROTOCOL,3-protocol-abi-invariant,DBUS.UUID_BASE_FMT,Bluetooth Core base UUID for bluetoothctl text; the registered key is scoped to native characteristic lookup (follow-up only if CLI-side expansion must become configurable)
+asha_manager/bluetooth/bluez_state.py,str,'0000[0-9a-f]{4}-0000-1000-8000-00805f9b34fb',PATTERN,PATTERN,3-protocol-abi-invariant,,Bluetooth Core base UUID (short-UUID rendering bluetoothctl prints); DBUS.UUID_BASE_FMT is scoped to native characteristic lookup
+asha_manager/bluetooth/bluez_state.py,str,'0x',MATCH,FORMAT,3-protocol-abi-invariant,,hex prefix accepted on short UUIDs
+asha_manager/bluetooth/bluez_state.py,str,'[0-9A-F]{2}(?::[0-9A-F]{2}){5}',PATTERN,PATTERN,3-protocol-abi-invariant,,EUI-48 MAC grammar of bluetoothctl output after upper-casing
+asha_manager/bluetooth/bluez_state.py,str,'[0-9a-f]{4}',PATTERN,PATTERN,3-protocol-abi-invariant,,16-bit short UUID grammar (Bluetooth assigned numbers)
+asha_manager/bluetooth/bluez_state.py,str,'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',PATTERN,PATTERN,3-protocol-abi-invariant,,canonical 128-bit UUID grammar (RFC 4122 text form)
+asha_manager/bluetooth/bluez_state.py,str,'\\x1b\\[[0-9;?]*[ -/]*[@-~]',PATTERN,PATTERN,3-protocol-abi-invariant,,ECMA-48 CSI escape sequence grammar stripped from bluetoothctl output
+asha_manager/bluetooth/bluez_state.py,str,'^(?:\\[(?:CHG|NEW)\\]\\s*)?Device\\s+(?P<mac>[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})\\s+ServicesResolved\\s*:\\s*(?P<value>yes|no)\\s*$',PATTERN,PATTERN,3-protocol-abi-invariant,,bluetoothctl [CHG]/[NEW] Device <mac> ServicesResolved: yes|no event line layout
+asha_manager/bluetooth/bluez_state.py,str,'^\\s*ServicesResolved\\s*:\\s*(yes|no)\\s*$',PATTERN,PATTERN,3-protocol-abi-invariant,,bluetoothctl info line layout for the BlueZ ServicesResolved property
+asha_manager/bluetooth/bluez_state.py,str,'none',INTERNAL_ENUM,INTERNAL_ENUM,4-structural,,internal evidence-source label
+asha_manager/bluetooth/bluez_state.py,str,'yes',INTERNAL_ENUM,MATCH,3-protocol-abi-invariant,,bluetoothctl boolean rendering
+asha_manager/bluetooth/cache.py,bool,False,DEFAULT_ARG,BOOL_STATE,4-structural,,"call-mode parameter default (keep_state, blocking, permanent, force_refresh, enabling, ...); not a policy duplicate of a registered key"
+asha_manager/bluetooth/connector.py,str,'Connected',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/controller.py,bool,False,DEFAULT_ARG,BOOL_STATE,4-structural,,"call-mode parameter default (keep_state, blocking, permanent, force_refresh, enabling, ...); not a policy duplicate of a registered key"
+asha_manager/bluetooth/controller.py,str,'--auto-start=no',COMMAND,COMMAND,3-protocol-abi-invariant,,option spelling of busctl / gdbus / dbus-send
+asha_manager/bluetooth/controller.py,str,'--dest',COMMAND,COMMAND,3-protocol-abi-invariant,,option spelling of busctl / gdbus / dbus-send
+asha_manager/bluetooth/controller.py,str,'--json=short',COMMAND,COMMAND,3-protocol-abi-invariant,,option spelling of busctl / gdbus / dbus-send
+asha_manager/bluetooth/controller.py,str,'--method',COMMAND,COMMAND,3-protocol-abi-invariant,,option spelling of busctl / gdbus / dbus-send
+asha_manager/bluetooth/controller.py,str,'--object-path',COMMAND,COMMAND,3-protocol-abi-invariant,,option spelling of busctl / gdbus / dbus-send
+asha_manager/bluetooth/controller.py,str,'--session',COMMAND,COMMAND,3-protocol-abi-invariant,,option spelling of busctl / gdbus / dbus-send
+asha_manager/bluetooth/controller.py,str,'--system',COMMAND,COMMAND,3-protocol-abi-invariant,,option spelling of busctl / gdbus / dbus-send
+asha_manager/bluetooth/controller.py,str,'--user',COMMAND,COMMAND,3-protocol-abi-invariant,,option spelling of busctl / gdbus / dbus-send
+asha_manager/bluetooth/controller.py,str,'.Set',COMMAND,COMMAND,3-protocol-abi-invariant,,D-Bus member suffix for gdbus/dbus-send
+asha_manager/bluetooth/controller.py,str,'/org/freedesktop/DBus',PATH,PROTOCOL,3-protocol-abi-invariant,,D-Bus bus-daemon object path
+asha_manager/bluetooth/controller.py,str,'<false>',COMMAND,COMMAND,3-protocol-abi-invariant,,GVariant text argument of gdbus call
+asha_manager/bluetooth/controller.py,str,'<true>',COMMAND,COMMAND,3-protocol-abi-invariant,,GVariant text argument of gdbus call
+asha_manager/bluetooth/controller.py,str,'Connected',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/controller.py,str,'GetAll',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/controller.py,str,'GetManagedObjects',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/controller.py,str,'Name',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/controller.py,str,'NameHasOwner',OTHER,PROTOCOL,3-protocol-abi-invariant,,org.freedesktop.DBus bus-daemon method
+asha_manager/bluetooth/controller.py,str,'PowerState',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/controller.py,str,'Powered',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/controller.py,str,'a{oa{sa{sv}}}',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,D-Bus type signature fixed by the method API
+asha_manager/bluetooth/controller.py,str,'a{sv}',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,D-Bus type signature fixed by the method API
+asha_manager/bluetooth/controller.py,str,'b',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,D-Bus type signature fixed by the method API
+asha_manager/bluetooth/controller.py,str,'call',INTERNAL_ENUM,COMMAND,3-protocol-abi-invariant,CONTROLLER.BUSCTL_COMMAND,busctl verb appended to the configured busctl command
+asha_manager/bluetooth/controller.py,str,'get-property',INTERNAL_ENUM,COMMAND,3-protocol-abi-invariant,CONTROLLER.BUSCTL_COMMAND,busctl verb appended to the configured busctl command
+asha_manager/bluetooth/controller.py,str,'off',INTERNAL_ENUM,PROTOCOL,3-protocol-abi-invariant,,BlueZ Adapter1.PowerState value
+asha_manager/bluetooth/controller.py,str,'off-blocked',MATCH,MATCH,3-protocol-abi-invariant,,BlueZ Adapter1.PowerState value
+asha_manager/bluetooth/controller.py,str,'off-enabling',MATCH,MATCH,3-protocol-abi-invariant,,BlueZ Adapter1.PowerState value
+asha_manager/bluetooth/controller.py,str,'on',INTERNAL_ENUM,PROTOCOL,3-protocol-abi-invariant,,BlueZ Adapter1.PowerState value
+asha_manager/bluetooth/controller.py,str,'org.freedesktop.DBus',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,D-Bus bus-daemon service/interface name
+asha_manager/bluetooth/controller.py,str,'s',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,D-Bus type signature fixed by the method API
+asha_manager/bluetooth/dbus_property.py,str,'(?:^|\\s)(?:(?:v|b|boolean)\\s+)*(true|false)(?:\\s|$)',PATTERN,PATTERN,3-protocol-abi-invariant,,"busctl get-property output grammar (""b true"" / ""v b true"")"
+asha_manager/bluetooth/dbus_property.py,str,'--dest',COMMAND,COMMAND,3-protocol-abi-invariant,,option spelling of busctl / gdbus / dbus-send
+asha_manager/bluetooth/dbus_property.py,str,'--dest=',COMMAND,COMMAND,3-protocol-abi-invariant,,option spelling of busctl / gdbus / dbus-send
+asha_manager/bluetooth/dbus_property.py,str,'--method',COMMAND,COMMAND,3-protocol-abi-invariant,,option spelling of busctl / gdbus / dbus-send
+asha_manager/bluetooth/dbus_property.py,str,'--object-path',COMMAND,COMMAND,3-protocol-abi-invariant,,option spelling of busctl / gdbus / dbus-send
+asha_manager/bluetooth/dbus_property.py,str,'--print-reply',COMMAND,COMMAND,3-protocol-abi-invariant,,option spelling of busctl / gdbus / dbus-send
+asha_manager/bluetooth/dbus_property.py,str,'--system',COMMAND,COMMAND,3-protocol-abi-invariant,,option spelling of busctl / gdbus / dbus-send
+asha_manager/bluetooth/dbus_property.py,str,'.Get',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,D-Bus member suffix appended to an interface name for gdbus/dbus-send
+asha_manager/bluetooth/dbus_property.py,str,'.GetManagedObjects',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,D-Bus member suffix appended to an interface name for gdbus/dbus-send
+asha_manager/bluetooth/dbus_property.py,str,'<\\s*(true|false)\\s*>',PATTERN,PATTERN,3-protocol-abi-invariant,,"gdbus call output grammar (GVariant text ""(<true>,)"")"
+asha_manager/bluetooth/dbus_property.py,str,'Get',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/dbus_property.py,str,'GetManagedObjects',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/dbus_property.py,str,'MAC_PATTERN',PATTERN,CONFIG_KEY,4-structural,REGEX.MAC_PATTERN,DEFAULTS leaf lookup (replaced the inline copy)
+asha_manager/bluetooth/dbus_property.py,str,'ObjectManager',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/dbus_property.py,str,'REGEX',PATTERN,CONFIG_KEY,4-structural,REGEX.MAC_PATTERN,DEFAULTS section lookup for the registered pattern
+asha_manager/bluetooth/dbus_property.py,str,"'[""\\\']?([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})[""\\\']?'",PATTERN,PATTERN,3-protocol-abi-invariant,,EUI-48 MAC grammar of the BlueZ Address property in tool output
+asha_manager/bluetooth/dbus_property.py,str,"'[""\\\']Address[""\\\']'",PATTERN,PATTERN,3-protocol-abi-invariant,,BlueZ Device1 Address property name in tool output
+asha_manager/bluetooth/dbus_property.py,str,'\\bboolean\\s+(true|false)\\b',PATTERN,PATTERN,3-protocol-abi-invariant,,"dbus-send --print-reply output grammar (""variant boolean true"")"
+asha_manager/bluetooth/dbus_property.py,str,'^[A-Za-z0-9_]+$',PATTERN,PATTERN,3-protocol-abi-invariant,,D-Bus object-path element grammar (D-Bus specification); guards path construction
+asha_manager/bluetooth/dbus_property.py,str,'busctl',INTERNAL_ENUM,INTERNAL_ENUM,4-structural,DBUS.PROP_TOOL_ORDER / DBUS.PROP_BUSCTL_COMMAND,"tool-kind identifier (enum) selecting an argv builder and output parser, not an executable; the executed argv prefix is DBUS.PROP_BUSCTL_COMMAND and selection/order DBUS.PROP_TOOL_ORDER"
+asha_manager/bluetooth/dbus_property.py,str,'call',INTERNAL_ENUM,COMMAND,3-protocol-abi-invariant,,busctl/gdbus verb
+asha_manager/bluetooth/dbus_property.py,str,'call-get',INTERNAL_ENUM,INTERNAL_ENUM,4-structural,,internal tool-variant label
+asha_manager/bluetooth/dbus_property.py,str,'dbus-send',INTERNAL_ENUM,INTERNAL_ENUM,4-structural,DBUS.PROP_TOOL_ORDER / DBUS.PROP_DBUS_SEND_COMMAND,"tool-kind identifier (enum) selecting an argv builder and output parser, not an executable; the executed argv prefix is DBUS.PROP_DBUS_SEND_COMMAND and selection/order DBUS.PROP_TOOL_ORDER"
+asha_manager/bluetooth/dbus_property.py,str,'gdbus',INTERNAL_ENUM,INTERNAL_ENUM,4-structural,DBUS.PROP_TOOL_ORDER / DBUS.PROP_GDBUS_COMMAND,"tool-kind identifier (enum) selecting an argv builder and output parser, not an executable; the executed argv prefix is DBUS.PROP_GDBUS_COMMAND and selection/order DBUS.PROP_TOOL_ORDER"
+asha_manager/bluetooth/dbus_property.py,str,'get',INTERNAL_ENUM,INTERNAL_ENUM,4-structural,,internal tool-variant label
+asha_manager/bluetooth/dbus_property.py,str,'get-property',INTERNAL_ENUM,COMMAND,3-protocol-abi-invariant,,busctl verb
+asha_manager/bluetooth/dbus_property.py,str,'gmo',INTERNAL_ENUM,INTERNAL_ENUM,4-structural,,internal tool-variant label (GetManagedObjects)
+asha_manager/bluetooth/dbus_property.py,str,'hci',MATCH,MATCH,3-protocol-abi-invariant,DBUS.SYSFS_ADAPTER_DIR,Linux HCI adapter name prefix inside the configured sysfs adapter directory
+asha_manager/bluetooth/dbus_property.py,str,'ss',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,D-Bus type signature fixed by the method API
+asha_manager/bluetooth/dbus_property.py,str,'true',INTERNAL_ENUM,MATCH,3-protocol-abi-invariant,,boolean token of busctl/gdbus/dbus-send output
+asha_manager/bluetooth/discovery.py,bool,False,DEFAULT_ARG,BOOL_STATE,4-structural,,"call-mode parameter default (keep_state, blocking, permanent, force_refresh, enabling, ...); not a policy duplicate of a registered key"
+asha_manager/bluetooth/discovery.py,str,'Discovering',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/discovery.py,str,'PowerState',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/discovery.py,str,'Powered',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/gatt_applied.py,str,'(?:0[xX])?[0-9a-fA-F]{2}',PATTERN,PATTERN,2-represented-by-setting,GATT.VOLUME_VALUE / GTK.GATT.VOLUME_VALUE,same one-byte grammar as ManualGattSettings.VOLUME_PATTERN; gatt_applied is production-unwired and left as is by user decision
+asha_manager/bluetooth/gatt_resolution.py,bool,False,DEFAULT_ARG,BOOL_STATE,4-structural,,"call-mode parameter default (keep_state, blocking, permanent, force_refresh, enabling, ...); not a policy duplicate of a registered key"
+asha_manager/bluetooth/gatt_resolution.py,str,'/',MATCH,FORMAT,3-protocol-abi-invariant,,D-Bus object-path separator
+asha_manager/bluetooth/gatt_resolution.py,str,'Address',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/gatt_resolution.py,str,'Connected',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/gatt_resolution.py,str,'ServicesResolved',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/lifecycle.py,bool,False,DEFAULT_ARG,BOOL_STATE,4-structural,,"call-mode parameter default (keep_state, blocking, permanent, force_refresh, enabling, ...); not a policy duplicate of a registered key"
+asha_manager/bluetooth/manager.py,str,'manual',DEFAULT_ARG,INTERNAL_ENUM,4-structural,,manager passthrough source label for the explicit request entry points; diagnostic only
+asha_manager/bluetooth/manual_gatt.py,bool,False,DEFAULT_ARG,BOOL_STATE,4-structural,,GattReadiness(ready=False) default: a status text is not-ready unless the controller marks it ready
+asha_manager/bluetooth/removal_policy.py,bool,False,DEFAULT_ARG,BOOL_STATE,4-structural,,module-level daemon default; production wiring supplies ThreadSettings
+asha_manager/bluetooth/retry_policy.py,str,'operation',DEFAULT_ARG,DEFAULT_ARG,6-diagnostic,,retry engine decision-log label default
+asha_manager/bluetooth/rfkill.py,bool,False,DEFAULT_ARG,BOOL_STATE,4-structural,,"call-mode parameter default (keep_state, blocking, permanent, force_refresh, enabling, ...); not a policy duplicate of a registered key"
+asha_manager/bluetooth/rfkill.py,str,'=IBBBB',OTHER,PROTOCOL,3-protocol-abi-invariant,,struct rfkill_event layout from linux/rfkill.h (uapi)
+asha_manager/bluetooth/scanner.py,bool,True,DEFAULT_ARG,BOOL_STATE,4-structural,,"call-mode parameter default (keep_state, blocking, permanent, force_refresh, enabling, ...); not a policy duplicate of a registered key"
+asha_manager/bluetooth/scanner.py,str,'already ',OTHER,DIAG_MESSAGE,6-diagnostic,,tracer rejection reason fragment
+asha_manager/bluetooth/startup.py,str,'PowerState',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/startup.py,str,'Powered',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/bluetooth/startup.py,str,'bluetooth',INTERNAL_ENUM,PROTOCOL,3-protocol-abi-invariant,,rfkill device type (sysfs type file / rfkill CLI argument)
+asha_manager/bluetooth/startup.py,str,'hard',DATA_KEY,PROTOCOL,3-protocol-abi-invariant,,sysfs rfkill attribute name
+asha_manager/bluetooth/startup.py,str,'off',INTERNAL_ENUM,PROTOCOL,3-protocol-abi-invariant,,BlueZ Adapter1.PowerState value
+asha_manager/bluetooth/startup.py,str,'on',INTERNAL_ENUM,PROTOCOL,3-protocol-abi-invariant,,BlueZ Adapter1.PowerState value
+asha_manager/bluetooth/startup.py,str,'rfkill*',PATTERN,PATTERN,3-protocol-abi-invariant,,Linux sysfs rfkill class entry names (/sys/class/rfkill/rfkillN)
+asha_manager/bluetooth/startup.py,str,'soft',DATA_KEY,PROTOCOL,3-protocol-abi-invariant,,sysfs rfkill attribute name
+asha_manager/bluetooth/startup.py,str,'sudo',INTERNAL_ENUM,COMMAND,5-intentionally-fixed,,"fixed privilege prefix (user decision): used only with explicit --enable-bluetooth consent, only after an unprivileged run of STARTUP.SERVICE_START_CMD or RFKILL_UNBLOCK_CMD reported a permission error; argv, no shell"
+asha_manager/cli.py,str,'.',MATCH,FORMAT,4-structural,,config key separator
+asha_manager/cli.py,str,'; ENV ',OTHER,CLI_FLAG,6-diagnostic,,CLI help text fragment
+asha_manager/cli.py,str,'; default ',OTHER,CLI_FLAG,6-diagnostic,,CLI help text fragment
+asha_manager/config/__init__.py,str,'_',MATCH,IDENTIFIER,4-structural,,private/dunder attribute-name guard in the lazy package __getattr__
+asha_manager/config/change_handler.py,str,'APP.',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/change_handler.py,str,'AUDIO.',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/loader.py,str,"','",MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/loader.py,str,'.',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/loader.py,str,':',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/loader.py,str,'LOCK.STATE_TMP_SUFFIX',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/loader.py,str,'PARSER.',MATCH,MATCH,4-structural,PARSER.ENCODING / PARSER.DECODE_ERRORS,"key-prefix test so the shared PARSER codec keys are reported once (by the ASHA parser profile), not again by the readiness preflight"
+asha_manager/config/loader.py,str,'[',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/loader.py,str,'[+-]?\\d+\\Z',PATTERN,PATTERN,4-structural,,"integer grammar of the random:a,b config value syntax"
+asha_manager/config/loader.py,str,']',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/loader.py,str,'^\\s*(-?\\d+(?:\\.\\d+)?)\\s*-\\s*(-?\\d+(?:\\.\\d+)?)\\s*$',PATTERN,PATTERN,4-structural,,numeric range grammar of the config value syntax
+asha_manager/config/loader.py,str,'expected ',OTHER,DIAG_MESSAGE,6-diagnostic,,validation message fragment
+asha_manager/config/loader.py,str,'expected <= ',OTHER,DIAG_MESSAGE,6-diagnostic,,validation message fragment
+asha_manager/config/loader.py,str,'random:',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/loader.py,str,'static:',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/schema.py,str,'REGEX.',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/settings/_common.py,str,'(?:[0-9A-Fa-f]{4}|[0-9A-Fa-f]{8}|[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})',CHOICE_SET,CHOICE_SET,4-structural,BTP/GATT UUID keys,validation grammar of registered UUID settings (16/32/128-bit UUID)
+asha_manager/config/settings/_common.py,str,'(?:[0-9A-Fa-f]{4}|[0-9A-Fa-f]{8}|[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})',CHOICE_SET,CHOICE_SET,4-structural,BTP/GATT UUID keys,validation grammar of registered UUID settings (16/32/128-bit UUID)
+asha_manager/config/settings/_common.py,str,'(?:[0-9A-Fa-f]{4}|[0-9A-Fa-f]{8}|[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})',CHOICE_SET,CHOICE_SET,4-structural,BTP/GATT UUID keys,validation grammar of registered UUID settings (16/32/128-bit UUID)
+asha_manager/config/settings/_common.py,str,'(?:[0-9A-Fa-f]{4}|[0-9A-Fa-f]{8}|[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})',CHOICE_SET,CHOICE_SET,4-structural,BTP/GATT UUID keys,validation grammar of registered UUID settings (16/32/128-bit UUID)
+asha_manager/config/settings/_common.py,str,'.',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/settings/_common.py,str,'.',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/settings/_common.py,str,'.',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/settings/_common.py,str,'.',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/settings/_common.py,str,'.',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/settings/_common.py,str,'/(?:[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)*)?',PATTERN,CHOICE_SET,4-structural,D-Bus object-path settings,validation grammar of registered object-path settings (D-Bus specification)
+asha_manager/config/settings/_common.py,str,'38663f1a-e711-4cac-b641-326b56404837',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,ASHA_CONTROL.AUDIO_STATUS_ID,official ASHA AudioStatus UUID (Android ASHA specification)
+asha_manager/config/settings/_common.py,str,'ascii',MATCH,CHOICE_SET,4-structural,SCAN.ENCODING / PARSER.ENCODING,accepted codec of a registered encoding setting
+asha_manager/config/settings/_common.py,str,'ascii',MATCH,CHOICE_SET,4-structural,SCAN.ENCODING / PARSER.ENCODING,accepted codec of a registered encoding setting
+asha_manager/config/settings/_common.py,str,'ascii',MATCH,CHOICE_SET,4-structural,SCAN.ENCODING / PARSER.ENCODING,accepted codec of a registered encoding setting
+asha_manager/config/settings/_common.py,str,'ascii',MATCH,CHOICE_SET,4-structural,SCAN.ENCODING / PARSER.ENCODING,accepted codec of a registered encoding setting
+asha_manager/config/settings/_common.py,str,'ascii',MATCH,CHOICE_SET,4-structural,SCAN.ENCODING / PARSER.ENCODING,accepted codec of a registered encoding setting
+asha_manager/config/settings/_common.py,str,'f0d4de7e-4a88-476c-9d9f-1937b0996cc0',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,ASHA_CONTROL.CONTROL_ID,official ASHA AudioControlPoint UUID (Android ASHA specification)
+asha_manager/config/settings/_common.py,str,"'{""a"": [1, ""b""]}'",OTHER,PATTERN,4-structural,LOCK.STATE_ENCODING,JSON-syntax probe used by _check_text_codec(ascii_compatible=True): the codec must encode it byte-identically to ASCII
+asha_manager/config/settings/asha.py,str,'.',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/settings/asha.py,str,'_cmd',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/settings/asha.py,str,'_interval',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/settings/asha.py,str,'_signal',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/settings/asha.py,str,'_signum',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/settings/asha.py,str,'_sleep',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/settings/asha.py,str,'_timeout',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/settings/asha.py,str,'ascii',MATCH,CHOICE_SET,4-structural,SCAN.ENCODING / PARSER.ENCODING,accepted codec of a registered encoding setting
+asha_manager/config/settings/asha.py,str,'iso8859-1',MATCH,CHOICE_SET,4-structural,SCAN.ENCODING / PARSER.ENCODING,accepted codec of a registered encoding setting
+asha_manager/config/settings/asha.py,str,'re_',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/settings/audio.py,str,'.',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/settings/audio.py,str,'.',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/settings/audio.py,str,'.',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/settings/audio.py,str,"'[A-Za-z0-9%.\\-]{0,8}'",PATTERN,CHOICE_SET,4-structural,AUDIO pactl settings,validation grammar of a registered setting
+asha_manager/config/settings/audio.py,str,'ascii',MATCH,CHOICE_SET,4-structural,SCAN.ENCODING / PARSER.ENCODING,accepted codec of a registered encoding setting
+asha_manager/config/settings/audio.py,str,'ascii',MATCH,CHOICE_SET,4-structural,SCAN.ENCODING / PARSER.ENCODING,accepted codec of a registered encoding setting
+asha_manager/config/settings/audio.py,str,'ascii',MATCH,CHOICE_SET,4-structural,SCAN.ENCODING / PARSER.ENCODING,accepted codec of a registered encoding setting
+asha_manager/config/settings/audio.py,str,'desc',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/settings/audio.py,str,'iso8859-1',MATCH,CHOICE_SET,4-structural,SCAN.ENCODING / PARSER.ENCODING,accepted codec of a registered encoding setting
+asha_manager/config/settings/audio.py,str,'iso8859-1',MATCH,CHOICE_SET,4-structural,SCAN.ENCODING / PARSER.ENCODING,accepted codec of a registered encoding setting
+asha_manager/config/settings/audio.py,str,'iso8859-1',MATCH,CHOICE_SET,4-structural,SCAN.ENCODING / PARSER.ENCODING,accepted codec of a registered encoding setting
+asha_manager/config/settings/audio.py,str,'param_',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/settings/bluetoothctl.py,str,'%',MATCH,PATTERN,4-structural,DBUS.DEVICE_PATH_FMT,"format-slot grammar check of DBUS.DEVICE_PATH_FMT (exactly two %s, no other directive)"
+asha_manager/config/settings/bluetoothctl.py,str,'0x',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/settings/bluetoothctl.py,str,'re_',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/settings/bluetoothctl.py,str,'re_',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/settings/bluetoothctl.py,str,'s',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,D-Bus type signature fixed by the method API
+asha_manager/config/settings/connect.py,str,':',MATCH,PROTOCOL,3-protocol-abi-invariant,CONTROLLER.GNOME_RFKILL_SERVICE,D-Bus unique-name prefix; GNOME_RFKILL_SERVICE must be a well-known name
+asha_manager/config/settings/connect.py,str,'[A-Za-z_][A-Za-z0-9_]*',PATTERN,PATTERN,3-protocol-abi-invariant,CONTROLLER.GNOME_AIRPLANE_PROPERTY,D-Bus member-name grammar (D-Bus specification) used to validate the property name
+asha_manager/config/settings/connect.py,str,'ascii',MATCH,CHOICE_SET,4-structural,SCAN.ENCODING / PARSER.ENCODING,accepted codec of a registered encoding setting
+asha_manager/config/settings/connect.py,str,'ascii',MATCH,CHOICE_SET,4-structural,SCAN.ENCODING / PARSER.ENCODING,accepted codec of a registered encoding setting
+asha_manager/config/settings/connect.py,str,'ascii',MATCH,CHOICE_SET,4-structural,SCAN.ENCODING / PARSER.ENCODING,accepted codec of a registered encoding setting
+asha_manager/config/settings/connect.py,str,'iso8859-1',MATCH,CHOICE_SET,4-structural,SCAN.ENCODING / PARSER.ENCODING,accepted codec of a registered encoding setting
+asha_manager/config/settings/connect.py,str,'iso8859-1',MATCH,CHOICE_SET,4-structural,SCAN.ENCODING / PARSER.ENCODING,accepted codec of a registered encoding setting
+asha_manager/config/settings/connect.py,str,'iso8859-1',MATCH,CHOICE_SET,4-structural,SCAN.ENCODING / PARSER.ENCODING,accepted codec of a registered encoding setting
+asha_manager/config/settings/dbus.py,str,'%',MATCH,PATTERN,4-structural,DBUS.DEVICE_PATH_FMT,"format-slot grammar check of DBUS.DEVICE_PATH_FMT (exactly two %s, no other directive)"
+asha_manager/config/settings/dbus.py,str,'%s',MATCH,PATTERN,4-structural,DBUS.DEVICE_PATH_FMT,"format-slot grammar check of DBUS.DEVICE_PATH_FMT (exactly two %s, no other directive)"
+asha_manager/config/settings/dbus.py,str,'(',PATTERN,PATTERN,4-structural,DBUS.DEVICE_PATH_FMT,regex scaffolding deriving the device-path recognizer and adapter extractor from DBUS.DEVICE_PATH_FMT (same quoted-path form as the former fixed pattern)
+asha_manager/config/settings/dbus.py,str,'(?:[0-9A-Fa-f]{4}|[0-9A-Fa-f]{8}|[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})',CHOICE_SET,CHOICE_SET,4-structural,BTP/GATT UUID keys,validation grammar of registered UUID settings (16/32/128-bit UUID)
+asha_manager/config/settings/dbus.py,str,')',PATTERN,PATTERN,4-structural,DBUS.DEVICE_PATH_FMT,regex scaffolding deriving the device-path recognizer and adapter extractor from DBUS.DEVICE_PATH_FMT (same quoted-path form as the former fixed pattern)
+asha_manager/config/settings/dbus.py,str,"')[""\\\']'",PATTERN,PATTERN,4-structural,DBUS.DEVICE_PATH_FMT,regex scaffolding deriving the device-path recognizer and adapter extractor from DBUS.DEVICE_PATH_FMT (same quoted-path form as the former fixed pattern)
+asha_manager/config/settings/dbus.py,str,'.',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/settings/dbus.py,str,'.',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/settings/dbus.py,str,'NoInputNoOutput',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,DBUS.AGENT_CAPABILITY,"one of the five BlueZ agent IO capabilities (doc/org.bluez.AgentManager.rst); validation domain of DBUS.AGENT_CAPABILITY, not a default"
+asha_manager/config/settings/dbus.py,str,"'[""\\\']('",PATTERN,PATTERN,4-structural,DBUS.DEVICE_PATH_FMT,regex scaffolding deriving the device-path recognizer and adapter extractor from DBUS.DEVICE_PATH_FMT (same quoted-path form as the former fixed pattern)
+asha_manager/config/settings/dbus.py,str,'[A-Za-z0-9_]+',PATTERN,CHOICE_SET,4-structural,registered name settings,validation grammar of a registered setting
+asha_manager/config/settings/dbus.py,str,'abcdef12-3456-7890-abcd-ef1234567890',PROTOCOL,PROTOCOL,3-protocol-abi-invariant,,"BlueZ / D-Bus API member, property or signal name"
+asha_manager/config/settings/dbus.py,str,'hci0',PROTOCOL,PROTOCOL,4-structural,DBUS.DEVICE_PATH_FMT,sample adapter element used only to render-check DBUS.DEVICE_PATH_FMT as a D-Bus object path; the runtime adapter is DBUS.DEFAULT_ADAPTER/SYSFS_ADAPTER_DIR
+asha_manager/config/settings/dbus.py,str,'local-name',MATCH,CHOICE_SET,3-protocol-abi-invariant,BT.AD_INCLUDES,BlueZ LEAdvertisement1 Includes token rejected because BT.AD_LOCAL_NAME exports it
+asha_manager/config/settings/dbus.py,str,'org.freedesktop.DBus.',MATCH,PROTOCOL,3-protocol-abi-invariant,DBUS.AGENT_IFACE,reserved D-Bus standard-interface namespace that dbus-python exports itself on every object; excluded from DBUS.AGENT_IFACE
+asha_manager/config/settings/gtk.py,str,'.',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/settings/gtk.py,str,'.',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/settings/gtk.py,str,'.',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/settings/lock.py,str,')',PATTERN,PATTERN,4-structural,DBUS.DEVICE_PATH_FMT,regex scaffolding deriving the device-path recognizer and adapter extractor from DBUS.DEVICE_PATH_FMT (same quoted-path form as the former fixed pattern)
+asha_manager/config/settings/lock.py,str,')',PATTERN,PATTERN,4-structural,DBUS.DEVICE_PATH_FMT,regex scaffolding deriving the device-path recognizer and adapter extractor from DBUS.DEVICE_PATH_FMT (same quoted-path form as the former fixed pattern)
+asha_manager/config/settings/lock.py,str,'.',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/settings/lock.py,str,'.',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/settings/lock.py,str,'.',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/settings/lock.py,str,'LOCK.PERMS ',OTHER,DIAG_MESSAGE,6-diagnostic,,validation message fragment
+asha_manager/config/settings/lock.py,str,'SIGUSR2',MATCH,CHOICE_SET,4-structural,LOCK.GUI_REOPEN_SIGNAL,accepted value of the registered signal setting
+asha_manager/config/settings/lock.py,str,'read/write',OTHER,DIAG_MESSAGE,6-diagnostic,,validation message fragment
+asha_manager/config/settings/lock.py,str,'read/write/search',OTHER,DIAG_MESSAGE,6-diagnostic,,validation message fragment
+asha_manager/config/settings/lock.py,str,'{uid}',MATCH,MATCH,4-structural,LOCK.DIR,documented consumption-time placeholder of the LOCK.DIR value domain: LockLocationSettings expands '{uid}' to the numeric UID at the same startup point as '~'; the registered default stays the same literal text in every environment
+asha_manager/config/settings/runtime.py,str,'.',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/settings/runtime.py,str,'random:',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/config/settings/runtime.py,str,'rfkill_sysfs_dir',PROTOCOL,IDENTIFIER,4-structural,STARTUP.RFKILL_SYSFS_DIR,StartupSettings field name listed in STARTUP_FIELDS
+asha_manager/config/settings/runtime.py,str,'rfkill_unblock_cmd',PROTOCOL,IDENTIFIER,4-structural,STARTUP.RFKILL_UNBLOCK_CMD,StartupSettings field name listed in STARTUP_FIELDS
+asha_manager/config/settings/runtime.py,str,'static:',MATCH,CHOICE_SET,4-structural,,"config-grammar token (random:/static:, list/section separators, key prefixes) or settings-field naming convention inside the config package"
+asha_manager/core/__init__.py,str,'.event_bus',OTHER,IDENTIFIER,4-structural,,in-package submodule of the lazy re-export map (PEP 562); relative import path
+asha_manager/core/__init__.py,str,'.health',OTHER,IDENTIFIER,4-structural,,in-package submodule of the lazy re-export map (PEP 562); relative import path
+asha_manager/core/__init__.py,str,'.state',PATH,IDENTIFIER,4-structural,,"in-package submodule of the lazy re-export map (PEP 562); relative import path, not a filesystem path"
+asha_manager/core/__init__.py,str,'_',MATCH,IDENTIFIER,4-structural,,private/dunder attribute-name guard in the lazy package __getattr__
+asha_manager/core/lock.py,bool,True,DEFAULT_ARG,BOOL_STATE,4-structural,,"call-mode parameter default (keep_state, blocking, permanent, force_refresh, enabling, ...); not a policy duplicate of a registered key"
+asha_manager/core/requested_volume.py,str,'0x%02X',OTHER,PATTERN,4-structural,,canonical '0x%02X' spelling of the requested volume byte everywhere it surfaces (GATT script, outcome reports, launch log)
+asha_manager/core/snapshot.py,str,'  threads (',OTHER,DIAG_MESSAGE,6-diagnostic,,snapshot dump text
+asha_manager/core/snapshot.py,str,': workers=',OTHER,DIAG_MESSAGE,6-diagnostic,,snapshot dump text
+asha_manager/core/snapshot.py,str,'[SNAPSHOT] ',OTHER,DIAG_MESSAGE,6-diagnostic,,snapshot dump prefix
+asha_manager/gui/__init__.py,str,'.gtk_manager',OTHER,OTHER,4-structural,,lazy package resolver (PEP 562): submodule-map keys and the private-name check are structural by construction
+asha_manager/gui/__init__.py,str,'.gtk_ui',OTHER,OTHER,4-structural,,lazy package resolver (PEP 562): submodule-map keys and the private-name check are structural by construction
+asha_manager/gui/__init__.py,str,'_',MATCH,IDENTIFIER,4-structural,,lazy package resolver (PEP 562): submodule-map keys and the private-name check are structural by construction
+asha_manager/gui/gtk_manager.py,bool,True,DEFAULT_ARG,BOOL_STATE,4-structural,,"call-mode parameter default (keep_state, blocking, permanent, force_refresh, enabling, ...); not a policy duplicate of a registered key"
+asha_manager/gui/gtk_manager.py,str,'4.0',OTHER,PROTOCOL,3-protocol-abi-invariant,,PyGObject GTK namespace version (the UI is written against GTK 4 API)
+asha_manager/gui/gtk_manager.py,str,'GTK.',MATCH,CONFIG_KEY,4-structural,,registered section prefix for GTK change events
+asha_manager/gui/gtk_manager.py,str,'GTK_APP.',MATCH,CONFIG_KEY,4-structural,,registered section prefix for GTK change events
+asha_manager/logger.py,bool,False,DEFAULT_ARG,BOOL_STATE,4-structural,,"call-mode parameter default (keep_state, blocking, permanent, force_refresh, enabling, ...); not a policy duplicate of a registered key"
+asha_manager/logger.py,str,'ERR',DEFAULT_ARG,DIAG_LABEL,6-diagnostic,,log line prefix tag
+asha_manager/logger.py,str,'INFO',DEFAULT_ARG,DIAG_LABEL,6-diagnostic,LOG.COLOR_INFO,log line prefix tag / colour-table key
+asha_manager/logger.py,str,'WARN',DEFAULT_ARG,DIAG_LABEL,6-diagnostic,,log line prefix tag
+asha_manager/logger.py,str,'device',DEFAULT_ARG,DIAG_LABEL,6-diagnostic,,device log colour-table key
+asha_manager/logger.py,str,'info',DEFAULT_ARG,DIAG_LABEL,6-diagnostic,,connection log status colour-table key
+asha_manager/process/__init__.py,str,'.asha',OTHER,OTHER,4-structural,,lazy package resolver (PEP 562): submodule-map keys and the private-name check are structural by construction
+asha_manager/process/__init__.py,str,'.device_manager',OTHER,OTHER,4-structural,,lazy package resolver (PEP 562): submodule-map keys and the private-name check are structural by construction
+asha_manager/process/__init__.py,str,'.persistent',OTHER,OTHER,4-structural,,lazy package resolver (PEP 562): submodule-map keys and the private-name check are structural by construction
+asha_manager/process/__init__.py,str,'.stream_parser',OTHER,OTHER,4-structural,,lazy package resolver (PEP 562): submodule-map keys and the private-name check are structural by construction
+asha_manager/process/__init__.py,str,'.subprocess_cache',OTHER,OTHER,4-structural,,lazy package resolver (PEP 562): submodule-map keys and the private-name check are structural by construction
+asha_manager/process/__init__.py,str,'_',MATCH,IDENTIFIER,4-structural,,lazy package resolver (PEP 562): submodule-map keys and the private-name check are structural by construction
+asha_manager/process/asha.py,str,'.seed-',OTHER,IDENTIFIER,4-structural,,"staging-directory suffix for the vendored-source seed: CLONE_DIR + '.seed-' + pid, renamed into place after a complete copy and removed on any failure"
+asha_manager/process/asha.py,str,'exe',INTERNAL_ENUM,IDENTIFIER,4-structural,,psutil process attribute name
+asha_manager/process/asha.py,str,'pid',INTERNAL_ENUM,IDENTIFIER,4-structural,,psutil process attribute name
+asha_manager/process/asha.py,str,'uids',INTERNAL_ENUM,IDENTIFIER,4-structural,,psutil process attribute name
+asha_manager/process/asha_forwarding_control.py,str,' DEVICES ',OTHER,PROTOCOL,3-protocol-abi-invariant,,"stream-event subscription (SUBSCRIBE/EVENT) wire grammar of the control-socket protocol, versioned V1"
+asha_manager/process/asha_forwarding_control.py,str,' GEN ',OTHER,PROTOCOL,3-protocol-abi-invariant,,"stream-event subscription (SUBSCRIBE/EVENT) wire grammar of the control-socket protocol, versioned V1"
+asha_manager/process/asha_forwarding_control.py,str,' SEQ ',OTHER,PROTOCOL,3-protocol-abi-invariant,,"stream-event subscription (SUBSCRIBE/EVENT) wire grammar of the control-socket protocol, versioned V1"
+asha_manager/process/asha_forwarding_control.py,str,' SHUTDOWN',OTHER,PROTOCOL,3-protocol-abi-invariant,,"stream-event subscription (SUBSCRIBE/EVENT) wire grammar of the control-socket protocol, versioned V1"
+asha_manager/process/asha_forwarding_control.py,str,' STREAM ',OTHER,PROTOCOL,3-protocol-abi-invariant,,"stream-event subscription (SUBSCRIBE/EVENT) wire grammar of the control-socket protocol, versioned V1"
+asha_manager/process/asha_forwarding_control.py,str,' devices ',OTHER,PROTOCOL,3-protocol-abi-invariant,,vendored sink client: STREAM reply field label in the printable summary of the control-socket protocol
+asha_manager/process/asha_forwarding_control.py,str,' gen ',OTHER,PROTOCOL,3-protocol-abi-invariant,,vendored sink client response parser: OK HELD/OPEN GEN <n> reply grammar (docs/forwarding_gate.md in asha_pipewire_sink)
+asha_manager/process/asha_forwarding_control.py,str,'DEVICES',MATCH,PROTOCOL,3-protocol-abi-invariant,,vendored sink client: device-count field label of the STREAM reply grammar
+asha_manager/process/asha_forwarding_control.py,str,'ERR ',OTHER,PROTOCOL,3-protocol-abi-invariant,,vendored sink client: sink rejection prefix of the control-socket protocol
+asha_manager/process/asha_forwarding_control.py,str,'ERR NOT_SUBSCRIBED',MATCH,PROTOCOL,3-protocol-abi-invariant,,"stream-event subscription (SUBSCRIBE/EVENT) wire grammar of the control-socket protocol, versioned V1"
+asha_manager/process/asha_forwarding_control.py,str,'ERR NO_STREAM_CONTROL',MATCH,PROTOCOL,3-protocol-abi-invariant,,vendored sink client: rejection of STREAM/RESTART by a control server built without stream control
+asha_manager/process/asha_forwarding_control.py,str,'ERR UNKNOWN',MATCH,PROTOCOL,3-protocol-abi-invariant,,vendored sink client: rejection prefix a sink without stream control answers to STREAM/RESTART
+asha_manager/process/asha_forwarding_control.py,str,'EVENT ',MATCH,PROTOCOL,3-protocol-abi-invariant,,"stream-event subscription (SUBSCRIBE/EVENT) wire grammar of the control-socket protocol, versioned V1"
+asha_manager/process/asha_forwarding_control.py,str,'EVENT V',OTHER,PROTOCOL,3-protocol-abi-invariant,,"stream-event subscription (SUBSCRIBE/EVENT) wire grammar of the control-socket protocol, versioned V1"
+asha_manager/process/asha_forwarding_control.py,str,'EVENT',MATCH,PROTOCOL,3-protocol-abi-invariant,,"stream-event subscription (SUBSCRIBE/EVENT) wire grammar of the control-socket protocol, versioned V1"
+asha_manager/process/asha_forwarding_control.py,str,'GEN',MATCH,PROTOCOL,3-protocol-abi-invariant,,vendored sink client: generation field label of the STREAM/RESTART reply grammar
+asha_manager/process/asha_forwarding_control.py,str,'OK HELD GEN ',OTHER,PROTOCOL,3-protocol-abi-invariant,,vendored sink client: acknowledged-held reply prefix of the control-socket protocol
+asha_manager/process/asha_forwarding_control.py,str,'OK HELD',OTHER,PROTOCOL,3-protocol-abi-invariant,,vendored sink client: held state marker inside an acknowledged reply
+asha_manager/process/asha_forwarding_control.py,str,'OK OPEN GEN ',OTHER,PROTOCOL,3-protocol-abi-invariant,,vendored sink client: acknowledged-open reply prefix of the control-socket protocol
+asha_manager/process/asha_forwarding_control.py,str,'OK PONG',OTHER,PROTOCOL,3-protocol-abi-invariant,,vendored sink client: PING acknowledgement of the control-socket protocol
+asha_manager/process/asha_forwarding_control.py,str,'OK UNSUBSCRIBED',MATCH,PROTOCOL,3-protocol-abi-invariant,,"stream-event subscription (SUBSCRIBE/EVENT) wire grammar of the control-socket protocol, versioned V1"
+asha_manager/process/asha_forwarding_control.py,str,'OK',MATCH,PROTOCOL,3-protocol-abi-invariant,,vendored sink client: acknowledgement token of the STREAM/RESTART reply grammar
+asha_manager/process/asha_forwarding_control.py,str,'PROTO',MATCH,PROTOCOL,3-protocol-abi-invariant,,"stream-event subscription (SUBSCRIBE/EVENT) wire grammar of the control-socket protocol, versioned V1"
+asha_manager/process/asha_forwarding_control.py,str,'SEQ',MATCH,PROTOCOL,3-protocol-abi-invariant,,"stream-event subscription (SUBSCRIBE/EVENT) wire grammar of the control-socket protocol, versioned V1"
+asha_manager/process/asha_forwarding_control.py,str,'SHUTDOWN',MATCH,PROTOCOL,3-protocol-abi-invariant,,"stream-event subscription (SUBSCRIBE/EVENT) wire grammar of the control-socket protocol, versioned V1"
+asha_manager/process/asha_forwarding_control.py,str,'SUBSCRIBE V%d',OTHER,PROTOCOL,3-protocol-abi-invariant,,"stream-event subscription (SUBSCRIBE/EVENT) wire grammar of the control-socket protocol, versioned V1"
+asha_manager/process/asha_forwarding_control.py,str,'SUBSCRIBED',MATCH,PROTOCOL,3-protocol-abi-invariant,,"stream-event subscription (SUBSCRIBE/EVENT) wire grammar of the control-socket protocol, versioned V1"
+asha_manager/process/asha_forwarding_control.py,str,'V',MATCH,PROTOCOL,3-protocol-abi-invariant,,"stream-event subscription (SUBSCRIBE/EVENT) wire grammar of the control-socket protocol, versioned V1"
+asha_manager/process/device_manager.py,bool,False,DEFAULT_ARG,BOOL_STATE,4-structural,,"call-mode parameter default (keep_state, blocking, permanent, force_refresh, enabling, ...); not a policy duplicate of a registered key"
+asha_manager/process/forwarding_gate.py,str,'start-confirmed',DEFAULT_ARG,INTERNAL_ENUM,4-structural,,release reason label logged and threaded to the sink for observability; not a policy value
+asha_manager/process/forwarding_gate.py,str,'stop-dispatch',DEFAULT_ARG,INTERNAL_ENUM,4-structural,,hold reason label logged and threaded to the sink for observability; not a policy value
+asha_manager/process/persistent.py,str,'strict',COMMAND,FORMAT,4-structural,,codec error handler name
+asha_manager/process/stream_parser.py,str,'raw_mirror_decode_errors',MATCH,IDENTIFIER,4-structural,PARSER.RAW_MIRROR_DECODE_ERRORS,AshaParserSettings field name in the optional-attribute tuple of from_settings
+asha_manager/process/stream_parser.py,str,'re_',INTERNAL_ENUM,IDENTIFIER,4-structural,,settings-field prefix for compiled pattern fields
+asha_manager/process/subprocess_cache.py,bool,False,DEFAULT_ARG,BOOL_STATE,4-structural,,"call-mode parameter default (keep_state, blocking, permanent, force_refresh, enabling, ...); not a policy duplicate of a registered key"
+asha_manager/process/subprocess_cache.py,str,'^\\d+$',PATTERN,PATTERN,4-structural,,decimal-integer check on internal cache input
+asha_manager/logger.py,str,'%(levelname)',MATCH,IDENTIFIER,4-structural,LOG.FORMAT,detects whether the configured record format already prints the level so LazyLogger does not repeat it
+asha_manager/bluetooth/connect_trace.py,str,'[DISPATCH-TRACE] ',OTHER,DIAG_MESSAGE,6-diagnostic,,dispatch trace line prefix
+asha_manager/logger.py,str,'\\[[A-Z][A-Z0-9_-]*\\] ',PATTERN,PATTERN,4-structural,,"detects a message that already carries its own component header, so no second tag is added"
+asha_manager/cli.py,str,' (legacy ',OTHER,DIAG_MESSAGE,6-diagnostic,,--help text for a canonical flag: names the registered id next to the canonical name
+asha_manager/cli.py,str,'); ENV ',OTHER,DIAG_MESSAGE,6-diagnostic,,--help text for a canonical flag
+asha_manager/config/config_save.py,str,'.',MATCH,FORMAT,4-structural,,dotted-path separator of a canonical setting name (config grammar; not external output)
+asha_manager/config/keymap.py,str,'(?<![A-Za-z0-9_.])(',PATTERN,FORMAT,4-structural,,regex scaffold that finds registered ids inside an error text; the ids come from the name table
+asha_manager/config/keymap.py,str,')(?![A-Za-z0-9_])',PATTERN,FORMAT,4-structural,,regex scaffold that finds registered ids inside an error text
+asha_manager/config/keymap.py,str,'.',MATCH,FORMAT,4-structural,,dotted-path separator of a setting name (config grammar)
+asha_manager/config/loader.py,str,' more)',OTHER,DIAG_MESSAGE,6-diagnostic,,warning text suffix
+asha_manager/config/keymap.py,str,'[canonical: ',MATCH,DIAG_MESSAGE,6-diagnostic,,makes rewrite_message idempotent: text that already carries the canonical suffix is returned unchanged
+asha_manager/config/keymap.py,str,' [canonical: ',OTHER,DIAG_MESSAGE,6-diagnostic,,message suffix naming the canonical setting(s)
+asha_manager/config/loader.py,str,'ENV.',MATCH,MATCH,4-structural,,"namespace prefix shared by every ENV.* registered key, which locate configuration sources and so cannot come from a profile"
+asha_manager/hardware/profiles.py,str,'hardware_profiles.json',PATH,PATH,5-intentionally-fixed,HARDWARE_PROFILES.CONFIG_PATH,default profile file name beside the application config; relocatable through HARDWARE_PROFILES.CONFIG_PATH
+asha_manager/hardware/profiles.py,str,"'{\n  ""profiles"": {}\n}\n'",OTHER,OTHER,4-structural,,content of the inert file created when none exists; defines no profile
+asha_manager/hardware/profiles.py,str,"'^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$'",PATTERN,PATTERN,5-intentionally-fixed,,profile-name syntax of the profile file format (documented in docs/hardware_profiles.md)
+asha_manager/hardware/profiles.py,str,'.settings: ',OTHER,OTHER,6-diagnostic,,location/message fragment of a profile diagnostic
+asha_manager/hardware/profiles.py,str,'unknown setting',MATCH,MATCH,4-structural,,matches ConfigValidator.file_diagnostics wording so unknown names are rejected in a profile; pinned by test_profile_settings_are_validated_like_configuration
+asha_manager/hardware/profiles.py,str,'conflicts with',MATCH,MATCH,4-structural,,matches ConfigValidator.file_diagnostics wording so contradictory spellings are rejected in a profile; wording change would fail the validation tests
+asha_manager/hardware/profiles.py,str,'.bus: ',OTHER,OTHER,6-diagnostic,,location/message fragment of a profile diagnostic
+asha_manager/hardware/profiles.py,str,"'; only ""'",OTHER,OTHER,6-diagnostic,,location/message fragment of a profile diagnostic
+asha_manager/hardware/profiles.py,str,'; expected 1-',OTHER,OTHER,6-diagnostic,,location/message fragment of a profile diagnostic
+asha_manager/hardware/profiles.py,str,'profiles.',OTHER,OTHER,6-diagnostic,,location/message fragment of a profile diagnostic
+asha_manager/hardware/profiles.py,str,'.priority: ',OTHER,OTHER,6-diagnostic,,location/message fragment of a profile diagnostic
+asha_manager/hardware/profiles.py,str,'.match_any: ',OTHER,OTHER,6-diagnostic,,location/message fragment of a profile diagnostic
+asha_manager/hardware/profiles.py,str,'.match_any[',OTHER,OTHER,6-diagnostic,,location/message fragment of a profile diagnostic
+asha_manager/hardware/profiles.py,str,'profile ',OTHER,OTHER,6-diagnostic,,location/message fragment of a profile diagnostic
+asha_manager/hardware/profiles.py,str,' match_any[',OTHER,OTHER,6-diagnostic,,location/message fragment of a profile diagnostic
+asha_manager/hardware/sysfs.py,str,'/sys',PATH,PATH,3-protocol-abi-invariant,,Linux sysfs mount point
+asha_manager/hardware/sysfs.py,str,'0123456789abcdef',OTHER,OTHER,4-structural,,hexadecimal digit alphabet
+asha_manager/hardware/sysfs.py,str,'0x',MATCH,MATCH,4-structural,,hexadecimal prefix stripped during ID normalization
+asha_manager/hardware/sysfs.py,str,'bus/pci/devices',OTHER,OTHER,3-protocol-abi-invariant,,sysfs layout: PCI devices directory
+asha_manager/hardware/sysfs.py,str,'0280',MATCH,MATCH,3-protocol-abi-invariant,,"PCI class code prefix 0x0280: network controller, subclass other (wireless adapters)"
+asha_manager/hardware/sysfs.py,str,'bus/usb/devices',OTHER,OTHER,3-protocol-abi-invariant,,sysfs layout: USB devices directory
+asha_manager/hardware/sysfs.py,str,':',MATCH,MATCH,3-protocol-abi-invariant,,sysfs USB interface naming <device>:<configuration>.<interface>
+asha_manager/hardware/sysfs.py,str,'bInterfaceClass',OTHER,OTHER,3-protocol-abi-invariant,,USB descriptor attribute name as exposed by sysfs
+asha_manager/hardware/sysfs.py,str,'bInterfaceSubClass',OTHER,OTHER,3-protocol-abi-invariant,,USB descriptor attribute name as exposed by sysfs
+asha_manager/hardware/sysfs.py,str,'bInterfaceProtocol',OTHER,OTHER,3-protocol-abi-invariant,,USB descriptor attribute name as exposed by sysfs
+asha_manager/hardware/sysfs.py,str,'e0',MATCH,MATCH,3-protocol-abi-invariant,,USB class 0xE0 Wireless Controller
+asha_manager/hardware/sysfs.py,str,'01',MATCH,MATCH,3-protocol-abi-invariant,,USB subclass/protocol 0x01 of the Bluetooth programming interface (e0/01/01)
+asha_manager/hardware/sysfs.py,str,'bDeviceClass',OTHER,OTHER,3-protocol-abi-invariant,,USB descriptor attribute name as exposed by sysfs
+asha_manager/hardware/sysfs.py,str,'bDeviceSubClass',OTHER,OTHER,3-protocol-abi-invariant,,USB descriptor attribute name as exposed by sysfs
+asha_manager/hardware/sysfs.py,str,'bDeviceProtocol',OTHER,OTHER,3-protocol-abi-invariant,,USB descriptor attribute name as exposed by sysfs
+asha_manager/hardware/sysfs.py,bool,False,DEFAULT_ARG,DEFAULT_ARG,4-structural,,refresh flag default: a cached inventory is reused unless refresh is requested
+asha_manager/hardware/cache.py,str,'hardware_inventory_cache.json',PATH,PATH,5-intentionally-fixed,HARDWARE_PROFILES.CACHE_PATH,default cache file name beside the application config; relocatable through HARDWARE_PROFILES.CACHE_PATH
+asha_manager/hardware/cache.py,str,'bus/pci/devices',OTHER,OTHER,4-structural,,sysfs layout (kernel ABI) of the PCI device directory
+asha_manager/hardware/cache.py,str,'inventory.',OTHER,OTHER,6-diagnostic,,location prefix of a cache validation diagnostic
+asha_manager/hardware/cache.py,str,' invalidated (',OTHER,OTHER,6-diagnostic,,fragment of the cache invalidation diagnostic
+asha_manager/hardware/cache.py,str,"' Wi-Fi, '",OTHER,OTHER,6-diagnostic,,fragment of the cache summary diagnostic
+asha_manager/hardware/cache.py,str,' Bluetooth)',OTHER,OTHER,6-diagnostic,,fragment of the cache summary diagnostic
+asha_manager/hardware/sysfs.py,str,'idVendor',OTHER,OTHER,4-structural,,sysfs attribute name (kernel ABI) of the USB vendor id
+asha_manager/hardware/sysfs.py,str,'idProduct',OTHER,OTHER,4-structural,,sysfs attribute name (kernel ABI) of the USB product id
+asha_manager/config/settings/asha.py,str,"'(?:0[xX])?([0-9A-Fa-f]{1,2})'",PATTERN,PATTERN,5-intentionally-fixed,ASHA.STARTUP_VOLUME_VALUE,grammar of the hexadecimal startup-volume byte (one ASHA volume byte); documented in the setting annotation and pinned by test_asha_startup_volume.py

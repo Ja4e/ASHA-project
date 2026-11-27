@@ -8,30 +8,30 @@
 //! RECORDS, at a fixed sampling interval:
 //!
 //! * memory — VmRSS of the frontend process (the sink runs in-process)
-//! Plus VmRSS of every daemon child (pipewire, wireplumber,
-//! Pw-cat);
+//!   plus VmRSS of every daemon child (pipewire, wireplumber,
+//!   pw-cat);
 //! * CPU — utime+stime of the frontend process (cumulative and the
-//! Per-window percentage) and of every daemon child;
+//!   per-window percentage) and of every daemon child;
 //! * packet loss — the sink's StreamCounters (packets delivered/dropped,
-//! Frames dropped, buffers dequeued/released);
+//!   frames dropped, buffers dequeued/released);
 //! * callback latency — process_ns_total / process_ns_max of the
-//! Frontend's real-time process callback;
+//!   frontend's real-time process callback;
 //! * resource usage — open file descriptors of the frontend process.
 //!
 //! Regression guards (failures are failures, not warnings):
 //! * delivery is continuous — packets advance in EVERY sampling window;
 //! * zero packet loss at the sink, zero frames dropped, every dequeued
-//! PipeWire buffer released (the same invariants as the other suites);
+//!   PipeWire buffer released (the same invariants as the other suites);
 //! * the real-time callback stays bounded (max < 2 ms per call);
 //! * no memory growth at the frontend (last-window mean within 5 MB of
-//! The first-window mean; total span within 10 MB);
+//!   the first-window mean; total span within 10 MB);
 //! * the open-fd count stays stable (no fd leak: within 5 of the
-//! First window);
+//!   first window);
 //! * the delivered sample rate averages the nominal 16 kHz within 2%.
 //!
 //! The soak is `#[ignore]`d (minutes-long); run it explicitly:
 //! ASHA_REQUIRE_LIVE_PW=1 ASHA_SOAK_SECONDS=120 \
-//! Cargo test -p asha-sink --features pipewire --test pw_live_soak -- \
+//! cargo test -p asha-sink --features pipewire --test pw_live_soak -- \
 //! --ignored --test-threads=1
 //! Samples are printed (and, with ASHA_SOAK_OUT=<path>, written as JSON).
 #![cfg(feature = "pipewire")]

@@ -65,6 +65,7 @@ fn host_with(cell: &ModelCell) -> OriginalHost {
             set_microphone_volume: Arc::new(|_, _| {}),
             set_output_volume: Arc::new(|_| {}),
         }),
+        combiner: None,
         volume_throttle_ms: 500,
     })
 }
@@ -86,6 +87,7 @@ fn connected_model() -> OriginalWindowModel {
         right: OriginalDeviceModel::blank(),
         output_volume_percent: Some(75),
         device_seen: true,
+        ..OriginalWindowModel::default()
     }
 }
 
@@ -215,9 +217,10 @@ fn widgets_show_the_fed_model_through_the_whole_device_lifecycle() {
     // EMPTY sink name) — distinct from the never-seen "No device
     // found" (the `device_seen` distinction).
     {
-        let mut model = OriginalWindowModel::default();
-        model.device_seen = true;
-        *cell.lock().unwrap() = model;
+        *cell.lock().unwrap() = OriginalWindowModel {
+            device_seen: true,
+            ..OriginalWindowModel::default()
+        };
     }
     host.refresh_from_feed();
     assert!(

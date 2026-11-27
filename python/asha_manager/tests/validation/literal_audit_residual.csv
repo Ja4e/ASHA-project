@@ -1,0 +1,1420 @@
+module,line,role,value,disposition,reason
+asha_manager/app/application.py,174,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/app/application.py,174,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/app/application.py,252,compare,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/app/application.py,252,compare,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/app/application.py,503,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/app/wiring.py,137,container,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/app/wiring.py,137,container,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/app/wiring.py,1107,index/slice,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/app/wiring.py,1110,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/combiner.py,32,index/slice,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/combiner.py,85,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/audio/combiner.py,91,call:group,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/combiner.py,101,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/audio/combiner.py,117,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/audio/combiner.py,133,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/audio/combiner.py,160,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/audio/combiner.py,172,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/audio/combiner.py,183,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/audio/combiner.py,227,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/audio/combiner.py,236,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/audio/combiner.py,247,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/audio/combiner.py,259,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/audio/combiner.py,302,assign,0.0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/combiner.py,441,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/audio/combiner.py,597,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/audio/combiner.py,621,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/audio/combiner.py,696,arithmetic,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/combiner.py,714,arithmetic,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/combiner.py,761,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/audio/combiner.py,771,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/combiner.py,777,call:group,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/combiner.py,780,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/audio/packet_loss.py,49,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/packet_loss.py,56,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/packet_loss.py,81,index/slice,-1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/packet_loss.py,82,index/slice,-1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/packet_loss.py,83,index/slice,-1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/packet_loss.py,88,ifexp,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/packet_loss.py,88,ifexp,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/packet_loss.py,88,ifexp,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/packet_loss.py,88,ifexp,1,4-structural,divisor guard for the per-try timeout; nonpositive counts keep empty-loop behaviour
+asha_manager/audio/packet_loss.py,88,ifexp,1,4-structural,divisor guard for the per-try timeout; nonpositive counts keep empty-loop behaviour
+asha_manager/audio/packet_loss.py,88,ifexp,1,4-structural,divisor guard for the per-try timeout; nonpositive counts keep empty-loop behaviour
+asha_manager/audio/packet_loss.py,135,call:get,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/packet_loss.py,136,call:get,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/packet_loss.py,137,call:get,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/packet_loss.py,139,call:get,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/packet_loss.py,139,call:get,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/packet_loss.py,140,call:get,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/packet_loss.py,140,call:get,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/packet_loss.py,141,call:get,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/packet_loss.py,141,call:get,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/packet_loss.py,144,call:get,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/packet_loss.py,145,call:get,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/packet_loss.py,146,call:get,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/packet_loss.py,147,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/packet_loss.py,149,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/packet_loss.py,159,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/packet_loss.py,176,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/packet_loss.py,178,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/packet_loss.py,181,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/packet_loss.py,218,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/packet_loss.py,224,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/audio/packet_loss.py,238,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/advertisement.py,62,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/advertisement.py,132,call:Advertisement,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_control.py,133,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_control.py,174,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_control.py,217,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_control.py,410,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_control.py,441,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_control.py,441,index/slice,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_control.py,468,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_control.py,602,compare,0.0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_control.py,623,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_control.py,689,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_control.py,715,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_control.py,754,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_control.py,776,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_control.py,791,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_control.py,792,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_control.py,796,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_control.py,831,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_control.py,862,index/slice,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_control.py,863,call:max,0.0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_control.py,875,index/slice,-1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_control.py,876,index/slice,-1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_control.py,943,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_control.py,1123,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_control.py,1246,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_control.py,1328,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_control.py,1590,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_control.py,1635,return,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_control.py,1637,return,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_control.py,1639,other,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_control.py,1642,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_control.py,1643,compare,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_control.py,1643,ifexp,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_control.py,1643,ifexp,1,4-structural,divisor guard for the per-try timeout; nonpositive counts keep empty-loop behaviour
+asha_manager/bluetooth/asha_control.py,1691,call:max,0.0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_control.py,1712,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_monitor.py,229,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_monitor.py,423,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_monitor.py,428,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_monitor.py,428,index/slice,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_monitor.py,523,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_monitor.py,524,compare,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_monitor.py,524,index/slice,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_monitor.py,705,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_monitor.py,730,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_monitor.py,750,call:getattr,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_monitor.py,864,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_monitor.py,930,call:kill,0,3-protocol-abi-invariant,POSIX signal 0: process-existence probe
+asha_manager/bluetooth/asha_monitor.py,930,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_monitor.py,952,return,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_monitor.py,963,return,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_monitor.py,967,return,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_monitor.py,968,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_monitor.py,976,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_monitor.py,1012,arithmetic,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_monitor.py,1012,call:range,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_monitor.py,1077,compare,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_monitor.py,1125,call:getattr,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_monitor.py,1194,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_monitor.py,1245,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_monitor.py,1251,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_monitor.py,1274,bytes,b'\x00',4-structural,wake-pipe byte or line terminator
+asha_manager/bluetooth/asha_monitor.py,1488,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_monitor.py,1495,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_monitor.py,1641,assign,0.0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/asha_monitor.py,1667,call:kill,0,3-protocol-abi-invariant,POSIX signal 0: process-existence probe
+asha_manager/bluetooth/asha_monitor.py,1933,bytes,b'\x00',4-structural,wake-pipe byte or line terminator
+asha_manager/bluetooth/asha_monitor.py,1973,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/backend/bluetoothctl.py,34,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/bluetooth/backend/bluetoothctl.py,43,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/bluetooth/backend/bluetoothctl.py,49,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/bluetooth/backend/bluetoothctl.py,56,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/bluetooth/backend/dbus.py,995,call:get,0.0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/backend/dbus.py,1061,call:get,0.0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/backend/dbus.py,1191,kw:variant_level@Boolean,1,3-protocol-abi-invariant,D-Bus variant nesting level of a property value
+asha_manager/bluetooth/backend/dbus.py,1268,kw:variant_level@Boolean,1,3-protocol-abi-invariant,D-Bus variant nesting level of a property value
+asha_manager/bluetooth/backend/dbus.py,1371,arithmetic,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/backend/dbus.py,1371,call:range,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/backend/dbus.py,1390,arithmetic,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/backend/dbus.py,1665,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/backend/dbus.py,1677,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/bluetoothctl/pool.py,48,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/bluetoothctl/pool.py,69,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/bluetoothctl/pool.py,195,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/bluetoothctl/pool.py,201,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/bluetoothctl/pool.py,208,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/bluetoothctl/pool.py,226,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/bluetoothctl/pool.py,253,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/bluetoothctl/pool.py,284,call:range,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/bluetoothctl/pool.py,290,call:make,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/bluetoothctl/pool.py,302,call:range,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/bluetoothctl/pool.py,306,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/bluetoothctl/pool.py,325,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/bluetoothctl/pool.py,327,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/bluetoothctl/pool.py,341,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/bluetoothctl/pool.py,623,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/bluetoothctl/pool.py,636,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/bluetoothctl/pool.py,641,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/bluetoothctl/pool.py,742,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/bluez_state.py,194,call:group,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/cache.py,49,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/bluetooth/cache.py,74,container,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/cache.py,105,call:group,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/connect_trace.py,99,index/slice,-1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/connect_trace.py,99,index/slice,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/connect_trace.py,205,index/slice,-1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/connect_trace.py,205,index/slice,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/connect_trace.py,208,index/slice,-1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/connect_trace.py,208,index/slice,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/connect_trace.py,237,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/connect_trace.py,237,index/slice,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/connection_monitor.py,124,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/connection_monitor.py,124,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/connector.py,511,call:get,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/connector.py,520,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/connector.py,521,return,0.0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/connector.py,524,call:get,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/connector.py,526,return,0.0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/connector.py,529,return,0.0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/connector.py,530,call:max,0.0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/connector.py,540,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/connector.py,548,arithmetic,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/connector.py,548,call:get,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/connector.py,662,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/bluetooth/connector.py,819,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/connector.py,1042,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/connector.py,1051,call:max,0.0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/connector.py,1126,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/bluetooth/connector.py,1397,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/connector.py,1598,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/connector.py,1598,ifexp,1,4-structural,divisor guard for the per-try timeout; nonpositive counts keep empty-loop behaviour
+asha_manager/bluetooth/connector.py,1636,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/connector.py,1946,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/controller.py,73,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/controller.py,88,compare,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/controller.py,90,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/controller.py,158,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/controller.py,267,index/slice,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/controller.py,365,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/controller.py,366,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/controller.py,368,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/controller.py,382,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/controller.py,388,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/controller.py,396,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/controller.py,397,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/controller.py,402,arithmetic,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/controller.py,411,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/controller.py,412,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/controller.py,418,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/controller.py,428,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/controller.py,432,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/controller.py,463,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/dbus_property.py,177,call:group,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/dbus_property.py,229,ellipsis,Ellipsis,4-structural,Ellipsis in a variadic tuple[...] annotation
+asha_manager/bluetooth/dbus_property.py,350,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/dbus_property.py,363,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/dbus_property.py,390,call:insert,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/dbus_property.py,452,arithmetic,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/dbus_property.py,452,arithmetic,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/dbus_property.py,458,call:group,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/dbus_property.py,468,call:group,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/dbus_property.py,547,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/dbus_property.py,564,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/dbus_property.py,565,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/dbus_property.py,572,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/dbus_property.py,572,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/dbus_property.py,611,call:insert,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/dbus_property.py,627,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/dbus_property.py,630,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/dbus_property.py,632,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/dbus_property.py,670,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/dbus_property.py,670,index/slice,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/dbus_property.py,670,index/slice,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/dbus_property.py,688,call:insert,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/dbus_property.py,704,call:group,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/dbus_property.py,793,kw:dur@_log,0.0,6-diagnostic,duration field of a diagnostic log record
+asha_manager/bluetooth/dbus_property.py,800,kw:dur@_log,0.0,6-diagnostic,duration field of a diagnostic log record
+asha_manager/bluetooth/dbus_property.py,806,call:get,0.0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/dbus_property.py,818,call:group,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/dbus_property.py,850,call:group,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/dbus_property.py,867,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/delay.py,15,assign,0.0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/delay.py,24,compare,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/delay.py,24,compare,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/delay.py,49,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/delay.py,60,assign,0.0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/discovery.py,25,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/discovery.py,39,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/discovery.py,114,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/discovery.py,130,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/gatt_manager.py,53,arithmetic,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/gatt_manager.py,53,call:range,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/gatt_outcome.py,12,call:count,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/gatt_readback.py,20,assign,0.0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/gatt_readback.py,33,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/gatt_readback.py,101,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/gatt_readback.py,145,kw:repetition@report,1,4-structural,a readback is reported as a single repetition
+asha_manager/bluetooth/gatt_resolution.py,18,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/gatt_resolution.py,19,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/gatt_resolution.py,25,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/gatt_resolution.py,36,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/manager.py,490,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/bluetooth/manager.py,545,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/bluetooth/manager.py,547,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/bluetooth/manager.py,549,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/bluetooth/manager.py,592,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/bluetooth/manager.py,595,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/bluetooth/manager.py,598,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/bluetooth/manager.py,600,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/bluetooth/manager.py,607,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/bluetooth/manager.py,611,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/manager.py,695,call:getattr,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/manager.py,881,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/manager.py,881,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/manual_gatt.py,113,param-default,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/manual_gatt.py,159,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/manual_gatt.py,167,arithmetic,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/manual_gatt.py,167,call:range,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/manual_gatt.py,171,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/manual_gatt.py,183,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/manual_gatt.py,221,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/reconnect.py,131,arithmetic,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/reconnect.py,131,call:get,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/reconnect.py,173,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/reconnect.py,224,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/reconnect.py,297,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/reconnect.py,297,ifexp,1,4-structural,divisor guard for the per-try timeout; nonpositive counts keep empty-loop behaviour
+asha_manager/bluetooth/reconnect.py,308,kw:ttl@_asyncio_to_thread,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/bluetooth/reconnect.py,329,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/reconnect.py,341,kw:ttl@_asyncio_to_thread,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/bluetooth/reconnect.py,431,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/bluetooth/reconnect.py,446,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/bluetooth/reconnect.py,467,kw:ttl@cached_cmd,0,5-intentionally-fixed,ttl=0: a state-changing or fresh-state command result is never cached
+asha_manager/bluetooth/reconnect.py,474,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/removal_policy.py,82,return,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/removal_policy.py,87,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/removal_policy.py,91,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/removal_policy.py,98,return,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/removal_policy.py,104,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/removal_policy.py,108,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/retry_policy.py,89,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/retry_policy.py,96,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/retry_policy.py,99,compare,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/retry_policy.py,103,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/retry_policy.py,126,arithmetic,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/retry_policy.py,129,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/retry_policy.py,133,arithmetic,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/rfkill.py,18,assign,0,3-protocol-abi-invariant,Linux rfkill event struct/opcode ABI
+asha_manager/bluetooth/rfkill.py,19,assign,1,3-protocol-abi-invariant,Linux rfkill event struct/opcode ABI
+asha_manager/bluetooth/rfkill.py,84,container,0,3-protocol-abi-invariant,Linux rfkill event struct/opcode ABI
+asha_manager/bluetooth/rfkill.py,84,container,0,3-protocol-abi-invariant,Linux rfkill event struct/opcode ABI
+asha_manager/bluetooth/rfkill.py,84,container,1,3-protocol-abi-invariant,Linux rfkill event struct/opcode ABI
+asha_manager/bluetooth/rfkill.py,84,container,1,3-protocol-abi-invariant,Linux rfkill event struct/opcode ABI
+asha_manager/bluetooth/rfkill.py,162,call:pack,0,3-protocol-abi-invariant,Linux rfkill event struct/opcode ABI
+asha_manager/bluetooth/rfkill.py,162,call:pack,0,3-protocol-abi-invariant,Linux rfkill event struct/opcode ABI
+asha_manager/bluetooth/rfkill.py,181,compare,0,3-protocol-abi-invariant,Linux rfkill event struct/opcode ABI
+asha_manager/bluetooth/scanner.py,278,index/slice,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/scanner.py,279,index/slice,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/scanner.py,312,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/scanner.py,315,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/scanner.py,328,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/scanner.py,329,arithmetic,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/scanner.py,329,call:range,-1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/scanner.py,329,call:range,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/scanner.py,427,call:group,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/scanner.py,428,call:group,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/scanner.py,429,call:group,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/scanner.py,445,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/scanner.py,581,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/startup.py,44,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/startup.py,64,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/startup.py,70,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/startup.py,90,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/startup.py,129,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/startup.py,129,index/slice,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/startup.py,137,index/slice,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/startup.py,141,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/startup.py,150,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/bluetooth/startup.py,213,kw:variant_level@Boolean,1,3-protocol-abi-invariant,D-Bus variant nesting level of a property value
+asha_manager/cli.py,337,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/catalog.py,244,kw:maxsize@lru_cache,1,1-setting-definition,catalog/alias-map bound or cache size; the catalog is probed against CONFIG_SCHEMA by test_residual_hardcoded
+asha_manager/config/config_save.py,124,index/slice,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/defaults.py,113,container,3,1-setting-definition,registered default value
+asha_manager/config/defaults.py,119,container,0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,125,container,5.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,131,container,10.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,137,container,0.1,1-setting-definition,registered default value
+asha_manager/config/defaults.py,193,container,10.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,259,container,384,1-setting-definition,registered default value
+asha_manager/config/defaults.py,266,container,448,1-setting-definition,registered default value
+asha_manager/config/defaults.py,274,container,1.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,280,container,2.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,335,container,200,1-setting-definition,registered default value
+asha_manager/config/defaults.py,550,container,50,1-setting-definition,registered default value
+asha_manager/config/defaults.py,563,container,200,1-setting-definition,registered default value
+asha_manager/config/defaults.py,590,container,1,1-setting-definition,registered default value
+asha_manager/config/defaults.py,602,container,0.1,1-setting-definition,registered default value
+asha_manager/config/defaults.py,608,container,4096,1-setting-definition,registered default value
+asha_manager/config/defaults.py,618,container,3,1-setting-definition,registered default value
+asha_manager/config/defaults.py,727,container,5,1-setting-definition,registered default value
+asha_manager/config/defaults.py,734,container,30.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,740,container,5.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,746,container,0.4,1-setting-definition,registered default value
+asha_manager/config/defaults.py,783,container,0.2,1-setting-definition,registered default value
+asha_manager/config/defaults.py,876,container,0.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,883,container,256,1-setting-definition,registered default value
+asha_manager/config/defaults.py,945,container,3,1-setting-definition,registered default value
+asha_manager/config/defaults.py,951,container,5,1-setting-definition,registered default value
+asha_manager/config/defaults.py,957,container,200,1-setting-definition,registered default value
+asha_manager/config/defaults.py,983,container,50,1-setting-definition,registered default value
+asha_manager/config/defaults.py,989,container,6,1-setting-definition,registered default value
+asha_manager/config/defaults.py,995,container,20,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1002,container,2,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1014,container,3,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1022,container,5.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1055,container,34,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1061,container,0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1218,container,30.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1224,container,0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1525,container,1,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1532,container,1,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1538,container,300.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1558,container,4,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1564,container,1,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1570,container,0.4,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1576,container,0.05,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1582,container,1.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1590,container,1,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1596,container,512,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1602,container,120,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1610,container,1,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1616,container,1,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1622,container,1,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1665,container,2,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1707,container,0.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1728,container,30,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1743,container,2,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1749,container,0.5,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1755,container,2.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1811,container,0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1838,container,2,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1846,container,3,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1852,container,0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1861,container,4,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1963,container,2,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1976,container,4,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1984,container,2,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1990,container,30.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,1996,container,4,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2002,container,5.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2008,container,2.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2015,container,65536,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2021,container,0.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2027,container,10.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2034,container,1.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2042,container,30.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2056,container,2.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2070,container,1.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2084,container,0.5,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2091,container,0.5,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2098,container,4096,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2105,container,5.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2111,container,1000,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2117,container,0.5,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2123,container,4096,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2129,container,2.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2135,container,5.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2142,container,2.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2149,container,2.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2156,container,30.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2167,container,30.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2291,container,5.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2297,container,60.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2303,container,10,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2311,container,1.5,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2318,container,2,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2347,container,30.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2354,container,5.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2373,container,5.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2402,container,480,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2452,container,0.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2459,container,1,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2485,container,4.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2492,container,4.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2506,container,5.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2512,container,0.05,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2518,container,3.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2524,container,3.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2530,container,0.1,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2761,container,300,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2768,container,200,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2774,container,0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2780,container,500,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2786,container,1,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2792,container,10,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2798,container,10,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2805,container,10,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2811,container,0.1,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2841,container,0.5,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2857,container,10.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2864,container,1.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2870,container,0.1,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2877,container,0.1,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2885,container,1024,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2928,container,-64,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2967,container,16,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2979,container,128,1-setting-definition,registered default value
+asha_manager/config/defaults.py,2988,container,256,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3022,container,1.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3072,container,30.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3161,container,10.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3167,container,0.2,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3174,container,10,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3182,container,3.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3190,container,2.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3207,container,0.2,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3221,container,5.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3227,container,8.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3235,container,300.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3241,container,0.1,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3246,container,600.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3251,container,30.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3256,container,300.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3261,container,1800.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3289,container,384,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3363,container,5.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3403,container,1.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3410,container,30.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3564,container,2.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3596,container,0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3603,container,1.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3624,container,2.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3631,container,2.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3651,container,2,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3657,container,10.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3663,container,1.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3670,container,5.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3676,container,5.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3733,container,0.3,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3740,container,3,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3756,container,3,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3762,container,15.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3776,container,10.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3797,container,300,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3870,container,30.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3958,container,1,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3967,container,2,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3979,container,16,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3987,container,1,1-setting-definition,registered default value
+asha_manager/config/defaults.py,3994,container,3,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4019,container,10.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4056,container,5.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4113,container,5.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4166,container,2.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4175,container,3.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4217,container,20.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4227,container,0.25,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4251,container,3.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4259,container,3,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4287,container,0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4301,container,0.5,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4324,container,3,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4340,container,0.5,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4363,container,3,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4379,container,0.5,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4482,container,10.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4499,container,5.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4507,container,2.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4544,container,3.54,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4551,container,0.1,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4562,container,30.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4568,container,2.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4638,container,0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4638,container,3,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4657,container,200,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4663,container,6,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4670,container,5.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4678,container,5.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4684,container,10.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4691,container,10.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4698,container,5.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4705,container,65.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4712,container,60.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4718,container,2.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4724,container,5.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4730,container,5.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4736,container,10.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4743,container,10.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4750,container,0.8,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4818,container,15.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4825,container,20.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4831,container,0.2,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4838,container,30.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4845,container,5.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4853,container,10.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4870,container,0.05,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4876,container,5.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4882,container,0.01,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4888,container,30.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4896,container,64,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4905,container,2,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4911,container,10.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4917,container,5.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4923,container,1.5,1-setting-definition,registered default value
+asha_manager/config/defaults.py,4928,container,200,1-setting-definition,registered default value
+asha_manager/config/defaults.py,5221,container,50,1-setting-definition,registered default value
+asha_manager/config/defaults.py,5227,container,0.01,1-setting-definition,registered default value
+asha_manager/config/defaults.py,5237,container,2.0,1-setting-definition,registered default value
+asha_manager/config/defaults.py,5247,container,5.0,1-setting-definition,registered default value
+asha_manager/config/keymap.py,89,call:group,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/keymap.py,105,index/slice,-1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/keymap.py,107,index/slice,-1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/keymap.py,115,index/slice,-1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/keymap.py,119,index/slice,-1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/keymap.py,126,index/slice,-1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/keymap.py,127,index/slice,-1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/keymap.py,131,index/slice,-1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/keymap.py,131,index/slice,-1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/keymap.py,133,index/slice,-1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/keymap.py,133,index/slice,-1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/keymap.py,134,index/slice,-1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/keymap.py,134,index/slice,-1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/keymap.py,154,index/slice,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,43,index/slice,7,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,45,index/slice,-1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,45,index/slice,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,54,call:group,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,54,call:group,2,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,60,compare,2,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,61,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,61,index/slice,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,72,index/slice,7,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,176,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,253,compare,2,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,263,compare,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,264,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,264,index/slice,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,316,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,442,call:range,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,489,index/slice,8,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,490,arithmetic,8,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,490,compare,8,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,671,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,679,call:get,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,789,call:split,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,789,call:split,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,789,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,789,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,809,kw:batch_per_call_timeout_resolved@from_config,1.0,4-structural,preflight placeholder for a sampled wrapper; the schema validates BATCH_PER_CALL_TIMEOUT
+asha_manager/config/loader.py,812,call:split,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,812,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,872,call:split,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,872,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,1096,call:split,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,1096,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,1100,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,1121,call:split,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,1121,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,1155,call:split,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,1155,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,1169,call:split,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,1169,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,1221,call:split,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/loader.py,1221,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/schema.py,2,container,1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,3,container,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,8,container,1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,8,container,100000,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,9,container,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,9,container,100000,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,10,container,0.1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,10,container,60.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,11,container,0.1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,11,container,120.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,12,container,0.01,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,12,container,2.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,15,container,1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,23,container,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,23,container,60,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,24,container,1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,24,container,100,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,25,container,0.1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,25,container,60,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,26,container,0.1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,26,container,60,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,31,container,1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,31,container,32,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,32,container,0.1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,32,container,300.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,33,container,1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,33,container,100,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,34,container,10,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,34,container,100000,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,35,container,0.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,35,container,30.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,36,container,10000,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,36,container,20,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,37,container,1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,37,container,64,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,38,container,1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,38,container,32,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,39,container,1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,39,container,16,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,40,container,0.01,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,40,container,30.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,41,container,1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,41,container,64,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,42,container,0.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,42,container,60.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,43,container,0.001,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,43,container,1.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,44,container,0.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,44,container,300.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,45,container,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,45,container,16,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,46,container,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,46,container,16,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,47,container,0.1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,47,container,60.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,48,container,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,48,container,255,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,49,container,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,49,container,255,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,53,container,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,53,container,511,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,54,container,0.1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,54,container,60.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,55,container,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,55,container,500,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,56,container,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,56,container,500,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,57,container,0.1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,57,container,60.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,58,container,0.01,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,58,container,10.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,59,container,0.1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,59,container,60.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,60,container,0.1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,60,container,60.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,62,container,1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,62,container,32,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,78,container,1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,78,container,100000,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,79,container,0.1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,79,container,300.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,80,container,0.1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,80,container,120.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,81,container,0.01,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,81,container,2.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,82,container,0.1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,82,container,300.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,83,container,1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,83,container,100000,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,84,container,1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,84,container,10,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,85,container,0.001,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,85,container,1.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,86,container,0.1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,86,container,300.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,87,container,0.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,87,container,5.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,88,container,0.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,88,container,3600.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,89,container,0.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,89,container,300.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,90,container,0.1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,90,container,60.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,91,container,10000,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,91,container,20,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,92,container,0.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,92,container,300.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,102,container,0.1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,102,container,60.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,103,container,0.1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,103,container,600.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,104,container,0.1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,104,container,120.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,105,container,10000,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,105,container,20,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,106,container,1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,106,container,32,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,108,container,1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,108,container,128,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,109,container,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,109,container,500,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,110,container,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,110,container,500,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,111,container,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,111,container,100,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,112,container,0.005,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,112,container,1.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,113,container,0.1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,113,container,60.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,114,container,10000,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,114,container,20,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,115,container,0.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,115,container,300.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,116,container,0.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,116,container,86400.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,117,container,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,117,container,500,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,118,container,1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,118,container,500,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,119,container,1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,119,container,100,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,124,container,0.01,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,124,container,10.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,125,container,0.01,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,125,container,10.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,126,container,0.01,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,126,container,10.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,127,container,0.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,127,container,10.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,128,container,0.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,128,container,30.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,129,container,0.1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,129,container,300.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,144,container,0.001,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,147,container,0.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,148,container,0.01,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,148,container,1.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,151,container,17,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,152,container,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,153,container,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,154,container,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,180,call:setdefault,0.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,190,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,197,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,200,assign,3,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,201,assign,3,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,202,kw:min_groups@update,3,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,206,kw:min@update,1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,207,kw:min@update,1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,216,container,0.001,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,228,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,236,container,-1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,236,container,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,236,container,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,236,container,1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,242,kw:min@update,0.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,244,kw:min@update,1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,246,kw:min_groups@update,1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,249,container,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,249,container,255,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,258,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,259,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,260,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,262,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,265,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,267,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,268,kw:min@update,1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,271,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,273,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,274,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,275,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,277,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,278,kw:max@update,3,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,278,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,279,kw:min@update,1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,281,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,287,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,289,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,290,kw:min@update,1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,291,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,293,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,297,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,299,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,300,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,310,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,319,kw:max@update,255,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,319,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,325,kw:max@update,255,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,325,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,330,ifexp,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,330,ifexp,1,4-structural,divisor guard for the per-try timeout; nonpositive counts keep empty-loop behaviour
+asha_manager/config/schema.py,336,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,337,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,343,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,344,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,346,kw:min@update,1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,347,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,355,call:setdefault,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,357,compare,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,361,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,365,kw:min@update,0.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,367,arithmetic,1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,369,kw:min@update,0.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,374,kw:min@update,0.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,379,kw:max@update,511,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,379,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,384,kw:min@update,0.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,390,kw:min@update,0.1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,391,kw:min@update,0.001,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,392,kw:min@update,0.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,400,kw:min@update,0.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,404,kw:min@update,0.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,405,kw:min@update,0.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,418,container,0.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,420,container,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,423,kw:max@update,255,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,423,kw:min@update,1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,424,kw:max@update,3,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,424,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,425,kw:max@update,60.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,425,kw:min@update,0.1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,435,container,0.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,435,container,60.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,439,container,0.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,439,container,3600.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,446,container,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,446,container,255,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,448,container,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,448,container,255,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,450,container,2,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,450,container,36,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,456,container,0.1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,456,container,60.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,458,container,0.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,458,container,3600.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,460,container,0.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,460,container,60.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,466,container,0.5,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,466,container,600.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,468,container,0.05,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,468,container,10.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,470,container,0.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,470,container,3600.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,472,container,1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,472,container,100,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,481,container,2,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,481,container,36,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,483,container,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,483,container,65536,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,485,container,2,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,485,container,65536,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,491,container,0.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,491,container,3600.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,498,kw:max@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,498,kw:min@update,-128,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,509,kw:max@update,100000,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,509,kw:min@update,0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,510,kw:max@update,60.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,510,kw:min@update,0.0,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,528,container,1,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/schema.py,528,container,255,1-setting-definition,schema type/bound of a registered key
+asha_manager/config/session_config.py,151,compare,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/config/settings/_common.py,18,compare,255,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/_common.py,24,compare,255,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/_common.py,43,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/_common.py,90,kw:maxsize@lru_cache,32,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/_common.py,116,container,300.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/_common.py,116,container,60.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/_common.py,128,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/_common.py,143,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/_common.py,167,assign,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/_common.py,170,assign,2,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/_common.py,196,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/_common.py,196,compare,100000,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/_common.py,201,call:_seconds_in,0.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/_common.py,201,call:_seconds_in,60.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/_common.py,209,return,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/_common.py,216,ellipsis,Ellipsis,4-structural,Ellipsis in a variadic tuple[...] annotation
+asha_manager/config/settings/_common.py,217,ellipsis,Ellipsis,4-structural,Ellipsis in a variadic tuple[...] annotation
+asha_manager/config/settings/_common.py,218,ellipsis,Ellipsis,4-structural,Ellipsis in a variadic tuple[...] annotation
+asha_manager/config/settings/_common.py,266,compare,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/_common.py,266,compare,255,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/_common.py,286,arithmetic,1000,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/_common.py,286,arithmetic,2147483647,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,34,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/app.py,43,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,113,compare,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,117,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,119,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,136,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/app.py,166,ifexp,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,166,ifexp,1,4-structural,divisor guard for the per-try timeout; nonpositive counts keep empty-loop behaviour
+asha_manager/config/settings/app.py,167,compare,16,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,207,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,207,compare,255,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,216,compare,0.01,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,216,compare,30,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,329,ellipsis,Ellipsis,4-structural,Ellipsis in a variadic tuple[...] annotation
+asha_manager/config/settings/app.py,397,arithmetic,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,428,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,431,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,450,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/app.py,460,container,0.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,460,container,30.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,461,container,0.001,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,461,container,1.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,462,container,0.1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,462,container,60.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,496,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,519,compare,10000,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,519,compare,20,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,558,call:max,0.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,559,container,100,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,559,container,100000,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,561,compare,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,562,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/app.py,571,call:getattr,0.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,605,container,32,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,606,container,32,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,606,container,64,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,608,compare,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,609,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/app.py,612,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,613,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/app.py,616,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,655,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,708,assign,0.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,738,ellipsis,Ellipsis,4-structural,Ellipsis in a variadic tuple[...] annotation
+asha_manager/config/settings/app.py,903,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,906,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/app.py,909,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,150,compare,2,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,150,compare,36,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,154,compare,2,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,154,compare,65536,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,158,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,168,container,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,168,container,255,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,198,compare,0.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,198,compare,3600.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,248,compare,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,252,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,254,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,330,call:_seconds_in,0.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,330,call:_seconds_in,3600.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,340,compare,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,340,compare,255,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,342,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,342,compare,3,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,349,call:_seconds_in,0.1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,349,call:_seconds_in,60.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,354,call:_seconds_in,0.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,354,call:_seconds_in,60.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,360,container,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,360,container,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,363,compare,255,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,366,compare,2,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,366,compare,36,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,377,ellipsis,Ellipsis,4-structural,Ellipsis in a variadic tuple[...] annotation
+asha_manager/config/settings/asha.py,382,ellipsis,Ellipsis,4-structural,Ellipsis in a variadic tuple[...] annotation
+asha_manager/config/settings/asha.py,465,compare,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,465,compare,100,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,469,call:_seconds_in,0.5,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,469,call:_seconds_in,600.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,472,call:_seconds_in,0.05,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,472,call:_seconds_in,10.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,475,call:_seconds_in,0.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,475,call:_seconds_in,3600.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,488,call:_seconds_in,0.1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,488,call:_seconds_in,60.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,495,call:_seconds_in,0.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,495,call:_seconds_in,3600.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,499,call:_seconds_in,0.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,499,call:_seconds_in,60.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,676,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/asha.py,682,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/asha.py,692,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,692,compare,511,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,817,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/asha.py,822,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,839,assign,128,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,855,call:group,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,855,call:int,16,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,857,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,900,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/asha.py,926,compare,-128,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,926,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,930,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/asha.py,1001,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,1006,compare,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,1038,ellipsis,Ellipsis,4-structural,Ellipsis in a variadic tuple[...] annotation
+asha_manager/config/settings/asha.py,1048,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/asha.py,1054,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,1074,ellipsis,Ellipsis,4-structural,Ellipsis in a variadic tuple[...] annotation
+asha_manager/config/settings/asha.py,1075,ellipsis,Ellipsis,4-structural,Ellipsis in a variadic tuple[...] annotation
+asha_manager/config/settings/asha.py,1076,ellipsis,Ellipsis,4-structural,Ellipsis in a variadic tuple[...] annotation
+asha_manager/config/settings/asha.py,1077,ellipsis,Ellipsis,4-structural,Ellipsis in a variadic tuple[...] annotation
+asha_manager/config/settings/asha.py,1078,ellipsis,Ellipsis,4-structural,Ellipsis in a variadic tuple[...] annotation
+asha_manager/config/settings/asha.py,1079,ellipsis,Ellipsis,4-structural,Ellipsis in a variadic tuple[...] annotation
+asha_manager/config/settings/asha.py,1092,compare,0.001,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,1097,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/asha.py,1148,index/slice,3,4-structural,sequence index or slice bound
+asha_manager/config/settings/asha.py,1175,compare,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,1178,arithmetic,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,1178,arithmetic,2,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,1211,compare,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,1247,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,1252,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/asha.py,1254,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,28,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,30,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,84,container,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,84,container,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,84,container,100,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,84,container,500,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,85,container,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,85,container,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,85,container,500,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,86,container,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,86,container,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,86,container,3,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,94,compare,2,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,98,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,108,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,108,compare,86400,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,122,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,122,compare,300,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,262,compare,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,416,assign,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,417,assign,500,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,453,ellipsis,Ellipsis,4-structural,Ellipsis in a variadic tuple[...] annotation
+asha_manager/config/settings/audio.py,467,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/audio.py,471,compare,0.001,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,529,container,0.01,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,529,container,0.01,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,529,container,10.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,529,container,10.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,530,container,0.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,530,container,0.01,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,530,container,10.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,530,container,10.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,531,container,0.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,531,container,0.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,531,container,30.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,539,container,-1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,539,container,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,539,container,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,539,container,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/audio.py,582,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/bluetoothctl.py,234,container,32,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/bluetoothctl.py,236,compare,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/bluetoothctl.py,240,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/bluetoothctl.py,368,index/slice,-1,4-structural,sequence index or slice bound
+asha_manager/config/settings/bluetoothctl.py,370,index/slice,-1,4-structural,sequence index or slice bound
+asha_manager/config/settings/bluetoothctl.py,378,container,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/bluetoothctl.py,378,container,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/bluetoothctl.py,381,counter,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/bluetoothctl.py,383,arithmetic,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/bluetoothctl.py,383,arithmetic,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/bluetoothctl.py,385,arithmetic,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/bluetoothctl.py,386,counter,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/bluetoothctl.py,387,counter,2,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/bluetoothctl.py,388,compare,3,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/bluetoothctl.py,447,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/bluetoothctl.py,473,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/bluetoothctl.py,500,container,0.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/bluetoothctl.py,500,container,0.1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/bluetoothctl.py,500,container,10.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/bluetoothctl.py,500,container,60.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/bluetoothctl.py,501,container,0.01,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/bluetoothctl.py,501,container,10.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/bluetoothctl.py,706,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/bluetoothctl.py,707,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/bluetoothctl.py,709,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/bluetoothctl.py,720,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/bluetoothctl.py,795,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/bluetoothctl.py,797,call:_seconds_in,0.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/bluetoothctl.py,804,compare,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/bluetoothctl.py,804,compare,32,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/bluetoothctl.py,807,call:_seconds_in,0.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/bluetoothctl.py,810,call:_seconds_in,0.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/bluetoothctl.py,813,call:_seconds_in,0.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/bluetoothctl.py,827,compare,10000,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/bluetoothctl.py,827,compare,20,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/bluetoothctl.py,870,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/bluetoothctl.py,923,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/bluetoothctl.py,930,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/bluetoothctl.py,933,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/bluetoothctl.py,935,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/bluetoothctl.py,935,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/bluetoothctl.py,940,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/bluetoothctl.py,1038,ellipsis,Ellipsis,4-structural,Ellipsis in a variadic tuple[...] annotation
+asha_manager/config/settings/bluetoothctl.py,1056,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/bluetoothctl.py,1065,arithmetic,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/bluetoothctl.py,1072,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/bluetoothctl.py,1086,index/slice,2,4-structural,sequence index or slice bound
+asha_manager/config/settings/connect.py,26,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/connect.py,66,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/connect.py,94,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/connect.py,96,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/connect.py,138,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/connect.py,143,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/connect.py,165,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/connect.py,165,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/connect.py,165,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/connect.py,166,return,0.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/connect.py,368,container,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/connect.py,368,container,64,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/connect.py,369,container,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/connect.py,369,container,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/connect.py,370,container,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/connect.py,377,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/connect.py,379,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/connect.py,388,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/connect.py,390,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/connect.py,401,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/connect.py,413,bytes,b'\n',4-structural,wake-pipe byte or line terminator
+asha_manager/config/settings/connect.py,450,call:_seconds_in,0.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/connect.py,453,call:_seconds_in,0.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/connect.py,475,ellipsis,Ellipsis,4-structural,Ellipsis in a variadic tuple[...] annotation
+asha_manager/config/settings/connect.py,476,ellipsis,Ellipsis,4-structural,Ellipsis in a variadic tuple[...] annotation
+asha_manager/config/settings/connect.py,491,container,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/connect.py,491,container,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/connect.py,493,compare,100000,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/connect.py,495,container,120,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/connect.py,495,container,2,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/connect.py,495,container,60,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/connect.py,499,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/connect.py,506,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/connect.py,506,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/connect.py,518,compare,255,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/dbus.py,12,compare,255,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/dbus.py,269,ellipsis,Ellipsis,4-structural,Ellipsis in a variadic tuple[...] annotation
+asha_manager/config/settings/dbus.py,332,ifexp,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/dbus.py,332,ifexp,0.001,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/dbus.py,411,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/dbus.py,414,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/dbus.py,417,compare,0.001,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/dbus.py,420,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/dbus.py,420,compare,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/dbus.py,422,compare,0.001,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/dbus.py,468,container,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/dbus.py,468,container,17,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/dbus.py,496,ellipsis,Ellipsis,4-structural,Ellipsis in a variadic tuple[...] annotation
+asha_manager/config/settings/dbus.py,497,ellipsis,Ellipsis,4-structural,Ellipsis in a variadic tuple[...] annotation
+asha_manager/config/settings/dbus.py,498,ellipsis,Ellipsis,4-structural,Ellipsis in a variadic tuple[...] annotation
+asha_manager/config/settings/dbus.py,499,ellipsis,Ellipsis,4-structural,Ellipsis in a variadic tuple[...] annotation
+asha_manager/config/settings/dbus.py,529,compare,2,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/dbus.py,529,compare,2,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/dbus.py,541,compare,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/dbus.py,541,compare,10,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/dbus.py,556,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/dbus.py,559,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/dbus.py,561,container,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/dbus.py,561,container,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,18,ifexp,1,4-structural,divisor guard for the per-try timeout; nonpositive counts keep empty-loop behaviour
+asha_manager/config/settings/gtk.py,80,arithmetic,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,80,arithmetic,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,80,arithmetic,2,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,80,arithmetic,2,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,80,arithmetic,31,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,80,arithmetic,31,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,80,container,-1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,80,container,-1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,81,arithmetic,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,81,arithmetic,2,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,81,arithmetic,31,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,81,container,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,81,container,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,81,container,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,81,container,500,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,81,container,500,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,82,arithmetic,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,82,arithmetic,2,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,82,arithmetic,31,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,82,container,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,82,container,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,82,container,100,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,83,container,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,83,container,128,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,93,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,95,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,100,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,112,compare,255,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,155,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,155,compare,255,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,254,container,0.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,254,container,0.1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,254,container,60.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,254,container,60.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,255,container,0.1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,255,container,60.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,286,compare,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/gtk.py,286,compare,100,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/lock.py,77,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/lock.py,84,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/lock.py,151,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/lock.py,151,compare,511,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/lock.py,194,call:_lock_permission_mode,448,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/lock.py,197,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/lock.py,233,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/lock.py,233,index/slice,1,4-structural,sequence index or slice bound
+asha_manager/config/settings/lock.py,240,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/lock.py,241,index/slice,1,4-structural,sequence index or slice bound
+asha_manager/config/settings/lock.py,283,call:_lock_permission_mode,384,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/lock.py,287,call:int,8,4-structural,octal base for permission text
+asha_manager/config/settings/lock.py,296,call:_lock_permission_mode,384,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/lock.py,398,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/lock.py,402,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/runtime.py,27,index/slice,0,4-structural,sequence index or slice bound
+asha_manager/config/settings/runtime.py,32,call:LogRecord,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/runtime.py,58,index/slice,1,4-structural,sequence index or slice bound
+asha_manager/config/settings/runtime.py,73,index/slice,1,4-structural,sequence index or slice bound
+asha_manager/config/settings/runtime.py,149,index/slice,1,4-structural,sequence index or slice bound
+asha_manager/config/settings/runtime.py,210,bytes,b'a',4-structural,wake-pipe byte or line terminator
+asha_manager/config/settings/runtime.py,259,compare,0.1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/runtime.py,259,compare,300,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/runtime.py,263,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/runtime.py,267,container,1,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/runtime.py,267,container,10000,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/runtime.py,267,container,100000,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/runtime.py,267,container,20,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/runtime.py,314,index/slice,-8,4-structural,sequence index or slice bound
+asha_manager/config/settings/runtime.py,314,index/slice,3,4-structural,sequence index or slice bound
+asha_manager/config/settings/runtime.py,315,compare,3,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/runtime.py,335,index/slice,1,4-structural,sequence index or slice bound
+asha_manager/config/settings/runtime.py,353,ellipsis,Ellipsis,4-structural,Ellipsis in a variadic tuple[...] annotation
+asha_manager/config/settings/runtime.py,354,ellipsis,Ellipsis,4-structural,Ellipsis in a variadic tuple[...] annotation
+asha_manager/config/settings/runtime.py,355,ellipsis,Ellipsis,4-structural,Ellipsis in a variadic tuple[...] annotation
+asha_manager/config/settings/runtime.py,359,ellipsis,Ellipsis,4-structural,Ellipsis in a variadic tuple[...] annotation
+asha_manager/config/settings/runtime.py,360,ellipsis,Ellipsis,4-structural,Ellipsis in a variadic tuple[...] annotation
+asha_manager/config/settings/runtime.py,361,ellipsis,Ellipsis,4-structural,Ellipsis in a variadic tuple[...] annotation
+asha_manager/config/settings/runtime.py,362,ellipsis,Ellipsis,4-structural,Ellipsis in a variadic tuple[...] annotation
+asha_manager/config/settings/runtime.py,363,ellipsis,Ellipsis,4-structural,Ellipsis in a variadic tuple[...] annotation
+asha_manager/config/settings/runtime.py,375,call:_seconds_in,0.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/runtime.py,378,call:_seconds_in,0.0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/runtime.py,408,compare,0,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/config/settings/runtime.py,408,compare,255,1-setting-definition,settings-owner validation bound or default; agreement with CONFIG_SCHEMA is probed by test_residual_hardcoded
+asha_manager/core/async_loop.py,118,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/core/async_loop.py,168,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/core/event_bus.py,30,call:getattr,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/core/event_bus.py,78,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/core/event_bus.py,81,arithmetic,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/core/event_bus.py,93,arithmetic,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/core/events.py,90,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/core/events.py,101,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/core/events.py,160,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/core/events.py,166,assign,0.0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/core/events.py,167,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/core/events.py,203,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/core/health.py,32,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/core/lock.py,91,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/core/lock.py,298,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/core/lock.py,308,call:get,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/core/lock.py,368,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/core/lock.py,606,compare,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/core/snapshot.py,148,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/core/snapshot.py,151,call:kill,0,3-protocol-abi-invariant,POSIX signal 0: process-existence probe
+asha_manager/core/snapshot.py,158,compare,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/core/snapshot.py,158,index/slice,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/core/state.py,27,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/core/state.py,28,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/gui/gtk_manager.py,38,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/gui/gtk_manager.py,39,index/slice,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/gui/gtk_manager.py,62,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/gui/gtk_manager.py,252,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/gui/gtk_manager.py,477,container,0.0,7-presentation,GTK constraint multiplier/constant identity (1.0 x attr + 0.0)
+asha_manager/gui/gtk_manager.py,477,container,1.0,7-presentation,GTK constraint multiplier/constant identity (1.0 x attr + 0.0)
+asha_manager/gui/gtk_manager.py,478,container,0.0,7-presentation,GTK constraint multiplier/constant identity (1.0 x attr + 0.0)
+asha_manager/gui/gtk_manager.py,478,container,1.0,7-presentation,GTK constraint multiplier/constant identity (1.0 x attr + 0.0)
+asha_manager/gui/gtk_manager.py,479,container,0.0,7-presentation,GTK constraint multiplier/constant identity (1.0 x attr + 0.0)
+asha_manager/gui/gtk_manager.py,479,container,1.0,7-presentation,GTK constraint multiplier/constant identity (1.0 x attr + 0.0)
+asha_manager/gui/gtk_manager.py,480,container,0.0,7-presentation,GTK constraint multiplier/constant identity (1.0 x attr + 0.0)
+asha_manager/gui/gtk_manager.py,481,container,0.0,7-presentation,GTK constraint multiplier/constant identity (1.0 x attr + 0.0)
+asha_manager/gui/gtk_manager.py,481,container,1.0,7-presentation,GTK constraint multiplier/constant identity (1.0 x attr + 0.0)
+asha_manager/gui/gtk_manager.py,482,container,0.0,7-presentation,GTK constraint multiplier/constant identity (1.0 x attr + 0.0)
+asha_manager/gui/gtk_manager.py,482,container,1.0,7-presentation,GTK constraint multiplier/constant identity (1.0 x attr + 0.0)
+asha_manager/gui/gtk_manager.py,559,compare,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/gui/gtk_manager.py,560,compare,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/gui/gtk_manager.py,634,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/gui/gtk_ui.py,29,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/hardware/cache.py,43,assign,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/hardware/cache.py,270,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/hardware/profiles.py,232,call:get,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/hardware/profiles.py,233,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/hardware/profiles.py,233,index/slice,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/hardware/profiles.py,234,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/hardware/profiles.py,234,index/slice,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/hardware/profiles.py,277,compare,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/hardware/profiles.py,277,compare,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/hardware/profiles.py,282,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/hardware/profiles.py,282,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/hardware/profiles.py,303,compare,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/hardware/profiles.py,303,compare,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/hardware/profiles.py,307,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/hardware/sysfs.py,258,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/hardware/sysfs.py,308,index/slice,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/hardware/sysfs.py,309,index/slice,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/asha.py,107,call:killpg,0,3-protocol-abi-invariant,POSIX signal 0: process-existence probe
+asha_manager/process/asha.py,113,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/asha.py,128,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/asha.py,152,call:kill,0,3-protocol-abi-invariant,POSIX signal 0: process-existence probe
+asha_manager/process/asha.py,411,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/asha.py,457,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/asha.py,467,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/asha.py,661,call:getattr,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/asha.py,683,bytes,b'\x00',4-structural,wake-pipe byte or line terminator
+asha_manager/process/asha.py,694,call:_signal_target,0,3-protocol-abi-invariant,POSIX signal 0: process-existence probe
+asha_manager/process/asha_forwarding_control.py,63,assign,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/asha_forwarding_control.py,323,bytes,b'\n',4-structural,wake-pipe byte or line terminator
+asha_manager/process/asha_forwarding_control.py,383,call:rsplit,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/asha_forwarding_control.py,383,index/slice,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/asha_forwarding_control.py,596,bytes,b'\n',4-structural,wake-pipe byte or line terminator
+asha_manager/process/asha_forwarding_control.py,662,arithmetic,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/asha_forwarding_control.py,662,ifexp,1,4-structural,divisor guard for the per-try timeout; nonpositive counts keep empty-loop behaviour
+asha_manager/process/asha_forwarding_control.py,678,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/asha_forwarding_control.py,679,index/slice,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/asha_forwarding_control.py,683,index/slice,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/asha_forwarding_control.py,683,index/slice,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/device_manager.py,29,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/device_manager.py,30,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/device_manager.py,51,other,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/device_manager.py,52,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/device_manager.py,80,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/device_manager.py,82,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/device_manager.py,86,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/device_manager.py,88,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/device_manager.py,102,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/device_manager.py,104,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/device_manager.py,113,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/device_manager.py,114,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/forwarding_gate.py,128,assign,0.0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/forwarding_gate.py,134,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/forwarding_gate.py,230,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/forwarding_gate.py,230,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/forwarding_gate.py,326,counter,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/forwarding_gate.py,502,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/forwarding_gate.py,540,other,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/forwarding_gate.py,557,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/forwarding_gate.py,585,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/forwarding_gate.py,608,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/forwarding_gate.py,637,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/persistent.py,51,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/persistent.py,76,assign,-1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/persistent.py,90,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/persistent.py,99,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/persistent.py,106,call:split,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/persistent.py,149,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/persistent.py,156,assign,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/persistent.py,161,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/persistent.py,174,arithmetic,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/persistent.py,174,compare,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/persistent.py,183,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/persistent.py,198,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/persistent.py,228,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/persistent.py,246,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/persistent.py,246,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/persistent.py,280,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/persistent.py,312,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/persistent.py,358,assign,-1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/stream_parser.py,89,compare,-1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/stream_parser.py,151,call:group,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/stream_parser.py,151,call:group,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/subprocess_cache.py,34,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/subprocess_cache.py,69,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/subprocess_cache.py,78,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/subprocess_cache.py,78,index/slice,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/subprocess_cache.py,80,index/slice,1,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/subprocess_cache.py,92,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"
+asha_manager/process/subprocess_cache.py,106,compare,0,4-structural,"index, counter, comparison, identity, initial state or sentinel value"

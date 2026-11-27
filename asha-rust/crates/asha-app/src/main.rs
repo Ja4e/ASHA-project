@@ -20,6 +20,14 @@ fn main() -> ExitCode {
     // Libc::signal handlers when this (or the watcher) cannot start.
     let _ = asha_app::app::signal_watcher::block_shutdown_signals();
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    // The argparse `version` action: --version/-V prints and exits 0
+    // BEFORE any parsing or configuration work (the CI smoke check
+    // runs exactly this). The version is the workspace package's
+    // (0.0.1 — the project's first numbered state).
+    if argv.iter().any(|a| a == "--version" || a == "-V") {
+        println!("asha-manager {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     let cli = Cli::new();
     let args = match cli.parse(argv) {
         Ok(a) => a,

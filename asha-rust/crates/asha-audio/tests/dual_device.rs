@@ -446,8 +446,10 @@ fn combined_mode_routes_both_channels_on_both_sides() {
 
 #[test]
 fn legacy_mode_keeps_the_configured_channels() {
-    let mut topology = Topology::default();
-    topology.chan1 = "left".into(); // the user's own configuration
+    let mut topology = Topology {
+        chan1: "left".into(), // the user's own configuration
+        ..Topology::default()
+    };
     topology.with_routing_mode(RoutingMode::Legacy);
     let (_comb, script) = start_with_topology(topology);
     let cmds = script.commands();
