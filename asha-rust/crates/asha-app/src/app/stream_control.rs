@@ -47,6 +47,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::app::combined_output::{self, CombinedOutputBarrier};
 use crate::app::forwarding::{ForwardingGate, ReadyOutcome, RestartMode};
 use crate::logging::Logger;
 
@@ -523,6 +524,11 @@ struct EngineState {
 /// The stream-control engine: one worker thread, one job at a time
 /// (recovery operations never interleave), generations for staleness.
 pub struct StreamControlEngine {
+    /// The combined-output barrier (the strict dual-output routing
+    /// gate owner). Set after construction (wiring order); `None`
+    /// means no routing barrier — the sink-side gate alone guards
+    /// forwarding (the legacy behavior).
+    routing_barrier: Mutex<Option<Arc<CombinedOutputBarrier>>>,
     pub settings: StreamControlSettings,
     stop_policy: OperationRetryPolicy,
     start_policy: OperationRetryPolicy,
@@ -547,6 +553,7 @@ impl StreamControlEngine {
         logger: Logger,
     ) -> Arc<Self> {
         let engine = Arc::new(Self {
+            routing_barrier: Mutex::new(None),
             stop_policy: OperationRetryPolicy::from_resolver(resolver, "RETRY.STOP"),
             start_policy: OperationRetryPolicy::from_resolver(resolver, "RETRY.START"),
             settings,
@@ -790,6 +797,13 @@ impl StreamControlEngine {
         }
     }
 
+    /// Wire the combined-output barrier (the strict dual-output
+    /// routing gates). Called after construction; the engine's jobs
+    /// are the ONLY callers of its release path.
+    pub fn set_routing_barrier(&self, barrier: Option<Arc<CombinedOutputBarrier>>) {
+        *self.routing_barrier.lock().unwrap() = barrier;
+    }
+
     pub fn recovery_in_flight(&self) -> bool {
         self.state.lock().unwrap().recovery_inflight.is_some()
     }
@@ -1024,6 +1038,14 @@ impl StreamControlEngine {
         ));
 
         // ---- Phase H: acknowledged forwarding hold --------------------
+        // The routing-side branch gates close FIRST — the strict
+        // barrier's global close, before any per-device messaging. On
+        // the legacy backend this logs the refusal once and degrades
+        // to the sink-side gate alone (never a silent no-op).
+        {
+            let barrier = self.routing_barrier.lock().unwrap().clone();
+            combined_output::engine_hold(&barrier, "recovery-stop");
+        }
         let mut gate = self.gate.clone();
         let mut mode = RestartMode::Gatt;
         if let Some(g) = gate.as_ref() {
@@ -1222,6 +1244,20 @@ impl StreamControlEngine {
                 "[ASHA-CONTROL] recovery generation {generation} superseded; the release is refused and the gate stays with the newer operation"
             ));
             return;
+        }
+        // The strict dual-output barrier: the ROUTING gates verify and
+        // open FIRST — a refused verification keeps BOTH the routing
+        // gates and the sink-side gate closed (the barrier is the
+        // enforcement point; the sink gate never opens into a closed
+        // routing barrier).
+        {
+            let barrier = self.routing_barrier.lock().unwrap().clone();
+            if !combined_output::engine_release(&barrier, reason) {
+                self.logger.warn(&format!(
+                    "[ASHA-CONTROL] recovery generation {generation}: the combined-output barrier refused the release ({reason}); forwarding stays held"
+                ));
+                return;
+            }
         }
         let verdict = gate.release_if_current(token, Some(&|| !self.stale(generation)), reason);
         self.logger.info(&format!(

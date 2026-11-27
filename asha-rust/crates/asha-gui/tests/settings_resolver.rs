@@ -11,8 +11,8 @@ use serde_json::json;
 fn registry_defaults_resolve_to_the_python_defaults() {
     let r = common::defaults_resolver();
     let s = GuiSettings::from_resolver(&r).expect("defaults are valid");
-    assert_eq!(s.window_title, "ASHA Latency Control");
-    assert_eq!(s.factory_window_title, "ASHA Latency Control");
+    assert_eq!(s.window_title, "ASHA Manager");
+    assert_eq!(s.factory_window_title, "ASHA Manager");
     assert_eq!((s.window_width, s.window_height), (300, 200));
     assert_eq!((s.latency_min, s.latency_max, s.latency_step), (0, 500, 1));
     assert_eq!((s.margin, s.layout_spacing), (10, 10));
@@ -27,8 +27,8 @@ fn registry_defaults_resolve_to_the_python_defaults() {
         "{}",
         s.application_id
     );
-    assert_eq!(s.title_for(true), "ASHA Latency Control");
-    assert_eq!(s.title_for(false), "ASHA GATT Control");
+    assert_eq!(s.title_for(true), "ASHA Manager");
+    assert_eq!(s.title_for(false), "ASHA Manager");
 
     let g = ManualGattSettings::from_resolver(&r).expect("gatt defaults valid");
     assert!(g.allow);

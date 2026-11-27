@@ -59,6 +59,10 @@ pub mod packet_loss;
 pub mod pulse_subscribe;
 #[cfg(feature = "pipewire")]
 pub mod pw;
+#[cfg(feature = "pipewire")]
+pub mod pw_branch;
+#[cfg(feature = "pipewire")]
+pub mod pw_pod;
 pub mod routing;
 
 pub use combiner::{

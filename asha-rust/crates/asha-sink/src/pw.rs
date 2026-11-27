@@ -433,7 +433,21 @@ fn add_stream(
                 }
                 StreamState::Paused => {
                     StreamCounters::bump(&user.counters.stream_stops);
-                    if user.silence.hold_seconds > 0.0 || user.silence.forever {
+                    if !user.silence.ticker_feeds_silence {
+                        // The threaded delivery thread paces its own
+                        // dry-ring silence, so a PipeWire PAUSED is NOT
+                        // an aid-side stop request: PipeWire 1.4 pauses
+                        // the node when no producer is linked (1.0
+                        // merely stopped delivering buffers — same
+                        // view from the ring's side). The sides keep
+                        // streaming silence, and a quick resume
+                        // continues in the same ring with NO ACP
+                        // Stop/Start (the pipeline test's documented
+                        // contract: the algorithm ignores PAUSED by
+                        // design). The pause/stop POLICY still applies
+                        // to the algorithms without a delivery thread
+                        // (they need the hold ticker to feed silence).
+                    } else if user.silence.hold_seconds > 0.0 || user.silence.forever {
                         // The pause hold: keep the sides
                         // Streaming and let silence flow (the
                         // Threaded delivery thread's dry-ring

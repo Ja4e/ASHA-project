@@ -1480,7 +1480,13 @@ fn open_and_lock(
             options.custom_flags(libc::O_NOFOLLOW);
         }
         let file = options.open(path).map_err(LockOpenError::Open)?;
-        let fd = unsafe { libc::dup(file.as_raw_fd()) };
+        // `dup(2)` clears FD_CLOEXEC: re-arm it. The lock belongs to
+        // THIS process only — a fork+exec child (the ASHA sink) must
+        // never inherit it, or an orphaned child keeps holding the
+        // flock after the parent is SIGKILLed and the next start is
+        // locked out ("Another instance is already running" with no
+        // instance alive).
+        let fd = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
         drop(file);
         if fd < 0 {
             return Err(LockOpenError::Open(std::io::Error::last_os_error()));

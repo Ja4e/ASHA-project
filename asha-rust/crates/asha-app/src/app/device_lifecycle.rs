@@ -104,6 +104,11 @@ pub fn read_asha_identity(manager: &BluetoothManager, mac: &str) -> Option<AshaI
 /// Succeeded.
 pub struct DeviceLifecycleRegistry {
     table: DeviceLifecycleTable,
+    /// Per-MAC live telemetry (alias/RSSI/battery/confirmed volumes).
+    telemetry: HashMap<String, DeviceTelemetry>,
+    /// Whether any device was ever seen (the GUI's "searching" vs
+    /// "removed" distinction; set once, never reset).
+    ever_had_devices: bool,
     identities: HashMap<String, AshaIdentity>,
     generations: HashMap<String, u64>,
     reconnect_counts: HashMap<String, u32>,
@@ -115,6 +120,8 @@ impl Default for DeviceLifecycleRegistry {
     fn default() -> Self {
         DeviceLifecycleRegistry {
             table: DeviceLifecycleTable::new(),
+            telemetry: HashMap::new(),
+            ever_had_devices: false,
             identities: HashMap::new(),
             generations: HashMap::new(),
             reconnect_counts: HashMap::new(),
@@ -132,12 +139,30 @@ impl DeviceLifecycleRegistry {
     /// Own guard).
     pub fn on_manager_event(&mut self, event: &ManagerEvent) {
         match event {
-            ManagerEvent::DeviceAdded { mac, .. } => {
+            ManagerEvent::DeviceAdded {
+                mac,
+                alias,
+                rssi,
+                battery,
+                ..
+            } => {
                 // Seed the device's generation (the entry itself is
                 // Created at DeviceReady, the first real transition).
                 self.generation(mac);
+                // The telemetry the GUI displays: the alias the C++
+                // `Side::Alias` showed, the live RSSI (0 = unobserved)
+                // and the Battery1 percentage. The event re-fires on
+                // every BlueZ property change, so these refresh.
+                self.ever_had_devices = true;
+                let telemetry = self.telemetry.entry(mac.to_owned()).or_default();
+                if !alias.is_empty() {
+                    telemetry.alias = alias.clone();
+                }
+                telemetry.rssi = (*rssi != 0).then_some(*rssi);
+                telemetry.battery = *battery;
             }
             ManagerEvent::DeviceReady { mac, .. } => {
+                self.ever_had_devices = true;
                 let generation = self.generation(mac);
                 self.entry(mac, |entry| {
                     entry.request_start(generation);
@@ -171,6 +196,7 @@ impl DeviceLifecycleRegistry {
             ManagerEvent::DeviceRemoved { mac } => {
                 self.table.remove(mac);
                 self.identities.remove(mac);
+                self.telemetry.remove(mac);
                 self.generations.remove(mac);
             }
             _ => {}
@@ -182,9 +208,33 @@ impl DeviceLifecycleRegistry {
         self.identities.insert(identity.mac.clone(), identity);
     }
 
+    /// Whether any device was ever seen (the GUI's "searching" vs
+    /// "removed" distinction).
+    pub fn ever_had_devices(&self) -> bool {
+        self.ever_had_devices
+    }
+
     /// The recorded identity for a device, if any.
     pub fn identity(&self, mac: &str) -> Option<&AshaIdentity> {
         self.identities.get(mac)
+    }
+
+    /// Record the stream volume (-128..0) the application last
+    /// CONFIRMED for `mac` (a GATT write that came back Ok, or the
+    /// startup value the sink applies at stream start). The GUI's
+    /// slider re-reads it on its next model refresh: the display
+    /// follows the confirmed value, not a merely requested one.
+    pub fn set_stream_volume(&mut self, mac: &str, volume: i8) {
+        self.telemetry
+            .entry(mac.to_owned())
+            .or_default()
+            .stream_volume = Some(volume);
+    }
+
+    /// Record the microphone volume (0..255) the application last
+    /// CONFIRMED for `mac` (same discipline as the stream volume).
+    pub fn set_mic_volume(&mut self, mac: &str, volume: u8) {
+        self.telemetry.entry(mac.to_owned()).or_default().mic_volume = Some(volume);
     }
 
     /// Per-side lookup: the first device of the pair `hi_sync_id` on
@@ -245,15 +295,26 @@ impl DeviceLifecycleRegistry {
         self.table
             .snapshot()
             .into_iter()
-            .map(|entry| DeviceSnapshot {
-                identity: entry.identity.clone(),
-                phase: entry.phase,
-                requested: entry.requested,
-                ack: entry.ack.clone(),
-                streaming: entry.streaming,
-                generation: entry.generation,
-                last_error: entry.last_error.clone(),
-                asha: self.identities.get(&entry.identity).cloned(),
+            .map(|entry| {
+                let telemetry = self.telemetry.get(&entry.identity);
+                DeviceSnapshot {
+                    identity: entry.identity.clone(),
+                    alias: telemetry
+                        .filter(|t| !t.alias.is_empty())
+                        .map(|t| t.alias.clone())
+                        .unwrap_or_else(|| entry.identity.clone()),
+                    rssi: telemetry.and_then(|t| t.rssi),
+                    battery: telemetry.and_then(|t| t.battery),
+                    stream_volume: telemetry.and_then(|t| t.stream_volume),
+                    mic_volume: telemetry.and_then(|t| t.mic_volume),
+                    phase: entry.phase,
+                    requested: entry.requested,
+                    ack: entry.ack.clone(),
+                    streaming: entry.streaming,
+                    generation: entry.generation,
+                    last_error: entry.last_error.clone(),
+                    asha: self.identities.get(&entry.identity).cloned(),
+                }
             })
             .collect()
     }
@@ -278,10 +339,44 @@ impl DeviceLifecycleRegistry {
     }
 }
 
+/// The BlueZ-reported live telemetry for one device: the alias the
+/// GUI displays (the C++ `Side::Alias`), the last observed RSSI
+/// (0 = never seen; BlueZ reports it as a signed int16), the Battery1
+/// percentage when the device exposes the interface, and the
+/// per-side volume state the application itself applied (the
+/// stream-volume byte and the microphone byte) — the slider-init
+/// source. None values are UNAVAILABLE, never defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeviceTelemetry {
+    /// The BlueZ `Alias` (the device's display name).
+    pub alias: String,
+    /// Last observed RSSI in dB (0 = not observed).
+    pub rssi: Option<i16>,
+    /// The `org.bluez.Battery1` percentage, when exposed.
+    pub battery: Option<u8>,
+    /// The ASHA stream volume (-128..0) the application last
+    /// confirmed for this device.
+    pub stream_volume: Option<i8>,
+    /// The external microphone volume (0..255) the application last
+    /// confirmed for this device.
+    pub mic_volume: Option<u8>,
+}
+
 /// One device's observed state for readers (the GUI's device view).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceSnapshot {
     pub identity: String,
+    /// The device's display alias (BlueZ `Alias`; the table key when
+    /// BlueZ has not reported one).
+    pub alias: String,
+    /// Last observed RSSI in dB (None = not observed).
+    pub rssi: Option<i16>,
+    /// The Battery1 percentage (None = not exposed).
+    pub battery: Option<u8>,
+    /// The stream volume the application last confirmed (-128..0).
+    pub stream_volume: Option<i8>,
+    /// The microphone volume the application last confirmed (0..255).
+    pub mic_volume: Option<u8>,
     pub phase: LifecyclePhase,
     pub requested: Option<RequestedState>,
     pub ack: AckStatus,
@@ -294,3 +389,109 @@ pub struct DeviceSnapshot {
 
 /// The shared wrapper the application holds.
 pub type SharedDeviceLifecycle = Arc<Mutex<DeviceLifecycleRegistry>>;
+
+#[cfg(test)]
+mod telemetry_tests {
+    use super::*;
+    use asha_bluetooth::manager::ManagerEvent;
+
+    fn added(mac: &str, rssi: i16, battery: Option<u8>) -> ManagerEvent {
+        ManagerEvent::DeviceAdded {
+            mac: mac.to_owned(),
+            alias: "Aid".to_owned(),
+            connected: true,
+            rssi,
+            battery,
+        }
+    }
+
+    fn ready(mac: &str) -> ManagerEvent {
+        ManagerEvent::DeviceReady {
+            mac: mac.to_owned(),
+            path: format!("/org/bluez/hci0/dev_{}", mac.replace(':', "_")),
+        }
+    }
+
+    #[test]
+    fn telemetry_follows_the_lifecycle_and_survives_a_disconnect() {
+        let mut reg = DeviceLifecycleRegistry::default();
+        reg.on_manager_event(&added("AA:AA:AA:AA:AA:01", -58, Some(87)));
+        reg.on_manager_event(&ready("AA:AA:AA:AA:AA:01"));
+        let snap = reg
+            .snapshot()
+            .into_iter()
+            .find(|s| s.identity == "AA:AA:AA:AA:AA:01")
+            .expect("the device entry");
+        assert_eq!(snap.alias, "Aid");
+        assert_eq!(snap.rssi, Some(-58));
+        assert_eq!(snap.battery, Some(87));
+
+        // A disconnect marks the entry stopped but KEEPS the
+        // last-known telemetry (the GUI shows the last real values,
+        // not blanks, while the device is down).
+        reg.on_manager_event(&ManagerEvent::DeviceDisconnected {
+            mac: "AA:AA:AA:AA:AA:01".to_owned(),
+        });
+        let snap = reg
+            .snapshot()
+            .into_iter()
+            .find(|s| s.identity == "AA:AA:AA:AA:AA:01")
+            .expect("the entry survives the disconnect");
+        assert_eq!(
+            snap.rssi,
+            Some(-58),
+            "last known RSSI survives the disconnect"
+        );
+        assert_eq!(snap.battery, Some(87));
+
+        // A telemetry UPDATE while disconnected still refreshes (the
+        // event re-fires on every BlueZ property change).
+        reg.on_manager_event(&added("AA:AA:AA:AA:AA:01", -62, Some(85)));
+        let snap = reg
+            .snapshot()
+            .into_iter()
+            .find(|s| s.identity == "AA:AA:AA:AA:AA:01")
+            .expect("the entry");
+        assert_eq!(snap.rssi, Some(-62));
+        assert_eq!(snap.battery, Some(85));
+
+        // A reconnect re-arms the entry with the telemetry intact.
+        reg.on_manager_event(&ManagerEvent::Reconnected {
+            mac: "AA:AA:AA:AA:AA:01".to_owned(),
+        });
+        let snap = reg
+            .snapshot()
+            .into_iter()
+            .find(|s| s.identity == "AA:AA:AA:AA:AA:01")
+            .expect("the entry survives the reconnect");
+        assert_eq!(snap.rssi, Some(-62));
+
+        // The removal clears everything — no stale device data.
+        reg.on_manager_event(&ManagerEvent::DeviceRemoved {
+            mac: "AA:AA:AA:AA:AA:01".to_owned(),
+        });
+        assert!(reg.snapshot().is_empty());
+        assert!(!reg.identity("AA:AA:AA:AA:AA:01").is_some());
+        assert!(reg.ever_had_devices(), "the seen flag survives the removal");
+    }
+
+    #[test]
+    fn confirmed_volume_writes_are_per_device() {
+        let mut reg = DeviceLifecycleRegistry::default();
+        reg.on_manager_event(&added("AA:AA:AA:AA:AA:01", -58, None));
+        reg.on_manager_event(&ready("AA:AA:AA:AA:AA:01"));
+        reg.on_manager_event(&added("BB:BB:BB:BB:BB:02", -60, None));
+        reg.on_manager_event(&ready("BB:BB:BB:BB:BB:02"));
+        reg.set_stream_volume("AA:AA:AA:AA:AA:01", -40);
+        reg.set_mic_volume("BB:BB:BB:BB:BB:02", 120);
+        let snaps: std::collections::HashMap<_, _> = reg
+            .snapshot()
+            .into_iter()
+            .map(|s| (s.identity.clone(), s))
+            .collect();
+        assert_eq!(snaps["AA:AA:AA:AA:AA:01"].stream_volume, Some(-40));
+        assert_eq!(snaps["AA:AA:AA:AA:AA:01"].mic_volume, None);
+        assert_eq!(snaps["BB:BB:BB:BB:BB:02"].stream_volume, None);
+        assert_eq!(snaps["BB:BB:BB:BB:BB:02"].mic_volume, Some(120));
+    }
+}

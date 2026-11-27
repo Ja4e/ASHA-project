@@ -296,7 +296,7 @@ mod tests {
             thread_join_timeout: 3.0,
             keep_on_reconnect: false,
             application_id: "com.asha.manager".into(),
-            window_title: "ASHA Latency Control".into(),
+            window_title: "ASHA Manager".into(),
             window_width: 300,
             window_height: 200,
             margin: 10,
@@ -307,7 +307,7 @@ mod tests {
             gatt_volume_entry_max_len: 10,
             window_ready_poll_slice: 0.1,
             gatt_row_max_width: 480,
-            gatt_only_title: "ASHA GATT Control".into(),
+            gatt_only_title: "ASHA Manager".into(),
             ui_poll_interval: 0.1,
             restart_button_label: "Restart GUI".into(),
             devices_none_text: "Devices: none".into(),
@@ -328,7 +328,7 @@ mod tests {
             gatt_empty_entry_status: "Enter a hex volume value".into(),
             gatt_invalid_entry_status: "Enter one hex byte, e.g. 0xE0".into(),
             gatt_queued_template: "Queued: {volume}".into(),
-            factory_window_title: "ASHA Latency Control".into(),
+            factory_window_title: "ASHA Manager".into(),
         }
     }
 

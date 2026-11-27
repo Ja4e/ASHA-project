@@ -156,8 +156,12 @@ impl LiveGraph {
         wait_for(
             || {
                 let dump = graph.pw_dump_all().to_string();
-                dump.contains("\"application.name\":\"WirePlumber\"")
-                    && dump.contains("\"application.name\":\"WirePlumber [export]\"")
+                // The property spelling varies by pw-dump version
+                // (1.4.x emits `": "`, older emits `":"`): match both.
+                (dump.contains("\"application.name\": \"WirePlumber\"")
+                    || dump.contains("\"application.name\":\"WirePlumber\""))
+                    && (dump.contains("\"application.name\": \"WirePlumber [export]\"")
+                        || dump.contains("\"application.name\":\"WirePlumber [export]\""))
             },
             Duration::from_secs(20),
             "wireplumber clients",

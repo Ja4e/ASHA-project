@@ -58,10 +58,16 @@ pub enum ManagerEvent {
     /// A connection-candidate device appeared (alias, MAC and the
     /// Connection state at sighting time — the Python scanner's
     /// Dispatch used exactly this to skip already-connected devices).
+    /// `rssi` is the last RSSI BlueZ reported (0 = not observed); the
+    /// event re-fires on every device property change, so RSSI and
+    /// battery refresh with it. `battery` is the Battery1 percentage
+    /// when the device exposes it.
     DeviceAdded {
         mac: String,
         alias: String,
         connected: bool,
+        rssi: i16,
+        battery: Option<u8>,
     },
     /// The device is connected, resolved and ASHA-ready.
     DeviceReady {
@@ -678,6 +684,8 @@ impl BluetoothManager {
                     alias: device.alias.clone(),
                     mac: mac.clone(),
                     connected: device.connected,
+                    rssi: device.rssi,
+                    battery: device.battery,
                 });
                 if device.connected && device.services_resolved && device.is_asha() {
                     self.emit(&ManagerEvent::DeviceReady {
@@ -773,6 +781,8 @@ impl BluetoothManager {
                         mac: d.mac.clone(),
                         alias: d.alias.clone(),
                         connected: d.connected,
+                        rssi: d.rssi,
+                        battery: d.battery,
                     });
                 }
                 ManagerMsg::Monitor(MonitorEvent::DeviceReady(d)) => {

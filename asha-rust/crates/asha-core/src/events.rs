@@ -93,6 +93,11 @@ pub enum Event {
     DeviceConnected {
         mac: String,
     },
+    /// A device's live telemetry changed (RSSI, battery, or a
+    /// confirmed volume write): the GUI's device-info view refreshes.
+    DeviceTelemetry {
+        mac: String,
+    },
     DeviceDisconnected {
         mac: String,
         device_name: String,
@@ -162,6 +167,7 @@ impl Event {
             Event::ManualLatencyChange { .. } => "ManualLatencyChange",
             Event::UserLatencyChange { .. } => "UserLatencyChange",
             Event::DeviceConnected { .. } => "DeviceConnected",
+            Event::DeviceTelemetry { .. } => "DeviceTelemetry",
             Event::DeviceDisconnected { .. } => "DeviceDisconnected",
             Event::DeviceReconnected { .. } => "DeviceReconnected",
             Event::AshaCritical { .. } => "AshaCritical",

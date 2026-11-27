@@ -611,6 +611,7 @@ impl Coordinator {
                 mac,
                 alias,
                 connected,
+                ..
             } => {
                 if !self.policy.poll_devices_enabled {
                     // APP.POLL_DEVICES_ENABLED=false: the scanner's automatic
@@ -1728,6 +1729,8 @@ mod tests {
             mac: "AA".into(),
             alias: "Left Aid".into(),
             connected: false,
+            rssi: 0,
+            battery: None,
         });
         let decisions = c.on_event(&ManagerEvent::DeviceReady {
             mac: "AA".into(),
@@ -1761,6 +1764,8 @@ mod tests {
             mac: "AA".into(),
             alias: "Left Aid".into(),
             connected: false,
+            rssi: 0,
+            battery: None,
         });
         let decisions = c.on_event(&ManagerEvent::DeviceReady {
             mac: "AA".into(),
@@ -1779,6 +1784,8 @@ mod tests {
             mac: "BB".into(),
             alias: "Right Aid".into(),
             connected: false,
+            rssi: 0,
+            battery: None,
         });
         c.on_event(&ManagerEvent::DeviceReady {
             mac: "BB".into(),
@@ -1798,6 +1805,8 @@ mod tests {
             mac: "AA".into(),
             alias: "Left Aid".into(),
             connected: false,
+            rssi: 0,
+            battery: None,
         });
         c2.on_event(&ManagerEvent::DeviceReady {
             mac: "AA".into(),
@@ -1819,6 +1828,8 @@ mod tests {
                 mac: mac.into(),
                 alias: alias.into(),
                 connected: false,
+                rssi: 0,
+                battery: None,
             });
             c.on_event(&ManagerEvent::DeviceReady {
                 mac: mac.into(),
@@ -1848,6 +1859,8 @@ mod tests {
             mac: "AA".into(),
             alias: "Left Aid".into(),
             connected: false,
+            rssi: 0,
+            battery: None,
         });
         c.on_event(&ManagerEvent::DeviceReady {
             mac: "AA".into(),
@@ -1876,6 +1889,8 @@ mod tests {
                 mac: mac.into(),
                 alias: alias.into(),
                 connected: false,
+                rssi: 0,
+                battery: None,
             });
             c.on_event(&ManagerEvent::DeviceReady {
                 mac: mac.into(),
@@ -1905,6 +1920,8 @@ mod tests {
             mac: "BB".into(),
             alias: "Right Aid".into(),
             connected: false,
+            rssi: 0,
+            battery: None,
         });
         c.on_event(&ManagerEvent::DeviceReady {
             mac: "BB".into(),
@@ -1958,6 +1975,8 @@ mod tests {
             mac: "BB".into(),
             alias: "Right Aid".into(),
             connected: false,
+            rssi: 0,
+            battery: None,
         });
         c.on_event(&ManagerEvent::DeviceReady {
             mac: "BB".into(),
@@ -1981,6 +2000,8 @@ mod tests {
             mac: "BB".into(),
             alias: "Right Aid".into(),
             connected: false,
+            rssi: 0,
+            battery: None,
         });
         c.on_event(&ManagerEvent::DeviceReady {
             mac: "BB".into(),
@@ -2016,6 +2037,8 @@ mod tests {
             mac: "BB".into(),
             alias: "Right Aid".into(),
             connected: false,
+            rssi: 0,
+            battery: None,
         });
         c.on_event(&ManagerEvent::DeviceReady {
             mac: "BB".into(),
@@ -2056,6 +2079,8 @@ mod tests {
             mac: "BB".into(),
             alias: "Right Aid".into(),
             connected: false,
+            rssi: 0,
+            battery: None,
         });
         c.on_event(&ManagerEvent::DeviceReady {
             mac: "BB".into(),
@@ -2080,6 +2105,8 @@ mod tests {
             mac: "BB".into(),
             alias: "Right Aid".into(),
             connected: false,
+            rssi: 0,
+            battery: None,
         });
         c.on_event(&ManagerEvent::DeviceReady {
             mac: "BB".into(),
@@ -2118,6 +2145,8 @@ mod tests {
             mac: "BB".into(),
             alias: "Right Aid".into(),
             connected: false,
+            rssi: 0,
+            battery: None,
         });
         c.on_event(&ManagerEvent::DeviceReady {
             mac: "BB".into(),
@@ -2134,6 +2163,8 @@ mod tests {
             mac: "BB".into(),
             alias: "Right Aid".into(),
             connected: false,
+            rssi: 0,
+            battery: None,
         });
         c.on_event(&ManagerEvent::DeviceReady {
             mac: "BB".into(),
@@ -2159,6 +2190,8 @@ mod tests {
             mac: "AA".into(),
             alias: "Left Aid".into(),
             connected: false,
+            rssi: 0,
+            battery: None,
         });
         c.on_event(&ManagerEvent::DeviceReady {
             mac: "AA".into(),
@@ -2182,6 +2215,8 @@ mod tests {
             mac: "CC".into(),
             alias: "Unknown".into(),
             connected: false,
+            rssi: 0,
+            battery: None,
         });
         c.on_event(&ManagerEvent::DeviceReady {
             mac: "CC".into(),
@@ -2192,6 +2227,8 @@ mod tests {
             mac: "AA".into(),
             alias: "Left Aid".into(),
             connected: false,
+            rssi: 0,
+            battery: None,
         });
         c.on_event(&ManagerEvent::DeviceReady {
             mac: "AA".into(),
@@ -2215,6 +2252,8 @@ mod tests {
                 mac: mac.into(),
                 alias: alias.into(),
                 connected: false,
+                rssi: 0,
+                battery: None,
             });
             c.on_event(&ManagerEvent::DeviceReady {
                 mac: mac.into(),
@@ -2239,6 +2278,8 @@ mod tests {
             mac: "AA".into(),
             alias: "Left Aid".into(),
             connected: false,
+            rssi: 0,
+            battery: None,
         });
         c.on_event(&ManagerEvent::DeviceReady {
             mac: "AA".into(),
@@ -2274,6 +2315,8 @@ mod tests {
             mac: "AA".into(),
             alias: "Left Aid".into(),
             connected: false,
+            rssi: 0,
+            battery: None,
         });
         // One dispatch: ConnectAttempted is among the decisions.
         assert!(out
@@ -2286,6 +2329,8 @@ mod tests {
             mac: "AA".into(),
             alias: "Left Aid".into(),
             connected: false,
+            rssi: 0,
+            battery: None,
         });
         assert!(!out2
             .iter()
@@ -2309,6 +2354,8 @@ mod tests {
             mac: "AA".into(),
             alias: "Left Aid".into(),
             connected: true,
+            rssi: 0,
+            battery: None,
         });
         assert!(!out
             .iter()
@@ -2337,6 +2384,8 @@ mod tests {
             mac: "CC".into(),
             alias: "Unknown Gadget".into(),
             connected: false,
+            rssi: 0,
+            battery: None,
         });
         assert!(!out
             .iter()
@@ -2348,6 +2397,8 @@ mod tests {
             mac: "BB".into(),
             alias: "Right Aid".into(),
             connected: false,
+            rssi: 0,
+            battery: None,
         });
         assert!(out2
             .iter()
