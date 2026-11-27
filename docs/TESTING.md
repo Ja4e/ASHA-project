@@ -130,33 +130,19 @@ never maps). Verified under Xvfb:
 - The X test client tolerates windows vanishing mid-tree-walk (the
   destroy-on-close races it by design).
 
-### Original-design window content (this delivery)
+### Original-design window content follow-up (this delivery)
 
-The original-design window (`GTK.DESIGN=original`, the default) ports
-the C++ reference FAITHFULLY: the sink-name title ("No device found"
-until a device reports), the `Id:` + HiSync hex line, the
+The original-design window (`GTK.DESIGN=original`, the default) now
+ports the C++ reference FAITHFULLY: the sink-name title ("No device
+found" until a device reports), the `Id:` + HiSync hex line, the
 `Reconnect Rssi` scale, and the fixed left/right device grids —
 label columns (Name/Battery/Rssi) with HORIZONTAL Volume (-128..0)
-and Microphone (0..255) scales.
-
-ALL THREE CONTROLS WRITE, through the owners that already exist:
-
-- Volume / Microphone commit on pointer release (400 ms debounce for
-  keyboard changes) with the sink's control-socket `VOLUME` /
-  `MICROPHONE` command — the sink performs its own characteristic
-  write — and the application READS THE CHARACTERISTIC BACK
-  (`ASHA_VOLUME`, `EXTERNAL_VOLUME`) before treating the change as
-  applied. Only a matching read-back records the value, runs the
-  `VolumeSync` bookkeeping (sink start byte, coordinator re-assert,
-  `ASHA.SINK_VOLUME` persistence) and repaints; a mismatch or a failed
-  read repaints the OBSERVED value, so the slider never displays a
-  write the aid refused.
-- Reconnect Rssi updates the live advertisement-monitor threshold for
-  paired devices (`Monitor::set_rssi_paired`) and repaints from the
-  fed model.
-- Sliders are insensitive until the device connects and its readings
-  have been read at `DeviceReady` (battery / stream volume /
-  microphone volume, one GATT read each on the event worker thread).
+and Microphone (0..255) scales (the previous port used vertical
+scales and a non-C++ "streaming state" line). The sliders DISPLAY
+the live values: there is no runtime stream-volume write channel in
+this application (the sink's `--volume` is configured at spawn; the
+manual GATT queue is the legacy window's path) — the documented
+divergence.
 
 The latency controls are HIDDEN by default. The new
 `GTK.SHOW_LATENCY_CONTROLS` (default false; CLI
@@ -178,6 +164,47 @@ regression); app-level `gui_lifecycle` 2/2 and
 example_config and hierarchy_doc current with the new setting (the
 registry, config.example.json, HIERARCHY.md and the CLI surface all
 carry `GTK.SHOW_LATENCY_CONTROLS`).
+
+### The original-design sliders WRITE (follow-up follow-up)
+
+The original window's volume and microphone sliders now write like
+the reference C++ (`Side::SetStreamVolume` / `SetMicrophoneVolume`):
+the stream byte (-128..0, two's complement) goes through the SAME
+GattWriter the manual GATT queue uses (per-side ASHA volume
+characteristic — `GATT.VOLUME_ID`/`VOLUME_SEC_ID` by the device's
+primary/secondary type — with the volume persistence), the
+microphone byte (0..255) is a plain manager write to the
+external-volume characteristic (new `GATT.MIC_VOLUME_ID`/
+`MIC_VOLUME_SEC_ID`, the C++ `EXTERNAL_VOLUME` UUID default). The
+write runs on a short-lived worker thread (the GTK thread never
+blocks on the D-Bus write) and targets the device its column
+displays (the lifecycle registry's ASHA identity side bit —
+`side_mac`). Rapid bursts coalesce on the ported C++
+`PendingEvent` (the `GTK.ORIGINAL_VOLUME_THROTTLE_MS` window, 500
+ms default: first change writes at once, the trailing edge writes
+once with the last value). The "Reconnect Rssi" scale stays
+display-only: the reference C++ shipped its write commented out and
+this application has no RSSI-threshold consumer.
+
+New: `asha-gui`'s `gtk_window_original_volume` (drives
+`set_volume` — the SAME value-changed signal a drag takes — and
+asserts the per-side/per-control writes, the burst coalescing with
+the LAST value, the clamping, and that a closed window stops the
+writes), and `side_mac` unit tests in `asha-app`. One environment
+note: the sandbox recycle between sessions had emptied the
+`phase66-debs` sysroot the linker searches; the GTK dev symlinks
+were restored from `pw-daemon-sysroot` (the release binary and the
+mock rebuild cleanly again).
+
+Verified under Xvfb: `gtk_window_original_volume` 1/1;
+`gtk_window_original`, `gtk_window_original_latency`, `gtk_window`,
+`gtk_reopen_state`, `gtk_window_gatt_only` 1/1 each; app-level
+`gui_lifecycle` 2/2 and `gui_reopen_lifecycle` 9/9 (the rebuilt
+release binary); `asha-app` lib 122/122 (including the `side_mac`
+tests), `asha-gui` lib 20/20; fmt and clippy clean; the
+`--gatt-mic-volume-id` / `--gatt-mic-volume-sec-id` flags parse;
+doc_check, example_config and hierarchy_doc current (702
+registered, 695 in config.example.json).
 
 ### Re-verification on a Debian package stack (this delivery)
 

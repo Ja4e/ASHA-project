@@ -110,10 +110,6 @@ pub struct Monitor {
     resolver: Arc<Resolver>,
     settings: DbusSettings,
     monitor_settings: MonitorSettings,
-    /// A live `RSSI_PAIRED` override (the GUI's Reconnect Rssi scale):
-    /// `Some` wins over the configured threshold for every later
-    /// auto-connect decision without restarting the monitor.
-    live_rssi_paired: Mutex<Option<i16>>,
     pair_gate: Arc<PairBeforeConnectGate>,
     events: Mutex<Option<EventCallback>>,
     /// Mac → last observed device snapshot.
@@ -159,7 +155,6 @@ impl Monitor {
             resolver,
             settings,
             monitor_settings,
-            live_rssi_paired: Mutex::new(None),
             pair_gate,
             events: Mutex::new(None),
             devices: Mutex::new(HashMap::new()),
@@ -593,10 +588,7 @@ impl Monitor {
     fn maybe_auto_connect(&self, mac: &str, rssi: i16, paired: bool) {
         // 0 disables the threshold entirely.
         let threshold = if paired {
-            self.live_rssi_paired
-                .lock()
-                .unwrap()
-                .unwrap_or(self.monitor_settings.rssi_paired)
+            self.monitor_settings.rssi_paired
         } else {
             self.monitor_settings.rssi_unpaired
         };
@@ -628,13 +620,6 @@ impl Monitor {
     /// A tracked device by MAC, if present.
     pub fn device(&self, mac: &str) -> Option<BluezDevice> {
         self.devices.lock().unwrap().get(mac).cloned()
-    }
-
-    /// Replace the live RSSI auto-connect threshold for PAIRED devices
-    /// (the GUI's Reconnect Rssi scale). Takes effect on the next
-    /// advertisement; 0 disables the threshold.
-    pub fn set_rssi_paired(&self, rssi: i16) {
-        *self.live_rssi_paired.lock().unwrap() = Some(rssi);
     }
 
     /// The adapter object path most recently observed, if any.

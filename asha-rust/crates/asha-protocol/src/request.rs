@@ -221,32 +221,6 @@ pub fn handle_request(
         let view = streams.view_stream();
         return ok(format!("OK RESTART {word} GEN {}", view.generation));
     }
-    if req == "VOLUME" || req.starts_with("VOLUME ") {
-        let Some(streams) = streams else {
-            return err("ERR NO_STREAM_CONTROL");
-        };
-        // Exactly one signed byte argument: "VOLUME -32". An empty or
-        // malformed argument never reaches the sink.
-        let arg = req["VOLUME".len()..].trim();
-        let Ok(value) = arg.parse::<i8>() else {
-            return err("ERR VOLUME_VALUE");
-        };
-        let value = value.min(0);
-        streams.set_volume(value);
-        return ok(format!("OK VOLUME {value}"));
-    }
-    if req == "MICROPHONE" || req.starts_with("MICROPHONE ") {
-        let Some(streams) = streams else {
-            return err("ERR NO_STREAM_CONTROL");
-        };
-        // Exactly one unsigned byte argument: "MICROPHONE 128".
-        let arg = req["MICROPHONE".len()..].trim();
-        let Ok(value) = arg.parse::<u8>() else {
-            return err("ERR MICROPHONE_VALUE");
-        };
-        streams.set_microphone(value);
-        return ok(format!("OK MICROPHONE {value}"));
-    }
     tracing::warn!("Control request rejected: unknown command '{req}'");
     err("ERR UNKNOWN_COMMAND")
 }
@@ -325,8 +299,6 @@ mod tests {
     struct MockStreams {
         view: Mutex<StreamView>,
         restart_calls: AtomicU64,
-        volumes: Mutex<Vec<i8>>,
-        microphones: Mutex<Vec<u8>>,
     }
 
     impl StreamControl for MockStreams {
@@ -339,12 +311,6 @@ mod tests {
             v.generation += 1;
             v.state = StreamViewState::Streaming;
             RestartResult::Accepted
-        }
-        fn set_volume(&self, volume: i8) {
-            self.volumes.lock().unwrap().push(volume);
-        }
-        fn set_microphone(&self, volume: u8) {
-            self.microphones.lock().unwrap().push(volume);
         }
     }
 
@@ -396,70 +362,6 @@ mod tests {
         );
         assert_eq!(
             handle_request("RESTART", &gate, None).line,
-            "ERR NO_STREAM_CONTROL"
-        );
-    }
-
-    #[test]
-    fn volume_command_applies_and_clamps() {
-        let gate = MockGate::default();
-        let streams = MockStreams::default();
-        assert_eq!(
-            handle_request("VOLUME -32", &gate, Some(&streams)).line,
-            "OK VOLUME -32"
-        );
-        // Positive values clamp to 0 exactly like the sink's setter.
-        assert_eq!(
-            handle_request("VOLUME 7", &gate, Some(&streams)).line,
-            "OK VOLUME 0"
-        );
-        assert_eq!(
-            *streams.volumes.lock().unwrap(),
-            vec![-32, 0],
-            "every accepted command reaches the stream control"
-        );
-        // Malformed or out-of-range arguments never reach the sink.
-        for bad in ["VOLUME", "VOLUME nope", "VOLUME 128", "VOLUME -129"] {
-            assert_eq!(
-                handle_request(bad, &gate, Some(&streams)).line,
-                "ERR VOLUME_VALUE",
-                "{bad}"
-            );
-        }
-        assert_eq!(
-            handle_request("VOLUME -1", &gate, None).line,
-            "ERR NO_STREAM_CONTROL"
-        );
-        // A prefixed word is still an unknown command.
-        assert_eq!(
-            handle_request("VOLUMEX 1", &gate, Some(&streams)).line,
-            "ERR UNKNOWN_COMMAND"
-        );
-    }
-
-    #[test]
-    fn microphone_command_applies_the_byte() {
-        let gate = MockGate::default();
-        let streams = MockStreams::default();
-        assert_eq!(
-            handle_request("MICROPHONE 128", &gate, Some(&streams)).line,
-            "OK MICROPHONE 128"
-        );
-        assert_eq!(
-            handle_request("MICROPHONE 0", &gate, Some(&streams)).line,
-            "OK MICROPHONE 0"
-        );
-        assert_eq!(*streams.microphones.lock().unwrap(), vec![128, 0]);
-        // Malformed or out-of-range arguments never reach the sink.
-        for bad in ["MICROPHONE", "MICROPHONE nope", "MICROPHONE 256", "MICROPHONE -1"] {
-            assert_eq!(
-                handle_request(bad, &gate, Some(&streams)).line,
-                "ERR MICROPHONE_VALUE",
-                "{bad}"
-            );
-        }
-        assert_eq!(
-            handle_request("MICROPHONE 10", &gate, None).line,
             "ERR NO_STREAM_CONTROL"
         );
     }

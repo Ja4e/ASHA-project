@@ -112,7 +112,6 @@ fn original_window_maps_closes_and_reopens_on_a_real_display() {
         model.hisync = Some(0xabcd);
         model.left = OriginalDeviceModel {
             alias: format!("LeftAid{n}"),
-            mac: Some("AA:BB:CC:DD:EE:01".into()),
             battery: Some(88),
             rssi: Some(-61),
             stream_volume: Some(-30),
@@ -133,6 +132,7 @@ fn original_window_maps_closes_and_reopens_on_a_real_display() {
         // design only (GTK.SHOW_LATENCY_CONTROLS off).
         latency: None,
         volume: None,
+        volume_throttle_ms: 500,
     });
     let baseline = viewable_root_children();
 

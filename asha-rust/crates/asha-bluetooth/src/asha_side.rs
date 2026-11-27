@@ -100,21 +100,6 @@ impl GattCommands for BluezGatt {
             None,
         );
     }
-
-    fn microphone_volume_write(&mut self, volume: u8) -> bool {
-        // Side::SetMicrophoneVolume: one byte on the External Volume
-        // characteristic; absent on most aids (the write then fails).
-        matches!(
-            self.gatt.write_characteristic(
-                &self.mac,
-                asha_sink::side::uuids::EXTERNAL_VOLUME,
-                &[volume],
-                OpType::Write,
-                None,
-            ),
-            crate::gatt::WriteResult::Confirmed
-        )
-    }
 }
 
 /// The full side: props + GATT commands + the L2CAP CoC audio socket
@@ -589,10 +574,6 @@ impl SideTransport for BluezSide {
         let volume = volume.min(0);
         self.volume = volume;
         self.commands.lock().unwrap().volume_write(volume);
-    }
-
-    fn set_microphone_volume(&mut self, volume: u8) -> bool {
-        self.commands.lock().unwrap().microphone_volume_write(volume)
     }
 
     fn write_audio_frame(&mut self, packet: &AudioPacket) -> WriteStatus {

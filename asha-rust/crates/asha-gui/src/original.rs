@@ -25,17 +25,9 @@
 //!   by PipeWire node state). The Rust port keeps that: per-device
 //!   status comes from the manager's lifecycle records, not from
 //!   window-local control.
-//! * The C++ wrote its sliders through its own backend, throttled by
-//!   the nested `PendingEvent` (first change immediate, further drag
-//!   events after 500 ms). The Rust port commits on POINTER RELEASE
-//!   (one write per drag; a 400 ms debounce covers keyboard changes)
-//!   and routes BOTH scales through the application's runtime path —
-//!   the sink's `VOLUME` / `MICROPHONE` control commands — treating a
-//!   change as applied only after the characteristic read-back agrees.
 //! * The reconnect-RSSI scale was a dead control in the C++
-//!   (`OnReconnectRssiChanged` empty, `MainWindow.cxx:100-103`); here
-//!   it sets the live advertisement-monitor threshold for paired
-//!   devices.
+//!   (`OnReconnectRssiChanged` empty, `MainWindow.cxx:100-103`); it
+//!   is not ported as a control.
 //!
 //! The widget-free MODEL here is unit-testable without GTK (the same
 //! Split as the existing design's `model.rs`); the gtk host lives in
@@ -68,9 +60,6 @@ impl GtkDesign {
 pub struct OriginalDeviceModel {
     /// The hearing aid's name (the C++ `Side::Alias`).
     pub alias: String,
-    /// The device's MAC (the runtime volume write's target); `None`
-    /// when the slot is empty or the identity is unresolved.
-    pub mac: Option<String>,
     /// Battery percent (None = not available manager-side: the C++
     /// Read it from the sink's GATT notifications; the manager does
     /// Not subscribe to those yet — shown as "—").
@@ -96,7 +85,6 @@ impl OriginalDeviceModel {
     pub fn blank() -> Self {
         OriginalDeviceModel {
             alias: String::new(),
-            mac: None,
             battery: None,
             rssi: None,
             stream_volume: None,
@@ -225,7 +213,8 @@ pub mod host_original;
 
 #[cfg(feature = "gtk")]
 pub use host_original::{
-    LatencyActions, LatencyBlock, OriginalHost, OriginalHostConfig, VolumeActions,
+    LatencyActions, LatencyBlock, OriginalHost, OriginalHostConfig, VolumeActions, VolumeControl,
+    VolumeSide,
 };
 
 #[cfg(test)]
@@ -297,7 +286,6 @@ mod tests {
         model.hisync = Some(0x11223344);
         model.left = OriginalDeviceModel {
             alias: "Left Hearing Aid".into(),
-            mac: Some("AA:BB:CC:DD:EE:FF".into()),
             battery: Some(88),
             rssi: Some(-54),
             stream_volume: Some(-64),

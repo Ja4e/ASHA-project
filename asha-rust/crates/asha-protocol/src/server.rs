@@ -431,8 +431,6 @@ mod tests {
             v.state = StreamViewState::Streaming;
             RestartResult::Accepted
         }
-        fn set_volume(&self, _volume: i8) {}
-        fn set_microphone(&self, _volume: u8) {}
     }
 
     async fn spawn_server(

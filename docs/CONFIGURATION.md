@@ -1485,7 +1485,7 @@ Default-namespace ENV: `ASHA_APP_FILTER_DFU`, `ASHA_REGEX_DFU_PATTERN`.
 
 ## Complete registered catalog
 
-700 registered settings. ENV names below show the default namespace; see ENV.PREFIX exceptions above.
+702 registered settings. ENV names below show the default namespace; see ENV.PREFIX exceptions above.
 
 | Setting | Canonical name | Default-namespace ENV | Registered-name CLI | Default |
 |---|---|---|---|---|

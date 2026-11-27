@@ -204,12 +204,7 @@ Seconds for the retained manual read API when called programmatically. The GTK v
 
 Which window design the GUI builds: `original` (the faithful port of the reference C++ PipeWire GUI — the sink-name title, the HiSync `Id:` line, the `Reconnect Rssi` scale, and the fixed left/right device widgets showing each aid's name, battery, RSSI and the horizontal volume/microphone sliders; see `GTK.SHOW_LATENCY_CONTROLS` for appending the latency block) or `legacy` (the previous Rust window, the Python design's port). Both designs share the same services backend and the close/reopen guarantees: closing the window never stops the ASHA backend.
 
-The `original` window's three controls are all LIVE, and each writes through the application's existing owner rather than a second backend:
-
-- **Volume** (-128..0) and **Microphone** (0..255) commit on pointer release (a 400 ms debounce covers keyboard changes) by sending `VOLUME <n>` / `MICROPHONE <n>` to the running sink's control socket. The sink performs the characteristic write through its own device path, and the application then READS THE CHARACTERISTIC BACK (`ASHA_VOLUME` / `EXTERNAL_VOLUME`): only a matching read-back is treated as applied — the value is recorded, the stream-volume bookkeeping/persistence runs, and the slider repaints from it. A mismatch, a read failure or an unreachable sink repaints the observed value, so the slider never shows a write the aid did not take. The sink must be running with its control socket enabled (`FORWARDING_HOLD.ENABLED`); when it is not, the commit is logged and the slider restores.
-- **Reconnect Rssi** (-127..0) sets the live advertisement-monitor threshold for paired devices: the next auto-connect decision uses the new value without restarting the monitor, and the scale repaints from the fed model.
-
-The sliders are insensitive until the device is connected and its readings have been read (battery, stream volume, microphone volume at `DeviceReady`), which is the same enable rule the C++ applied to an empty device widget.
+The `original` window's sliders WRITE like the reference C++: a stream-volume change (-128..0) posts the two's-complement byte to that side's ASHA volume characteristic (the `GATT.VOLUME_ID` / `GATT.VOLUME_SEC_ID` UUIDs, chosen by the device's primary/secondary type — the same GattWriter, and the same volume persistence, as the manual GATT queue), and a microphone change (0..255) writes the byte to the external-volume characteristic (`GATT.MIC_VOLUME_ID` / `GATT.MIC_VOLUME_SEC_ID`). Rapid bursts coalesce on the C++ `PendingEvent` discipline (`GTK.ORIGINAL_VOLUME_THROTTLE_MS`). The write targets the device the slider's column displays (the ASHA identity's side bit); a side with no resolved device skips the write and logs. The "Reconnect Rssi" scale stays display-only — the reference C++ shipped its write commented out (`SetRssiPaired` TODO) and this application has no RSSI-threshold consumer either.
 
 **Default:**
 
@@ -243,7 +238,7 @@ false
 
 ### `GTK.ORIGINAL_VOLUME_THROTTLE_MS`
 
-The original design's slider-event coalescing window in milliseconds: the first value change of a burst applies immediately, later changes coalesce and apply once after the window elapses.
+The original design's slider-write coalescing window in milliseconds (the reference C++ `DeviceWidget::PendingEvent`): the first value change of a burst writes immediately, later changes coalesce and the LAST value writes once after the window elapses.
 
 **Default:**
 

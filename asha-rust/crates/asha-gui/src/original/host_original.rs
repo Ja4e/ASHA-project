@@ -11,11 +11,19 @@
 //! the "Id:" + HiSync line, the "Reconnect Rssi" scale, and the
 //! FIXED left/right `DeviceWidget`s — each a label-column grid
 //! (Name / Battery / Rssi) with HORIZONTAL `Volume:` (-128..0) and
-//! `Microphone:` (0..255) scales. The stream-volume scale WRITES: a
-//! pointer release commits through the application's runtime path
-//! (the sink's `VOLUME` control command), and the slider repaints only
-//! from the confirmed characteristic read-back. The microphone scale
-//! remains display-only (no runtime write path exists for it).
+//! `Microphone:` (0..255) scales. The scales WRITE like the C++'s:
+//! a stream-volume change posts the two's-complement byte to the
+//! device's ASHA volume characteristic and a microphone change the
+//! 0..255 byte to its external-volume characteristic, through the
+//! `VolumeActions` the application provides (the same GATT writer
+//! the manual queue uses). Rapid bursts coalesce on the C++
+//! `PendingEvent` discipline — the first change applies at once,
+//! the trailing edge applies once after the throttle window
+//! (`GTK.ORIGINAL_VOLUME_THROTTLE_MS`, 500 ms by default).
+//!
+//! The "Reconnect Rssi" scale stays display-only: the reference C++
+//! shipped its write commented out (`SetRssiPaired` TODO) and this
+//! application has no RSSI-threshold consumer either.
 //!
 //! `GTK.SHOW_LATENCY_CONTROLS` (off by default) appends the PYTHON
 //! design's latency block — the heading, the two spin buttons and
@@ -66,8 +74,107 @@ thread_local! {
     /// every reopen — the same destroy/rebuild semantics the legacy
     /// host has, so a closed window is GONE from the X server).
     static UI: RefCell<Option<Rc<gtk::Window>>> = const { RefCell::new(None) };
+    /// The window's volume/microphone sliders, for the
+    /// `set_volume` automation path (rebuilt with every window; see
+    /// `build_grid`).
+    static SLIDERS: RefCell<Vec<(VolumeSide, gtk::Scale, gtk::Scale)>> = const { RefCell::new(Vec::new()) };
     /// The GUI thread's main loop (quit at destroy).
     static LOOP: RefCell<Option<glib::MainLoop>> = const { RefCell::new(None) };
+}
+
+/// Which ear a volume write targets (the window's left/right device
+/// columns).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VolumeSide {
+    Left,
+    Right,
+}
+
+/// Which of a side's sliders a volume write came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VolumeControl {
+    /// The stream-volume scale (-128..0, the C++ `m_volume`).
+    Stream,
+    /// The microphone-volume scale (0..255, the C++ `m_microphone`).
+    Microphone,
+}
+
+/// The device-side volume write channels (the C++
+/// `Side::SetStreamVolume` / `Side::SetMicrophoneVolume`
+/// equivalents), provided by the application. Called ON the GUI
+/// thread (throttled); the implementation must not block it.
+pub struct VolumeActions {
+    /// Stream volume: `value` in -128..0 (two's-complement byte on
+    /// the wire).
+    pub set_stream_volume: Arc<dyn Fn(VolumeSide, i64) + Send + Sync>,
+    /// Microphone volume: `value` in 0..255.
+    pub set_microphone_volume: Arc<dyn Fn(VolumeSide, i64) + Send + Sync>,
+}
+
+/// The C++ `DeviceWidget::PendingEvent` port: rapid slider bursts
+/// coalesce — the first change after an idle window applies
+/// immediately, later changes replace the pending write and apply
+/// ONCE after the window elapses. GUI-thread only.
+struct PendingEvent {
+    /// A timeout is already scheduled.
+    pending: std::cell::Cell<bool>,
+    /// The last EMIT time (ms), the window's origin.
+    previous_ms: std::cell::Cell<u64>,
+    /// The coalesced write (the newest one wins).
+    event: RefCell<Option<Box<dyn FnOnce()>>>,
+}
+
+thread_local! {
+    /// The throttle clock's origin (CLOCK_MONOTONIC, like the C++
+    /// `NowTicks`).
+    static CLOCK_ORIGIN: Instant = Instant::now();
+}
+
+fn now_ms() -> u64 {
+    CLOCK_ORIGIN.with(|origin| origin.elapsed().as_millis() as u64)
+}
+
+impl PendingEvent {
+    fn new() -> Self {
+        PendingEvent {
+            pending: std::cell::Cell::new(false),
+            previous_ms: std::cell::Cell::new(0),
+            event: RefCell::new(None),
+        }
+    }
+
+    /// The C++ `PendingEvent::Post`: run `f` now when the window has
+    /// been idle, otherwise coalesce it behind the pending timeout.
+    fn post(this: &Rc<Self>, throttle_ms: u64, f: Box<dyn FnOnce()>) {
+        let now = now_ms();
+        // A newer post supersedes the unsent pending one.
+        *this.event.borrow_mut() = None;
+        let since_previous = now.saturating_sub(this.previous_ms.get());
+        if since_previous > throttle_ms {
+            f();
+            this.previous_ms.set(now);
+            return;
+        }
+        *this.event.borrow_mut() = Some(f);
+        if this.pending.get() {
+            return; // an Emit is already scheduled; it takes the newest event
+        }
+        this.pending.set(true);
+        let remaining = throttle_ms.saturating_sub(since_previous);
+        let this = Rc::clone(this);
+        glib::timeout_add_local_once(Duration::from_millis(remaining), move || {
+            this.emit();
+        });
+    }
+
+    /// The C++ `PendingEvent::Emit`: the coalesced write fires.
+    fn emit(&self) {
+        self.pending.set(false);
+        if let Some(f) = self.event.borrow_mut().take() {
+            f();
+        }
+        self.previous_ms.set(now_ms());
+    }
 }
 
 /// The PYTHON design's latency block, appended to the original
@@ -125,22 +232,6 @@ impl LatencyBlock {
     }
 }
 
-/// The runtime stream-volume write, wired to the application's
-/// commit path (the sink's `VOLUME` control command + a characteristic
-/// read-back). `commit` runs on the GTK thread and must only enqueue:
-/// the write and its read-back happen on a worker, and the confirmed
-/// value returns through a model refresh.
-pub struct VolumeActions {
-    /// Commit one stream-volume value for the device with this MAC. The
-    /// value is already clamped to the ASHA range -128..=0.
-    pub commit: Arc<dyn Fn(String, i8) + Send + Sync>,
-    /// Commit one microphone-volume value (0..=255) for the device with
-    /// this MAC.
-    pub commit_microphone: Arc<dyn Fn(String, u8) + Send + Sync>,
-    /// Commit the window-wide Reconnect Rssi threshold (-127..=0).
-    pub commit_rssi: Arc<dyn Fn(i64) + Send + Sync>,
-}
-
 /// The latency actions, wired to the application's existing latency
 /// services (the same path the legacy window's Apply/Reset use).
 pub struct LatencyActions {
@@ -163,9 +254,10 @@ struct Shared {
     /// The latency block + actions when `GTK.SHOW_LATENCY_CONTROLS`
     /// is on; `None` keeps the window the pure C++ volume design.
     latency: Option<(LatencyBlock, LatencyActions)>,
-    /// The runtime volume commit path; `None` keeps the sliders
-    /// display-only (a build without a sink control channel).
+    /// The slider write channels (see `OriginalHostConfig::volume`).
     volume: Option<VolumeActions>,
+    /// The slider-burst coalescing window (ms).
+    volume_throttle_ms: u64,
     /// Set when the window has actually mapped (the map signal), so
     /// `open` reports an honest success. Set again when the GUI
     /// thread ends, so waiters never hang.
@@ -188,9 +280,12 @@ pub struct OriginalHostConfig {
     /// block to the SAME window; `None` (the default) keeps the
     /// window the C++ volume design only.
     pub latency: Option<(LatencyBlock, LatencyActions)>,
-    /// The runtime stream-volume commit path; `None` (the default)
-    /// keeps the volume scales display-only.
+    /// The slider write channels; `None` (the default) keeps the
+    /// sliders display-only (a host without a writer).
     pub volume: Option<VolumeActions>,
+    /// The slider-burst coalescing window (ms) — the app resolves
+    /// `GTK.ORIGINAL_VOLUME_THROTTLE_MS` (500 by default).
+    pub volume_throttle_ms: u64,
 }
 
 /// The original-design window host. `Clone`-cheap; every method is
@@ -207,6 +302,7 @@ impl Default for OriginalHost {
             model_feed: Arc::new(OriginalWindowModel::default),
             latency: None,
             volume: None,
+            volume_throttle_ms: 500,
         })
     }
 }
@@ -221,6 +317,7 @@ impl OriginalHost {
                 feed: config.model_feed,
                 latency: config.latency,
                 volume: config.volume,
+                volume_throttle_ms: config.volume_throttle_ms,
                 mapped: EventFlag::new(),
                 visible: AtomicBool::new(false),
                 running: AtomicBool::new(false),
@@ -234,6 +331,30 @@ impl OriginalHost {
     /// `GTK.SHOW_LATENCY_CONTROLS` resolution at construction).
     pub fn latency_controls_visible(&self) -> bool {
         self.shared.latency.is_some()
+    }
+
+    /// Set a slider's value programmatically — the automation path
+    /// (and the tests): routes through the SAME value-changed signal
+    /// a user drag takes, so the write throttling applies too. A
+    /// no-op when the GUI thread is not running or the window has no
+    /// write channel.
+    pub fn set_volume(&self, side: VolumeSide, control: VolumeControl, value: i64) {
+        if !self.shared.running.load(Ordering::SeqCst) {
+            return;
+        }
+        glib::idle_add_once(move || {
+            SLIDERS.with(|sliders| {
+                for (slider_side, stream, mic) in sliders.borrow().iter() {
+                    if *slider_side != side {
+                        continue;
+                    }
+                    match control {
+                        VolumeControl::Stream => stream.set_value(value.clamp(-128, 0) as f64),
+                        VolumeControl::Microphone => mic.set_value(value.clamp(0, 255) as f64),
+                    }
+                }
+            });
+        });
     }
 
     /// Open (or reopen) the window with a freshly fed model: spawn
@@ -305,17 +426,6 @@ impl OriginalHost {
         self.shared.visible.load(Ordering::SeqCst)
     }
 
-    /// Re-feed the model and repaint the LIVE window in place (the
-    /// confirmed-volume read-back path). A closed window is never
-    /// reopened from here; only `open` does that.
-    pub fn refresh(&self) {
-        if !self.shared.visible.load(Ordering::SeqCst) {
-            return;
-        }
-        let model = (self.shared.feed)();
-        post(&self.shared, model);
-    }
-
     /// Close the window from the application side (the same path a
     /// user close takes: the window is destroyed; the GUI thread and
     /// the backend keep running, and a later `open` rebuilds it).
@@ -385,6 +495,7 @@ fn destroy_tracked_window() {
             w.destroy();
         }
     });
+    SLIDERS.with(|sliders| sliders.borrow_mut().clear());
 }
 
 /// Build a fresh window with `model`, wire its signals, track it and
@@ -395,6 +506,7 @@ fn present_new_window(shared: &Arc<Shared>, model: &OriginalWindowModel) {
         model,
         shared.latency.as_ref(),
         shared.volume.as_ref(),
+        shared.volume_throttle_ms,
     );
     {
         let shared = Arc::clone(shared);
@@ -436,6 +548,7 @@ fn post(shared: &Arc<Shared>, model: OriginalWindowModel) {
                     &model,
                     shared.latency.as_ref(),
                     shared.volume.as_ref(),
+                    shared.volume_throttle_ms,
                 )));
                 w.present();
             }
@@ -450,13 +563,19 @@ fn build_window(
     model: &OriginalWindowModel,
     latency: Option<&(LatencyBlock, LatencyActions)>,
     volume: Option<&VolumeActions>,
+    volume_throttle_ms: u64,
 ) -> gtk::Window {
     let window = gtk::Window::new();
     window.set_title(Some(title));
     // The C++ sets a 320 width request; the height follows the
     // content (the latency block adds its rows).
     window.set_default_size(320, if latency.is_some() { 470 } else { 330 });
-    window.set_child(Some(&build_grid(model, latency, volume)));
+    window.set_child(Some(&build_grid(
+        model,
+        latency,
+        volume,
+        volume_throttle_ms,
+    )));
     window
 }
 
@@ -469,7 +588,11 @@ fn build_grid(
     model: &OriginalWindowModel,
     latency: Option<&(LatencyBlock, LatencyActions)>,
     volume: Option<&VolumeActions>,
+    volume_throttle_ms: u64,
 ) -> gtk::Grid {
+    // A fresh build replaces the tracked sliders (the automation
+    // path must never touch a destroyed window's scales).
+    SLIDERS.with(|sliders| sliders.borrow_mut().clear());
     let layout = gtk::Grid::new();
     layout.set_column_spacing(6);
     layout.set_row_spacing(6);
@@ -507,18 +630,13 @@ fn build_grid(
     rssi.set_round_digits(0);
     rssi.set_draw_value(true);
     rssi.set_value(model.reconnect_rssi.unwrap_or(0) as f64);
-    rssi.set_sensitive(volume.is_some());
-    if let Some(actions) = volume {
-        let commit = Arc::clone(&actions.commit_rssi);
-        wire_commit(&rssi, move |value| commit(value));
-    }
     rssi.set_hexpand(true);
     layout.attach(&rssi, 1, row, 1, 1);
     row += 1;
 
     // Row 3: the FIXED left/right device widgets (column 0/1).
-    let left = device_grid(&model.left, volume);
-    let right = device_grid(&model.right, volume);
+    let left = device_grid(&model.left, VolumeSide::Left, volume, volume_throttle_ms);
+    let right = device_grid(&model.right, VolumeSide::Right, volume, volume_throttle_ms);
     left.set_hexpand(true);
     right.set_hexpand(true);
     layout.attach(&left, 0, row, 1, 1);
@@ -604,11 +722,16 @@ fn right_aligned(text: &str) -> gtk::Label {
 
 /// One side's device grid (the C++ `DeviceWidget` port): the
 /// Name/Battery/Rssi label rows and the HORIZONTAL stream-volume
-/// (-128..0) and microphone-volume (0..255) scales. The stream-volume
-/// scale WRITES through the app's commit path when a MAC and a
-/// [`VolumeActions`] are present; the microphone scale stays
-/// display-only (no runtime write path exists for it).
-fn device_grid(model: &OriginalDeviceModel, volume_actions: Option<&VolumeActions>) -> gtk::Grid {
+/// (-128..0) and microphone-volume (0..255) scales. The scales
+/// DISPLAY the fed values (there is no runtime stream-volume write
+/// channel in this application — see the module docs); they stay
+/// insensitive until a device reports a value.
+fn device_grid(
+    model: &OriginalDeviceModel,
+    side: VolumeSide,
+    volume: Option<&VolumeActions>,
+    volume_throttle_ms: u64,
+) -> gtk::Grid {
     let grid = gtk::Grid::new();
     grid.set_column_spacing(4);
     grid.set_row_spacing(4);
@@ -643,202 +766,69 @@ fn device_grid(model: &OriginalDeviceModel, volume_actions: Option<&VolumeAction
     row += 1;
 
     // "Volume:" + the HORIZONTAL stream-volume scale (-128..0,
-    // integer-rounded, value drawn — the C++ `m_volume`).
+    // integer-rounded, value drawn — the C++ `m_volume`). The model
+    // value is set BEFORE the handler is connected, so a model
+    // refresh never writes; a user drag (or the automation path)
+    // throttles into the write channel.
     let volume_label = right_aligned("Volume:");
     grid.attach(&volume_label, 0, row, 1, 1);
-    let volume = gtk::Scale::with_range(gtk::Orientation::Horizontal, -128.0, 0.0, 1.0);
-    volume.set_round_digits(0);
-    volume.set_draw_value(true);
+    let volume_scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, -128.0, 0.0, 1.0);
+    volume_scale.set_round_digits(0);
     if let Some(v) = model.stream_volume {
-        volume.set_value(v as f64);
+        volume_scale.set_value(v as f64);
     }
-    let writable = model.stream_volume.is_some() && model.mac.is_some() && volume_actions.is_some();
-    volume.set_sensitive(writable);
-    if let (Some(mac), Some(actions)) = (model.mac.as_ref(), volume_actions) {
-        wire_volume_commit(&volume, mac.clone(), actions);
+    // The C++ scales are always interactive; a write whose side
+    // resolves to no device is guarded in the actions (the C++
+    // `if (m_side)`).
+    volume_scale.set_sensitive(volume.is_some());
+    volume_scale.set_hexpand(true);
+    if let Some(actions) = volume {
+        let throttle = Rc::new(PendingEvent::new());
+        let write = Arc::clone(&actions.set_stream_volume);
+        let scale = volume_scale.clone();
+        volume_scale.connect_value_changed(move |_| {
+            let value = scale.value() as i64;
+            let write = Arc::clone(&write);
+            PendingEvent::post(
+                &throttle,
+                volume_throttle_ms,
+                Box::new(move || write(side, value)),
+            );
+        });
     }
-    volume.set_hexpand(true);
-    grid.attach(&volume, 1, row, 1, 1);
+    grid.attach(&volume_scale, 1, row, 1, 1);
     row += 1;
 
     // "Microphone:" + the HORIZONTAL microphone-volume scale
-    // (0..255 — the C++ `m_microphone`).
+    // (0..255 — the C++ `m_microphone`), wired the same way.
     let mic_label = right_aligned("Microphone:");
     grid.attach(&mic_label, 0, row, 1, 1);
-    let mic = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 255.0, 1.0);
-    mic.set_round_digits(0);
-    mic.set_draw_value(true);
+    let mic_scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 255.0, 1.0);
+    mic_scale.set_round_digits(0);
     if let Some(v) = model.mic_volume {
-        mic.set_value(v as f64);
+        mic_scale.set_value(v as f64);
     }
-    let mic_writable = model.mic_volume.is_some() && model.mac.is_some() && volume_actions.is_some();
-    mic.set_sensitive(mic_writable);
-    if let (Some(mac), Some(actions)) = (model.mac.as_ref(), volume_actions) {
-        let commit = Arc::clone(&actions.commit_microphone);
-        let mac = mac.clone();
-        wire_commit(&mic, move |value| {
-            commit(mac.clone(), (value.clamp(0, 255)) as u8)
+    mic_scale.set_sensitive(volume.is_some());
+    mic_scale.set_hexpand(true);
+    if let Some(actions) = volume {
+        let throttle = Rc::new(PendingEvent::new());
+        let write = Arc::clone(&actions.set_microphone_volume);
+        let scale = mic_scale.clone();
+        mic_scale.connect_value_changed(move |_| {
+            let value = scale.value() as i64;
+            let write = Arc::clone(&write);
+            PendingEvent::post(
+                &throttle,
+                volume_throttle_ms,
+                Box::new(move || write(side, value)),
+            );
         });
     }
-    mic.set_hexpand(true);
-    grid.attach(&mic, 1, row, 1, 1);
+    grid.attach(&mic_scale, 1, row, 1, 1);
+
+    // Track the pair for the automation path (cleared by the next
+    // build or the window's destruction).
+    SLIDERS.with(|sliders| sliders.borrow_mut().push((side, volume_scale, mic_scale)));
 
     grid
-}
-
-/// Wire one stream-volume scale to the commit path.
-fn wire_volume_commit(scale: &gtk::Scale, mac: String, actions: &VolumeActions) {
-    let commit = Arc::clone(&actions.commit);
-    wire_commit(scale, move |value| {
-        commit(mac.clone(), (value.clamp(-128, 0)) as i8)
-    });
-}
-
-/// Wire a scale to the commit path. The commit point is POINTER
-/// RELEASE (one write per drag); a keyboard or programmatic change
-/// falls back to a short debounce so arrows and Page Up/Down still
-/// commit. The slider value is only a REQUEST — the app's read-back
-/// repaints the confirmed value.
-fn wire_commit(scale: &gtk::Scale, on_commit: impl Fn(i64) + 'static) {
-    let pending: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
-    let on_commit = Rc::new(on_commit);
-
-    // Keyboard / non-pointer changes: coalesce and commit after 400 ms.
-    {
-        let pending = Rc::clone(&pending);
-        let on_commit = Rc::clone(&on_commit);
-        let scale = scale.clone();
-        scale.connect_value_changed(move |s| {
-            if let Some(id) = pending.borrow_mut().take() {
-                id.remove();
-            }
-            let value = s.value().round() as i64;
-            let on_commit = Rc::clone(&on_commit);
-            let id = glib::timeout_add_local_once(Duration::from_millis(400), move || {
-                on_commit(value);
-            });
-            *pending.borrow_mut() = Some(id);
-        });
-    }
-
-    // Pointer release: cancel the debounce and commit immediately.
-    {
-        let pending = Rc::clone(&pending);
-        let on_commit = Rc::clone(&on_commit);
-        let scale_for_release = scale.clone();
-        let gesture = gtk::GestureClick::new();
-        gesture.set_button(1);
-        gesture.connect_released(move |_, _, _, _| {
-            if let Some(id) = pending.borrow_mut().take() {
-                id.remove();
-            }
-            on_commit(scale_for_release.value().round() as i64);
-        });
-        scale.add_controller(gesture);
-    }
-
-    // A rebuilt grid must never leave a stale debounce armed.
-    {
-        let pending = Rc::clone(&pending);
-        scale.connect_destroy(move |_| {
-            if let Some(id) = pending.borrow_mut().take() {
-                id.remove();
-            }
-        });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicI64, Ordering};
-    use std::sync::Mutex;
-
-    /// GTK must be initialized from one thread; a headless run skips
-    /// these (the window tests drive the real host under Xvfb).
-    fn gtk_ready() -> bool {
-        gtk::init().is_ok()
-    }
-
-    fn device(mac: Option<&str>) -> OriginalDeviceModel {
-        OriginalDeviceModel {
-            alias: "Left".into(),
-            mac: mac.map(str::to_owned),
-            battery: Some(80),
-            rssi: Some(-60),
-            stream_volume: Some(-40),
-            mic_volume: Some(120),
-            streaming: true,
-            last_error: None,
-        }
-    }
-
-    fn actions(volume: Arc<AtomicI64>, mic: Arc<AtomicI64>, rssi: Arc<AtomicI64>) -> VolumeActions {
-        VolumeActions {
-            commit: Arc::new(move |_mac, value| {
-                volume.store(value as i64, Ordering::SeqCst);
-            }),
-            commit_microphone: Arc::new(move |_mac, value| {
-                mic.store(value as i64, Ordering::SeqCst);
-            }),
-            commit_rssi: Arc::new(move |value| {
-                rssi.store(value, Ordering::SeqCst);
-            }),
-        }
-    }
-
-    #[test]
-    fn controls_are_live_only_with_a_mac_and_actions() {
-        if !gtk_ready() {
-            return;
-        }
-        let volume = Arc::new(AtomicI64::new(i64::MIN));
-        let mic = Arc::new(AtomicI64::new(i64::MIN));
-        let rssi = Arc::new(AtomicI64::new(i64::MIN));
-        let acts = actions(volume, mic, rssi);
-        let grid = device_grid(&device(Some("AA:BB:CC:DD:EE:FF")), Some(&acts));
-        assert!(has_sensitive_scale(&grid, -128.0, 0.0));
-        assert!(has_sensitive_scale(&grid, 0.0, 255.0));
-        let grid = device_grid(&device(None), Some(&acts));
-        assert!(!has_sensitive_scale(&grid, -128.0, 0.0));
-    }
-
-    #[test]
-    fn keyboard_change_commits_after_the_debounce() {
-        if !gtk_ready() {
-            return;
-        }
-        let seen = Arc::new(Mutex::new(Vec::<i64>::new()));
-        let captured = Arc::clone(&seen);
-        let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, -128.0, 0.0, 1.0);
-        wire_commit(&scale, move |value| {
-            captured.lock().unwrap().push(value);
-        });
-        scale.set_value(-24.0);
-        // Drive the main context until the 400 ms debounce fires.
-        let deadline = std::time::Instant::now() + Duration::from_millis(1500);
-        while seen.lock().unwrap().is_empty() && std::time::Instant::now() < deadline {
-            while glib::MainContext::default().iteration(false) {}
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert_eq!(*seen.lock().unwrap(), vec![-24]);
-    }
-
-    fn has_sensitive_scale(grid: &gtk::Grid, low: f64, high: f64) -> bool {
-        let mut child = grid.first_child();
-        while let Some(widget) = child {
-            if let Ok(scale) = widget.clone().downcast::<gtk::Scale>() {
-                if scale.adjustment().lower() == low && scale.adjustment().upper() == high {
-                    return scale.is_sensitive();
-                }
-            }
-            if let Ok(inner) = widget.clone().downcast::<gtk::Grid>() {
-                if has_sensitive_scale(&inner, low, high) {
-                    return true;
-                }
-            }
-            child = widget.next_sibling();
-        }
-        false
-    }
 }

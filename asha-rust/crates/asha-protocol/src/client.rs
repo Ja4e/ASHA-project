@@ -20,8 +20,8 @@ use tokio::sync::Mutex;
 use tokio::time::timeout;
 
 use crate::types::{
-    parse_event, parse_response, Command, ControlError, GateState, MicrophoneState, RestartOutcome,
-    StreamEvent, StreamState, VolumeState,
+    parse_event, parse_response, Command, ControlError, GateState, RestartOutcome, StreamEvent,
+    StreamState,
 };
 
 /// Client for the forwarding-gate control socket (one connection, one
@@ -138,49 +138,17 @@ impl AshaForwardingController {
         }
     }
 
-    /// Apply one stream volume to every live side through the sink's own
-    /// lifecycle. Returns the value the sink applied (positive requests are
-    /// clamped to 0). The response acknowledges the sink's write, not the
-    /// aid's: confirm with a characteristic read before persisting.
-    pub async fn set_volume(&self, volume: i8) -> Result<VolumeState, ControlError> {
-        let line = format!("VOLUME {}", volume.min(0));
-        match self.request_line(Command::Volume, &line).await? {
-            crate::types::Response::Volume(v) => Ok(v),
-            _ => unreachable!("volume command answered by non-volume response"),
-        }
-    }
-
-    /// Apply one microphone volume (0..=255) to every live side through
-    /// the sink's own lifecycle. Returns the value the sink applied. The
-    /// response acknowledges the sink's write, not the aid's: confirm
-    /// with a characteristic read before persisting.
-    pub async fn set_microphone(&self, volume: u8) -> Result<MicrophoneState, ControlError> {
-        let line = format!("MICROPHONE {volume}");
-        match self.request_line(Command::Microphone, &line).await? {
-            crate::types::Response::Microphone(v) => Ok(v),
-            _ => unreachable!("microphone command answered by non-microphone response"),
-        }
-    }
-
     /// Check that the control interface answers.
     pub async fn ping(&self) -> Result<(), ControlError> {
         self.request(Command::Ping).await.map(|_| ())
     }
 
     async fn request(&self, command: Command) -> Result<crate::types::Response, ControlError> {
-        self.request_line(command, command.as_str()).await
-    }
-
-    async fn request_line(
-        &self,
-        command: Command,
-        line: &str,
-    ) -> Result<crate::types::Response, ControlError> {
         let mut guard = self.inner.lock().await;
         if guard.is_none() {
             connect_locked(&mut guard, &self.path, self.timeout_s).await?;
         }
-        let line = exchange_locked(&mut guard, line, self.timeout_s).await?;
+        let line = exchange_locked(&mut guard, command.as_str(), self.timeout_s).await?;
         parse_response(command, &line)
     }
 }

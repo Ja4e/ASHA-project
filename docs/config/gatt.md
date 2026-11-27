@@ -74,6 +74,40 @@ Secondary automatic characteristic UUID; also used by existing secondary reconne
 - **CLI:** `--gatt-volume-sec-id`
 - **Environment:** `ASHA_GATT_VOLUME_SEC_ID`
 
+### `GATT.MIC_VOLUME_ID`
+
+The microphone-volume characteristic UUID the original-design window's microphone sliders write (the reference C++ `EXTERNAL_VOLUME`): the left/primary device's slider writes the 0..255 byte here. A plain write (not a command-type write), dispatched off the GUI thread with the `GTK.GATT.WRITE_TIMEOUT` timeout; a device without the characteristic simply reports a failed write.
+
+**Default:**
+
+```json
+"f3f594f9-e210-48f3-85e2-4b0cf235a9d3"
+```
+
+**Values / validation:** UUID text (NUL-free); session restart required.
+
+- **Canonical name:** `BLUETOOTH.GATT.MIC_VOLUME_ID` (CLI `--bluetooth-gatt-mic-volume-id`, ENV `ASHA_BLUETOOTH_GATT_MIC_VOLUME_ID`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--gatt-mic-volume-id`
+- **Environment:** `ASHA_GATT_MIC_VOLUME_ID`
+- **Change class:** session_restart
+
+### `GATT.MIC_VOLUME_SEC_ID`
+
+The `GATT.MIC_VOLUME_ID` counterpart for the right/secondary device's microphone slider.
+
+**Default:**
+
+```json
+"f3f594f9-e210-48f3-85e2-4b0cf235a9d3"
+```
+
+**Values / validation:** UUID text (NUL-free); session restart required.
+
+- **Canonical name:** `BLUETOOTH.GATT.MIC_VOLUME_SEC_ID` (CLI `--bluetooth-gatt-mic-volume-sec-id`, ENV `ASHA_BLUETOOTH_GATT_MIC_VOLUME_SEC_ID`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--gatt-mic-volume-sec-id`
+- **Environment:** `ASHA_GATT_MIC_VOLUME_SEC_ID`
+- **Change class:** session_restart
+
 ### `GATT.VOLUME_SEC_VALUE`
 
 Secondary automatic hex write value; per-device/loudness selection can override on existing effective-volume paths. Nested GATT.Volume_Sec.Value has file-tier priority. Checked at preflight/bootstrap even when the ENV.GATT_VOLUME_OVERRIDE_KEY override replaces it; not stripped. Session restart.

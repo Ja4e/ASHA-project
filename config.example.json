@@ -674,6 +674,8 @@
                                 "VOLUME_ID": "00e4ca9e-ab14-41e4-8823-f9e70c7e91df",
                                 "VOLUME_SEC_ID": "00e4ca9e-ab14-41e4-8823-f9e70c7e91df"
                         },
+                        "MIC_VOLUME_ID": "f3f594f9-e210-48f3-85e2-4b0cf235a9d3",
+                        "MIC_VOLUME_SEC_ID": "f3f594f9-e210-48f3-85e2-4b0cf235a9d3",
                         "RETRY": {
                                 "VOLUME_DELAY_S": 0.5,
                                 "VOLUME_ENABLED": false,

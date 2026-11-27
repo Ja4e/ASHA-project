@@ -36,17 +36,4 @@ pub trait StreamControl: Send + Sync {
     /// This only starts the sequence; readiness is a later view with
     /// `STREAMING` and a larger generation.
     fn restart_stream(&self) -> RestartResult;
-
-    /// Apply one stream volume to every live side now (the `VOLUME`
-    /// command). The value is the ASHA int8 range -128..=0; the sink
-    /// clamps positive values to 0. The write is acknowledged by the
-    /// command response, not by the aid; callers confirm it with a
-    /// characteristic read.
-    fn set_volume(&self, volume: i8);
-
-    /// Apply one microphone volume (0..=255) to every live side now
-    /// (the `MICROPHONE` command). Aids without the External Volume
-    /// characteristic are skipped. Like `set_volume`, the response
-    /// acknowledges the sink's write, not the aid's.
-    fn set_microphone(&self, volume: u8);
 }

@@ -133,11 +133,6 @@ struct DeviceInner {
     /// `Config` statics default to -64, i.e. wire byte 0xC0.
     volume_left: i8,
     volume_right: i8,
-    /// The microphone (External Volume) values, one per ear
-    /// (`Side::m_microphone_volume`). 0..=255; persisted through the
-    /// shared config like the stream volumes.
-    microphone_left: u8,
-    microphone_right: u8,
     /// The shared sink configuration (the C++ `Config` statics). When
     /// Attached, every start re-reads the volumes from it exactly like
     /// `Side::Start`, so runtime `SetStreamVolume` updates are visible
@@ -222,8 +217,6 @@ impl Device {
                 due_stop_completions: Vec::new(),
                 volume_left: -64,
                 volume_right: -64,
-                microphone_left: 0,
-                microphone_right: 0,
                 config: None,
             }),
             cb: Mutex::new(None),
@@ -242,12 +235,6 @@ impl Device {
         let this = Self::new(name, gate);
         {
             let mut inner = this.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let (left_mic, right_mic) = {
-                let c = config.lock().unwrap_or_else(|e| e.into_inner());
-                (c.left_microphone, c.right_microphone)
-            };
-            inner.microphone_left = left_mic;
-            inner.microphone_right = right_mic;
             inner.config = Some(config);
         }
         this
@@ -560,37 +547,6 @@ impl Device {
                 e.transport.set_stream_volume(v);
             }
         }
-    }
-
-    /// `SetMicrophoneVolume(left, v)`: the External Volume
-    /// characteristic on the requested ear, persisted through the
-    /// shared config (0..=255). Returns whether any side accepted the
-    /// write; an aid without the characteristic reports `false` and
-    /// keeps its previous value (`Side::SetMicrophoneVolume`).
-    pub fn set_microphone_volume(&self, left: bool, v: u8) -> bool {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if left {
-            inner.microphone_left = v;
-        } else {
-            inner.microphone_right = v;
-        }
-        if let Some(c) = &inner.config {
-            let mut c = c.lock().unwrap_or_else(|e| e.into_inner());
-            let key = if left {
-                "left_microphone"
-            } else {
-                "right_microphone"
-            };
-            let _ = c.set_config_item(key, &v.to_string());
-        }
-        let mut written = false;
-        for e in &mut inner.sides {
-            let side_is_left = !is_right(e.transport.props());
-            if side_is_left == left && e.transport.set_microphone_volume(v) {
-                written = true;
-            }
-        }
-        written
     }
 
     // ------------------------------------------------------------------

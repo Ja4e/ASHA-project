@@ -61,15 +61,6 @@ impl WindowHost {
             WindowHost::Original(h) => h.destroy(),
         }
     }
-
-    /// Repaint the live window from its fed model (a confirmed runtime
-    /// control write). The legacy window refreshes through its own
-    /// event subscriptions; a closed original window stays closed.
-    pub fn refresh(&self) {
-        if let WindowHost::Original(h) = self {
-            h.refresh();
-        }
-    }
 }
 
 struct Devices {
@@ -298,16 +289,25 @@ impl Application {
         let devices = Arc::new(Devices {
             coordinator: Arc::clone(&self.coordinator),
         });
+        // The one GattWriter (the manual queue AND the original
+        // design's stream-volume sliders share it, so a slider write
+        // lands in the same volume persistence the manual trigger
+        // feeds).
+        let gatt_writer = Arc::new(Writer {
+            manager: Arc::clone(&self.manager_slot),
+            volume: Arc::clone(&self.volume_sync),
+        });
         let controller = Arc::new(ManualGattController::new(
             gatt_settings,
             gatt_texts,
-            Arc::new(Writer {
-                manager: Arc::clone(&self.manager_slot),
-                volume: Arc::clone(&self.volume_sync),
-            }),
+            Arc::clone(&gatt_writer) as Arc<dyn GattWriter>,
             Arc::clone(&devices) as Arc<dyn DeviceSource>,
             Arc::clone(&self.event_bus),
         ));
+        // The original design's slider write channels resolve the
+        // write target's dtype through the same device source.
+        let devices_for_stream = Arc::clone(&devices) as Arc<dyn DeviceSource>;
+        let devices_for_mic = Arc::clone(&devices) as Arc<dyn DeviceSource>;
         let services: Arc<dyn GuiServices> = Arc::new(Services {
             runtime: Arc::clone(&self.runtime),
             combiner: Arc::clone(&self.combiner),
@@ -350,26 +350,6 @@ impl Application {
             ))),
             asha_gui::GtkDesign::Original => {
                 let lifecycle = Arc::clone(&self.device_lifecycle);
-                let controls = super::gui_original::RuntimeControls::new(
-                    Arc::clone(&self.manager_slot),
-                    Arc::clone(&self.device_lifecycle),
-                    Arc::clone(&self.volume_sync),
-                    Arc::clone(&self.event_bus),
-                    Logger::new("GUI"),
-                    resolver,
-                );
-                let controls_volume = Arc::clone(&controls);
-                let controls_mic = Arc::clone(&controls);
-                let controls_rssi = Arc::clone(&controls);
-                let volume_actions = asha_gui::original::VolumeActions {
-                    commit: Arc::new(move |mac: String, value: i8| {
-                        controls_volume.commit_stream_volume(mac, value)
-                    }),
-                    commit_microphone: Arc::new(move |mac: String, value: u8| {
-                        controls_mic.commit_microphone(mac, value)
-                    }),
-                    commit_rssi: Arc::new(move |value: i64| controls_rssi.commit_rssi(value)),
-                };
                 // The window title follows the same GTK.WINDOW_TITLE
                 // the legacy window uses (the CLI --gtk-window-title
                 // lands there too); the C++ reference's title is the
@@ -416,12 +396,213 @@ impl Application {
                         },
                     )
                 });
+                // The slider write channels (the C++
+                // SetStreamVolume/SetMicrophoneVolume equivalents):
+                // the stream byte goes through the same GattWriter
+                // the manual queue uses (volume persistence
+                // included), the microphone byte is a plain manager
+                // write to the external-volume characteristic (it
+                // must NOT touch the volume sync). Both run on a
+                // short-lived worker thread — the GTK thread never
+                // blocks on a D-Bus write.
+                let throttle_ms = resolver
+                    .get(
+                        "GTK.ORIGINAL_VOLUME_THROTTLE_MS",
+                        asha_config::TypeHint::Int,
+                        None,
+                        None,
+                        None,
+                    )
+                    .as_i64()
+                    .unwrap_or(500)
+                    .clamp(0, 60_000) as u64;
+                let write_timeout = resolver
+                    .get(
+                        "GTK.GATT.WRITE_TIMEOUT",
+                        asha_config::TypeHint::Float,
+                        None,
+                        None,
+                        None,
+                    )
+                    .as_f64()
+                    .unwrap_or(4.0)
+                    .max(0.5);
+                let stream_primary = resolver
+                    .get(
+                        "GATT.VOLUME_ID",
+                        asha_config::TypeHint::Str,
+                        None,
+                        None,
+                        None,
+                    )
+                    .as_str()
+                    .unwrap_or("00e4ca9e-ab14-41e4-8823-f9e70c7e91df")
+                    .to_owned();
+                let stream_secondary = resolver
+                    .get(
+                        "GATT.VOLUME_SEC_ID",
+                        asha_config::TypeHint::Str,
+                        None,
+                        None,
+                        None,
+                    )
+                    .as_str()
+                    .unwrap_or("00e4ca9e-ab14-41e4-8823-f9e70c7e91df")
+                    .to_owned();
+                let mic_primary = resolver
+                    .get(
+                        "GATT.MIC_VOLUME_ID",
+                        asha_config::TypeHint::Str,
+                        None,
+                        None,
+                        None,
+                    )
+                    .as_str()
+                    .unwrap_or("f3f594f9-e210-48f3-85e2-4b0cf235a9d3")
+                    .to_owned();
+                let mic_secondary = resolver
+                    .get(
+                        "GATT.MIC_VOLUME_SEC_ID",
+                        asha_config::TypeHint::Str,
+                        None,
+                        None,
+                        None,
+                    )
+                    .as_str()
+                    .unwrap_or("f3f594f9-e210-48f3-85e2-4b0cf235a9d3")
+                    .to_owned();
+                let volume_logger = self.logger;
+                let lifecycle_for_stream = Arc::clone(&self.device_lifecycle);
+                let lifecycle_for_mic = Arc::clone(&self.device_lifecycle);
+                let writer_for_stream = Arc::clone(&gatt_writer);
+                let manager_for_mic = Arc::clone(&self.manager_slot);
+                let volume = asha_gui::original::VolumeActions {
+                    set_stream_volume: Arc::new(move |side, value| {
+                        let app_side = match side {
+                            asha_gui::original::VolumeSide::Left => {
+                                crate::app::device_lifecycle::Side::Left
+                            }
+                            asha_gui::original::VolumeSide::Right => {
+                                crate::app::device_lifecycle::Side::Right
+                            }
+                        };
+                        let reg = lifecycle_for_stream.lock().unwrap();
+                        let Some(mac) = super::gui_original::side_mac(&reg, app_side) else {
+                            volume_logger.debug(&format!(
+                                "[GUI] {app_side:?} stream-volume write skipped: no device on that side"
+                            ));
+                            return;
+                        };
+                        let uuid = devices_for_stream
+                            .connected()
+                            .into_iter()
+                            .find(|d| d.mac == mac)
+                            .map(|d| {
+                                if d.dtype == "secondary" {
+                                    stream_secondary.clone()
+                                } else {
+                                    stream_primary.clone()
+                                }
+                            })
+                            .unwrap_or_else(|| stream_primary.clone());
+                        drop(reg);
+                        let writer = Arc::clone(&writer_for_stream);
+                        let logger = volume_logger;
+                        let _ = std::thread::Builder::new()
+                            .name("gtk-original-volume".to_owned())
+                            .spawn(move || {
+                                // The C++ writes the two's-complement
+                                // byte to the ASHA volume
+                                // characteristic (type "command").
+                                let hex = format!("0x{:02x}", (value as i8) as u8);
+                                match writer.write_manual_characteristic(
+                                    &mac,
+                                    &uuid,
+                                    &hex,
+                                    write_timeout,
+                                ) {
+                                    Ok(true) => logger.info(&format!(
+                                        "[GUI] stream volume {value} written to {mac}"
+                                    )),
+                                    Ok(false) => logger.warn(&format!(
+                                        "[GUI] stream volume write to {mac} not confirmed"
+                                    )),
+                                    Err(e) => logger.warn(&format!(
+                                        "[GUI] stream volume write to {mac} failed: {e}"
+                                    )),
+                                }
+                            });
+                    }),
+                    set_microphone_volume: Arc::new(move |side, value| {
+                        let app_side = match side {
+                            asha_gui::original::VolumeSide::Left => {
+                                crate::app::device_lifecycle::Side::Left
+                            }
+                            asha_gui::original::VolumeSide::Right => {
+                                crate::app::device_lifecycle::Side::Right
+                            }
+                        };
+                        let reg = lifecycle_for_mic.lock().unwrap();
+                        let Some(mac) = super::gui_original::side_mac(&reg, app_side) else {
+                            volume_logger.debug(&format!(
+                                "[GUI] {app_side:?} microphone write skipped: no device on that side"
+                            ));
+                            return;
+                        };
+                        let uuid = devices_for_mic
+                            .connected()
+                            .into_iter()
+                            .find(|d| d.mac == mac)
+                            .map(|d| {
+                                if d.dtype == "secondary" {
+                                    mic_secondary.clone()
+                                } else {
+                                    mic_primary.clone()
+                                }
+                            })
+                            .unwrap_or_else(|| mic_primary.clone());
+                        drop(reg);
+                        let manager_slot = Arc::clone(&manager_for_mic);
+                        let logger = volume_logger;
+                        let _ = std::thread::Builder::new()
+                            .name("gtk-original-mic".to_owned())
+                            .spawn(move || {
+                                // The C++ writes the plain byte to the
+                                // external-volume characteristic.
+                                let byte = value.clamp(0, 255) as u8;
+                                let manager = manager_slot.lock().unwrap().clone();
+                                let Some(manager) = manager else {
+                                    logger.warn(
+                                        "[GUI] microphone write skipped: Bluetooth manager not running",
+                                    );
+                                    return;
+                                };
+                                match manager.write_characteristic(
+                                    &mac,
+                                    &uuid,
+                                    &[byte],
+                                    false,
+                                    Some(write_timeout),
+                                ) {
+                                    asha_bluetooth::gatt::WriteResult::Confirmed => {
+                                        logger.info(&format!(
+                                            "[GUI] microphone volume {byte} written to {mac}"
+                                        ))
+                                    }
+                                    result => logger.warn(&format!(
+                                        "[GUI] microphone write to {mac} not confirmed ({result:?})"
+                                    )),
+                                }
+                            });
+                    }),
+                };
                 WindowHost::Original(Arc::new(asha_gui::original::OriginalHost::new(
                     asha_gui::original::OriginalHostConfig {
                         title,
                         model_feed: Arc::new(move || super::gui_original::feed_model(&lifecycle)),
                         latency,
-                        volume: Some(volume_actions),
+                        volume: Some(volume),
+                        volume_throttle_ms: throttle_ms,
                     },
                 )))
             }
@@ -456,17 +637,10 @@ impl Application {
                     }
                 });
         });
-        // The original window repaints from the fed model after any
-        // runtime control commit (the confirmed value, or the observed
-        // value after a mismatch).
-        let host_for_refresh = host.clone();
-        let refresh = self.event_bus.subscribe("OriginalRefreshRequested", move |_| {
-            host_for_refresh.refresh();
-        });
         Ok(GuiRuntime {
             host,
             controller,
-            _subscriptions: vec![trigger, reopen, refresh],
+            _subscriptions: vec![trigger, reopen],
         })
     }
 

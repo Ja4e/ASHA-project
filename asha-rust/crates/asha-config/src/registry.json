@@ -690,6 +690,8 @@
       "VOLUME_ID": "00e4ca9e-ab14-41e4-8823-f9e70c7e91df",
       "VOLUME_VALUE": "0xff",
       "VOLUME_SEC_ID": "00e4ca9e-ab14-41e4-8823-f9e70c7e91df",
+      "MIC_VOLUME_SEC_ID": "f3f594f9-e210-48f3-85e2-4b0cf235a9d3",
+      "MIC_VOLUME_ID": "f3f594f9-e210-48f3-85e2-4b0cf235a9d3",
       "VOLUME_SEC_VALUE": "0xff",
       "TRIGGER_MODE": "increment",
       "TRIGGER_DURATION": 0.3,
@@ -1681,7 +1683,9 @@
     "GTK.DESIGN": "UI.APPLICATION.DESIGN",
     "GTK.ORIGINAL_VOLUME_THROTTLE_MS": "UI.GTK.ORIGINAL_VOLUME_THROTTLE_MS",
     "APP.DEVICE_LIFECYCLE_LOG": "LOGGING.DIAGNOSTICS.DEVICE_LIFECYCLE",
-    "GTK.SHOW_LATENCY_CONTROLS": "UI.GTK.SHOW_LATENCY_CONTROLS"
+    "GTK.SHOW_LATENCY_CONTROLS": "UI.GTK.SHOW_LATENCY_CONTROLS",
+    "GATT.MIC_VOLUME_ID": "BLUETOOTH.GATT.MIC_VOLUME_ID",
+    "GATT.MIC_VOLUME_SEC_ID": "BLUETOOTH.GATT.MIC_VOLUME_SEC_ID"
   },
   "pinned_change_class": {
     "APP.ALLOW_MAC_REPLACEMENT": "session_restart",
@@ -2383,7 +2387,9 @@
     "GTK.DESIGN": "live",
     "GTK.ORIGINAL_VOLUME_THROTTLE_MS": "live",
     "APP.DEVICE_LIFECYCLE_LOG": "live",
-    "GTK.SHOW_LATENCY_CONTROLS": "session_restart"
+    "GTK.SHOW_LATENCY_CONTROLS": "session_restart",
+    "GATT.MIC_VOLUME_ID": "session_restart",
+    "GATT.MIC_VOLUME_SEC_ID": "session_restart"
   },
   "status": {
     "APP.DEFAULT_RETRY_INTERVAL": "reserved",
@@ -10238,6 +10244,36 @@
       "canonical_env_name": "ASHA_BLUETOOTH_GATT_CHARACTERISTIC_VOLUME_SEC_ID"
     },
     {
+      "key": "GATT.MIC_VOLUME_SEC_ID",
+      "default": "f3f594f9-e210-48f3-85e2-4b0cf235a9d3",
+      "source_keys": [
+        "BLUETOOTH.GATT.MIC_VOLUME_SEC_ID",
+        "GATT.MIC_VOLUME_SEC_ID"
+      ],
+      "cli_dest": "gatt_mic_volume_sec_id",
+      "cli_flag": "--gatt-mic-volume-sec-id",
+      "env_name": "ASHA_GATT_MIC_VOLUME_SEC_ID",
+      "canonical_key": "BLUETOOTH.GATT.MIC_VOLUME_SEC_ID",
+      "canonical_cli_dest": "bluetooth_gatt_mic_volume_sec_id",
+      "canonical_cli_flag": "--bluetooth-gatt-mic-volume-sec-id",
+      "canonical_env_name": "ASHA_BLUETOOTH_GATT_MIC_VOLUME_SEC_ID"
+    },
+    {
+      "key": "GATT.MIC_VOLUME_ID",
+      "default": "f3f594f9-e210-48f3-85e2-4b0cf235a9d3",
+      "source_keys": [
+        "BLUETOOTH.GATT.MIC_VOLUME_ID",
+        "GATT.MIC_VOLUME_ID"
+      ],
+      "cli_dest": "gatt_mic_volume_id",
+      "cli_flag": "--gatt-mic-volume-id",
+      "env_name": "ASHA_GATT_MIC_VOLUME_ID",
+      "canonical_key": "BLUETOOTH.GATT.MIC_VOLUME_ID",
+      "canonical_cli_dest": "bluetooth_gatt_mic_volume_id",
+      "canonical_cli_flag": "--bluetooth-gatt-mic-volume-id",
+      "canonical_env_name": "ASHA_BLUETOOTH_GATT_MIC_VOLUME_ID"
+    },
+    {
       "key": "GATT.VOLUME_SEC_VALUE",
       "default": "0xff",
       "source_keys": [
@@ -16237,6 +16273,12 @@
     },
     "GTK.SHOW_LATENCY_CONTROLS": {
       "type": "bool"
+    },
+    "GATT.MIC_VOLUME_ID": {
+      "type": "str"
+    },
+    "GATT.MIC_VOLUME_SEC_ID": {
+      "type": "str"
     }
   },
   "int_strict_keys": [
