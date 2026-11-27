@@ -54,6 +54,7 @@
 //! applying the software gain FIRST, then dropping the hardware
 //! volumes (no branch can get louder during the transition).
 
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -91,21 +92,39 @@ impl BarrierMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VolumeMode {
     /// Probe both targets: hardware when both verify, software
-    /// otherwise (the default).
+    /// otherwise.
     Auto,
     /// Force identical hardware volume on both targets (fails if
     /// unverifiable).
     Hardware,
-    /// Force the identical branch software gain.
+    /// Force the identical branch software gain (the inactive
+    /// hardware stage is set to its maximum).
     Software,
+    /// the desktop owns the volume: the application observes the
+    /// default sink (never writes it), mirrors its linear volume to
+    /// every additional shared output, keeps the software gain at
+    /// unity and exposes the observed level read-only. No software
+    /// attenuation fallback exists in this mode.
+    System,
 }
 
 impl VolumeMode {
+    /// The u8 round trip for the atomic runtime mode.
+    pub fn from_u8(bits: u8) -> Self {
+        match bits {
+            1 => VolumeMode::Hardware,
+            2 => VolumeMode::Software,
+            3 => VolumeMode::System,
+            _ => VolumeMode::Auto,
+        }
+    }
+
     pub fn resolve(value: &str) -> Option<Self> {
         match value {
             "auto" => Some(VolumeMode::Auto),
             "hardware" => Some(VolumeMode::Hardware),
             "software" => Some(VolumeMode::Software),
+            "system" => Some(VolumeMode::System),
             _ => None,
         }
     }
@@ -130,10 +149,17 @@ pub enum VolumeMechanism {
 /// The controller's current status (the GUI reads this).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutputVolumeStatus {
-    /// The last applied logical percent.
+    /// The last applied logical percent (in system mode: the OBSERVED
+    /// effective percent, converted to the pulse cubic display scale
+    /// — never a linear amplitude shown as a percentage).
     pub percent: u32,
     /// The mechanism the last apply used.
     pub mechanism: VolumeMechanism,
+    /// True when the desktop owns the volume: the GUI's Output slider is a
+    /// READ-ONLY display and cannot issue competing writes.
+    pub read_only: bool,
+    /// The observed mute state (system mode; None = not observed).
+    pub observed_muted: Option<bool>,
 }
 
 /// The barrier's observable state.
@@ -399,7 +425,9 @@ impl CombinedOutputBarrier {
 /// The physical-output volume controller: one logical percent, the
 /// hw/sw decision, and the safe hw→sw transition.
 pub struct OutputVolumeController {
-    mode: VolumeMode,
+    /// The runtime-changeable mode (u8 bits of `VolumeMode`; see
+    /// `set_mode` for the transactional transition).
+    mode: AtomicU8,
     make_backend: Factory,
     /// The current resolved targets (the wiring refreshes them).
     targets: Mutex<Vec<String>>,
@@ -409,12 +437,173 @@ pub struct OutputVolumeController {
     legacy_noted: Mutex<bool>,
 }
 
+/// One system-authority observation: what the default sink carries and
+/// how the mirroring to the additional shared outputs went.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SystemVolumeSnapshot {
+    /// The observed default sink's name.
+    pub default_sink: Option<String>,
+    /// The observation itself (linear + mute + hardware flag).
+    pub observation: Option<asha_audio::routing::SinkObservation>,
+    /// The effective percent on the PULSE CUBIC display scale (what
+    /// the desktop's own slider would show for this linear).
+    pub cubic_percent: Option<u32>,
+    /// Per-additional-target mirror outcome (Ok = the linear + mute
+    /// were applied and verified; Err = the target is reported
+    /// unsupported — never a silent software fallback).
+    pub mirrors: Vec<(String, Result<(), String>)>,
+}
+
+/// The system-mode volume authority: OBSERVES the default sink (never
+/// writes it), mirrors its effective linear volume and mute state to
+/// every additional shared physical output, and keeps the
+/// application's own software gain at unity. Event-driven by the
+/// caller (the pulse event loop pokes `observe_and_mirror` on sink
+/// change/server-change events; epoch-guarded so a stale observation
+/// cannot overwrite a newer one after a target change).
+pub struct SystemVolumeAuthority {
+    make_backend: Factory,
+    logger: Logger,
+    state: Mutex<SystemAuthorityState>,
+}
+
+#[derive(Debug)]
+struct SystemAuthorityState {
+    /// Bumped by every target-set change; an observation taken under
+    /// an older epoch is discarded.
+    epoch: u64,
+    targets: Vec<String>,
+    last: Option<SystemVolumeSnapshot>,
+    /// Whether the branch unity gain was (re-)enforced for the
+    /// current epoch.
+    unity_epoch: u64,
+}
+
+impl SystemVolumeAuthority {
+    pub fn new(make_backend: Factory, logger: Logger) -> Arc<Self> {
+        Arc::new(SystemVolumeAuthority {
+            make_backend,
+            logger,
+            state: Mutex::new(SystemAuthorityState {
+                epoch: 0,
+                targets: Vec::new(),
+                last: None,
+                unity_epoch: u64::MAX,
+            }),
+        })
+    }
+
+    /// The wiring refreshes the shared-output targets; every change
+    /// bumps the epoch (stale in-flight observations are dropped).
+    pub fn set_targets(&self, targets: Vec<String>) {
+        let mut st = self.state.lock().unwrap();
+        st.epoch += 1;
+        st.targets = targets;
+    }
+
+    /// The epoch (the caller guards async results with it).
+    pub fn epoch(&self) -> u64 {
+        self.state.lock().unwrap().epoch
+    }
+
+    /// The last observation (the GUI's read model).
+    pub fn snapshot(&self) -> Option<SystemVolumeSnapshot> {
+        self.state.lock().unwrap().last.clone()
+    }
+
+    /// One observation-and-mirror pass. Runs OFF the GUI and OFF the
+    /// real-time audio threads (the caller's worker). Reads the
+    /// default sink's effective state, mirrors the LINEAR value (no
+    /// percentage conversion — the same number the node carries) and
+    /// the mute flag to every additional shared output, and enforces
+    /// the branch software gain at unity once per epoch.
+    pub fn observe_and_mirror(&self) -> Option<SystemVolumeSnapshot> {
+        let (epoch, targets) = {
+            let st = self.state.lock().unwrap();
+            (st.epoch, st.targets.clone())
+        };
+        let snapshot = self.observe_inner(epoch, &targets)?;
+        let mut st = self.state.lock().unwrap();
+        // A target-set change raced us: the observation is stale.
+        if st.epoch != epoch {
+            self.logger
+                .debug("[system-VOLUME] stale observation dropped (targets changed)");
+            return None;
+        }
+        st.last = Some(snapshot.clone());
+        Some(snapshot)
+    }
+
+    fn observe_inner(&self, epoch: u64, targets: &[String]) -> Option<SystemVolumeSnapshot> {
+        let mut backend = (self.make_backend)();
+        // The software gain stays at unity — enforced once per epoch
+        // (the branches are re-materialized per routing start).
+        {
+            let mut st = self.state.lock().unwrap();
+            if st.unity_epoch != epoch {
+                st.unity_epoch = epoch;
+                drop(st);
+                if let Err(e) = backend.set_branch_volume(1.0) {
+                    // The legacy backend has no branch gain: its only
+                    // surface IS the sink volume, which the mirror
+                    // writes cover. Not a software fallback.
+                    self.logger.debug(&format!(
+                        "[system-VOLUME] branch unity not enforceable on this backend ({e})"
+                    ));
+                }
+            }
+        }
+        let default_sink = backend.default_sink().ok().flatten();
+        let observation = match &default_sink {
+            Some(name) => backend.observe_sink(name).ok().flatten(),
+            None => None,
+        };
+        let mut mirrors = Vec::new();
+        if let Some(obs) = observation.as_ref() {
+            // Mirror to every ADDITIONAL shared output (the default
+            // sink itself is the authority — never written).
+            for target in targets {
+                if Some(target) == default_sink.as_ref() {
+                    continue;
+                }
+                let volume = backend.set_sink_volume_linear(target, obs.linear);
+                let mute = backend.set_sink_mute(target, obs.muted);
+                let combined = match (volume, mute) {
+                    (Ok(()), Ok(())) => Ok(()),
+                    (Err(e), _) | (_, Err(e)) => Err(e),
+                };
+                if let Err(e) = &combined {
+                    // Reported explicitly; NOT a software-attenuation
+                    // fallback.
+                    self.logger.warn(&format!(
+                        "[system-VOLUME] mirror to {target} failed: {e} — the output is                          reported unsupported for hardware volume mirroring"
+                    ));
+                }
+                mirrors.push((target.clone(), combined));
+            }
+        }
+        let cubic_percent = observation
+            .as_ref()
+            .map(|o| asha_audio::routing::linear_to_cubic_percent(o.linear));
+        Some(SystemVolumeSnapshot {
+            default_sink,
+            observation,
+            cubic_percent,
+            mirrors,
+        })
+    }
+}
+
 #[derive(Debug)]
 struct VolumeState {
     percent: u32,
     mechanism: VolumeMechanism,
     /// The cached probe (invalidated on restart / re-materialization).
     probe: Option<VolumeProbeReport>,
+    /// The last system observation snapshot (System mode only): the
+    /// authority's read, kept so `status()` answers without a bus
+    /// round trip.
+    system: Option<SystemVolumeSnapshot>,
 }
 
 impl OutputVolumeController {
@@ -445,13 +634,14 @@ impl OutputVolumeController {
             .unwrap_or(100)
             .clamp(0, 150) as u32;
         Arc::new(OutputVolumeController {
-            mode,
+            mode: AtomicU8::new(mode as u8),
             make_backend,
             targets: Mutex::new(Vec::new()),
             state: Mutex::new(VolumeState {
                 percent,
                 mechanism: VolumeMechanism::SoftwareBoth,
                 probe: None,
+                system: None,
             }),
             logger,
             legacy_noted: Mutex::new(false),
@@ -462,13 +652,14 @@ impl OutputVolumeController {
     /// no resolver).
     pub fn for_tests(mode: VolumeMode, make_backend: Factory, logger: Logger) -> Arc<Self> {
         Arc::new(OutputVolumeController {
-            mode,
+            mode: AtomicU8::new(mode as u8),
             make_backend,
             targets: Mutex::new(Vec::new()),
             state: Mutex::new(VolumeState {
                 percent: 100,
                 mechanism: VolumeMechanism::SoftwareBoth,
                 probe: None,
+                system: None,
             }),
             logger,
             legacy_noted: Mutex::new(false),
@@ -484,31 +675,158 @@ impl OutputVolumeController {
     /// The last status (the GUI view).
     pub fn status(&self) -> OutputVolumeStatus {
         let st = self.state.lock().unwrap();
+        let mode = self.mode();
         OutputVolumeStatus {
             percent: st.percent,
             mechanism: st.mechanism.clone(),
+            read_only: mode == VolumeMode::System,
+            observed_muted: st
+                .system
+                .as_ref()
+                .and_then(|g| g.observation.as_ref().map(|o| o.muted)),
         }
     }
 
     /// Apply one logical percent (0..=100; >100 = amplification, the
     /// pactl level). Off the GUI thread (the caller's worker).
     pub fn apply(&self, percent: u32) -> OutputVolumeStatus {
+        if self.mode() == VolumeMode::System {
+            // the desktop owns the physical volume in this mode: the
+            // application never writes it (the GUI's slider is
+            // read-only; an automation path that still calls apply is
+            // refused loudly rather than silently competing).
+            let st = self.state.lock().unwrap();
+            return OutputVolumeStatus {
+                percent: st.percent,
+                mechanism: VolumeMechanism::Failed(
+                    "the desktop owns the output volume (AUDIO.OUTPUT_VOLUME_MODE=system); the                      application does not write it"
+                        .into(),
+                ),
+                read_only: true,
+                observed_muted: st
+                    .system
+                    .as_ref()
+                    .and_then(|g| g.observation.as_ref().map(|o| o.muted)),
+            };
+        }
         let percent = percent.min(150);
         let targets = self.targets.lock().unwrap().clone();
         let mechanism = self.apply_inner(percent, &targets);
         let mut st = self.state.lock().unwrap();
         st.percent = percent;
         st.mechanism = mechanism.clone();
-        OutputVolumeStatus { percent, mechanism }
+        OutputVolumeStatus {
+            percent,
+            mechanism,
+            read_only: false,
+            observed_muted: None,
+        }
+    }
+
+    /// Record a system observation into the status view (the authority
+    /// calls this after every `observe_and_mirror`): the observed
+    /// cubic percent becomes the status percent — the GUI shows what
+    /// system actually set, never a stale requested value.
+    pub fn note_system_observation(&self, snapshot: &SystemVolumeSnapshot) {
+        let mut st = self.state.lock().unwrap();
+        st.system = Some(snapshot.clone());
+        if let Some(percent) = snapshot.cubic_percent {
+            st.percent = percent;
+        }
+    }
+
+    /// Transition the volume-control mode at RUNTIME, transactionally:
+    /// validate every participating device first (hardware requires
+    /// the verified probe on ALL targets), prepare the inactive
+    /// stage, apply, and only commit the new mode when the whole
+    /// transition reached a consistent state — otherwise the previous
+    /// mode and volume are restored and the failure is returned.
+    pub fn set_mode(&self, new_mode: VolumeMode) -> Result<OutputVolumeStatus, String> {
+        if new_mode == self.mode() {
+            return Ok(self.status());
+        }
+        let targets = self.targets.lock().unwrap().clone();
+        if targets.is_empty() {
+            return Err("no physical output targets resolved".into());
+        }
+        let mut backend = (self.make_backend)();
+        if new_mode == VolumeMode::Hardware {
+            // Validation BEFORE any change: every target must carry a
+            // verified hardware surface. One unsupported device fails
+            // the whole transition (mixed modes are never created).
+            let probe = backend
+                .probe_output_volume(&targets)
+                .map_err(|e| format!("the volume probe failed: {e}"))?;
+            let unsupported: Vec<String> = probe
+                .targets
+                .iter()
+                .filter(|t| !(t.node_verified && t.hardware))
+                .map(|t| t.target.clone())
+                .collect();
+            if !unsupported.is_empty() {
+                return Err(format!(
+                    "hardware volume is not verified on {} (all shared devices must \
+                     support it; the mode is not applied)",
+                    unsupported.join(", ")
+                ));
+            }
+        }
+        let previous_percent = self.state.lock().unwrap().percent;
+        // The transition applies the LAST volume under the NEW mode;
+        // only a fully consistent result commits the mode — a failure
+        // rolls back to the previous mode's volume state.
+        let mechanism = self.apply_with(new_mode, previous_percent, &targets);
+        if matches!(mechanism, VolumeMechanism::Failed(_)) {
+            let rollback = self.apply_with(self.mode(), previous_percent, &targets);
+            self.logger.warn(&format!(
+                "[OUTPUT-VOLUME] mode transition to {new_mode:?} failed ({mechanism:?}); \
+                 rolled back to {:?} ({rollback:?})",
+                self.mode()
+            ));
+            return Err(format!(
+                "the transition failed and was rolled back: {mechanism:?}"
+            ));
+        }
+        // Commit: the state now describes the NEW mode's consistent
+        // state; the probe cache belongs to the old mode and is
+        // dropped.
+        {
+            let mut st = self.state.lock().unwrap();
+            st.mechanism = mechanism.clone();
+            st.percent = previous_percent;
+            st.probe = None;
+        }
+        self.mode.store(new_mode as u8, Ordering::Relaxed);
+        self.logger.info(&format!(
+            "[OUTPUT-VOLUME] volume-control mode transitioned to {new_mode:?}"
+        ));
+        Ok(OutputVolumeStatus {
+            percent: previous_percent,
+            mechanism,
+            read_only: new_mode == VolumeMode::System,
+            observed_muted: None,
+        })
+    }
+
+    /// The controller's mode (read-only view).
+    pub fn mode(&self) -> VolumeMode {
+        VolumeMode::from_u8(self.mode.load(Ordering::Relaxed))
     }
 
     fn apply_inner(&self, percent: u32, targets: &[String]) -> VolumeMechanism {
+        self.apply_with(self.mode(), percent, targets)
+    }
+
+    /// The application step, parameterised by the mode (the
+    /// transactional transition applies under the CANDIDATE mode
+    /// before committing it).
+    fn apply_with(&self, mode: VolumeMode, percent: u32, targets: &[String]) -> VolumeMechanism {
         if targets.is_empty() {
             return VolumeMechanism::Failed("no physical output targets resolved".into());
         }
         let mut backend = (self.make_backend)();
         let linear = asha_audio::routing::percent_to_linear(percent);
-        match self.mode {
+        match mode {
             VolumeMode::Hardware => self.apply_hardware(&mut *backend, targets, linear, percent),
             VolumeMode::Software => self.apply_software(&mut *backend, targets, linear),
             VolumeMode::Auto => {
@@ -519,6 +837,9 @@ impl OutputVolumeController {
                     self.apply_software(&mut *backend, targets, linear)
                 }
             }
+            VolumeMode::System => VolumeMechanism::Failed(
+                "the desktop owns the output volume; the application does not write it".into(),
+            ),
         }
     }
 
@@ -551,6 +872,18 @@ impl OutputVolumeController {
         linear: f32,
         percent: u32,
     ) -> VolumeMechanism {
+        // The INACTIVE stage first: the branch software gain goes to
+        // UNITY (1.0, 0 dB) so hardware mode never stacks a software
+        // attenuation on top of the mixer level. A branch-gain-capable
+        // backend that fails here is reported (the native path's
+        // in-process gain cannot fail silently).
+        if let Err(e) = backend.set_branch_volume(1.0) {
+            // The legacy backend has no branch gain — its sink-volume
+            // path IS the surface; nothing to neutralise.
+            self.logger.debug(&format!(
+                "[OUTPUT-VOLUME] branch unity not enforceable on this backend ({e})"
+            ));
+        }
         let mut failures = Vec::new();
         for target in targets {
             if let Err(e) = backend.set_sink_volume_percent(target, percent) {
@@ -587,6 +920,27 @@ impl OutputVolumeController {
     ) -> VolumeMechanism {
         match backend.set_branch_volume(linear) {
             Ok(()) => {
+                // The INACTIVE stage: the physical targets' node volume
+                // goes to its MAXIMUM (100%), so software mode never
+                // double-attenuates through a leftover hardware level.
+                // GAIN FIRST, then the node maximum: raising a node
+                // volume before the new gain lands could only make the
+                // output louder than either the old or the new level.
+                // Failures are REPORTED (never silently ignored), but
+                // the active stage (the gain) already governs the
+                // audible level, so the apply still succeeds.
+                let mut max_failures = Vec::new();
+                for target in targets {
+                    if let Err(e) = backend.set_sink_volume_percent(target, 100) {
+                        max_failures.push(format!("{target}: {e}"));
+                    }
+                }
+                if !max_failures.is_empty() {
+                    self.logger.warn(&format!(
+                        "[OUTPUT-VOLUME] hardware-stage maximum enforcement failed ({}) —                          the software gain governs, but a leftover hardware level may                          double-attenuate",
+                        max_failures.join("; ")
+                    ));
+                }
                 self.logger.info(&format!(
                     "[OUTPUT-VOLUME] software gain {linear:.3} applied identically to both branches"
                 ));

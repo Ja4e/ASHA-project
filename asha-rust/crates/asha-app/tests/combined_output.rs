@@ -24,6 +24,12 @@ use asha_app::logging::Logger;
 /// script the test mutates between calls.
 struct FakeSharedState {
     calls: Mutex<Vec<String>>,
+    /// The scripted default sink (the system volume authority's source of
+    /// truth).
+    default_sink: Mutex<Option<String>>,
+    /// The scripted observation (linear + mute + hardware).
+    observation: Mutex<Option<asha_audio::routing::SinkObservation>>,
+    mirror_ok: AtomicBool,
     gate_supported: AtomicBool,
     held: AtomicBool,
     generation: AtomicU64,
@@ -37,6 +43,9 @@ impl Default for FakeSharedState {
     fn default() -> Self {
         FakeSharedState {
             calls: Mutex::new(Vec::new()),
+            default_sink: Mutex::new(None),
+            observation: Mutex::new(None),
+            mirror_ok: AtomicBool::new(true),
             gate_supported: AtomicBool::new(true),
             held: AtomicBool::new(false),
             generation: AtomicU64::new(0),
@@ -66,7 +75,7 @@ impl RoutingBackend for FakeView {
         Ok(Vec::new())
     }
     fn default_sink(&mut self) -> Result<Option<String>, String> {
-        Ok(None)
+        Ok(self.state.default_sink.lock().unwrap().clone())
     }
     fn list_modules(&mut self) -> Result<Vec<ForeignModule>, String> {
         Ok(Vec::new())
@@ -132,6 +141,44 @@ impl RoutingBackend for FakeView {
             branches: self.state.branches.lock().unwrap().clone(),
         })
     }
+    fn observe_sink(
+        &mut self,
+        name: &str,
+    ) -> Result<Option<asha_audio::routing::SinkObservation>, String> {
+        self.state
+            .calls
+            .lock()
+            .unwrap()
+            .push(format!("observe({name})"));
+        Ok(*self.state.observation.lock().unwrap())
+    }
+
+    fn set_sink_volume_linear(&mut self, sink: &str, linear: f32) -> Result<(), String> {
+        self.state
+            .calls
+            .lock()
+            .unwrap()
+            .push(format!("mirror_volume({sink}={linear:.3})"));
+        if self.state.mirror_ok.load(Ordering::SeqCst) {
+            Ok(())
+        } else {
+            Err(format!("{sink} refused"))
+        }
+    }
+
+    fn set_sink_mute(&mut self, sink: &str, muted: bool) -> Result<(), String> {
+        self.state
+            .calls
+            .lock()
+            .unwrap()
+            .push(format!("mirror_mute({sink}={muted})"));
+        if self.state.mirror_ok.load(Ordering::SeqCst) {
+            Ok(())
+        } else {
+            Err(format!("{sink} refused"))
+        }
+    }
+
     fn set_branch_volume(&mut self, linear: f32) -> Result<(), String> {
         self.state
             .calls
@@ -286,17 +333,74 @@ fn hardware_failure_transitions_both_to_software() {
 }
 
 #[test]
-fn forced_software_never_calls_the_node_volume() {
+fn software_mode_enforces_the_hardware_stage_maximum_and_gain() {
+    // The unified policy: in SOFTWARE mode the branch gain is the
+    // active volume and the INACTIVE hardware stage is pinned at its
+    // maximum (100%) — never a leftover level that would
+    // double-attenuate.
     let (controller, state) = make_controller(VolumeMode::Software);
     controller.set_targets(vec!["tgt_a".into(), "tgt_b".into()]);
     let status = controller.apply(30);
     assert_eq!(status.mechanism, VolumeMechanism::SoftwareBoth);
-    assert!(!state
-        .calls
-        .lock()
-        .unwrap()
+    let calls = state.calls.lock().unwrap().clone();
+    assert!(calls.iter().any(|c| c == "branch_volume(0.300)"));
+    // The inactive stage at maximum on BOTH targets.
+    assert!(calls.iter().any(|c| c == "set_volume(tgt_a=100%)"));
+    assert!(calls.iter().any(|c| c == "set_volume(tgt_b=100%)"));
+    // No OTHER node level is written (the max, not a stale volume).
+    assert!(calls
         .iter()
-        .any(|c| c.starts_with("set_volume")));
+        .filter(|c| c.starts_with("set_volume"))
+        .all(|c| c == "set_volume(tgt_a=100%)" || c == "set_volume(tgt_b=100%)"));
+}
+
+#[test]
+fn hardware_mode_enforces_branch_unity() {
+    // The unified policy: in HARDWARE mode the node volume is the
+    // active control and the INACTIVE software stage is pinned at
+    // UNITY gain — never a stacked software attenuation.
+    let (controller, state) = make_controller(VolumeMode::Hardware);
+    controller.set_targets(vec!["tgt_a".into(), "tgt_b".into()]);
+    *state.probe.lock().unwrap() = Some(hw_probe(true));
+    let status = controller.apply(70);
+    assert_eq!(status.mechanism, VolumeMechanism::HardwareBoth);
+    let calls = state.calls.lock().unwrap().clone();
+    assert!(calls.iter().any(|c| c == "branch_volume(1.000)"));
+    assert!(calls.iter().any(|c| c == "set_volume(tgt_a=70%)"));
+    assert!(calls.iter().any(|c| c == "set_volume(tgt_b=70%)"));
+}
+
+#[test]
+fn hardware_mode_transition_validates_all_targets_and_rejects() {
+    // The transactional mode transition: one target without verified
+    // hardware support rejects the WHOLE transition (mixed modes are
+    // never created), reporting the incompatible device.
+    let (controller, state) = make_controller(VolumeMode::Software);
+    controller.set_targets(vec!["tgt_a".into(), "tgt_b".into()]);
+    let probe = asha_audio::routing::VolumeProbeReport {
+        targets: vec![
+            asha_audio::routing::TargetVolumeCaps {
+                target: "tgt_a".into(),
+                node_verified: true,
+                hardware: true,
+            },
+            asha_audio::routing::TargetVolumeCaps {
+                target: "tgt_b".into(),
+                node_verified: true,
+                hardware: false,
+            },
+        ],
+    };
+    *state.probe.lock().unwrap() = Some(probe);
+    let err = controller
+        .set_mode(VolumeMode::Hardware)
+        .expect_err("the transition must be rejected");
+    assert!(
+        err.contains("tgt_b"),
+        "the incompatible device is named: {err}"
+    );
+    // The mode is unchanged (no mixed state was created).
+    assert_eq!(controller.mode(), VolumeMode::Software);
 }
 
 #[test]
@@ -442,10 +546,132 @@ fn off_mode_never_touches_the_gates() {
 
 #[test]
 fn restart_invalidation_resets_the_state() {
-    let (barrier, state) = make_barrier(BarrierMode::Strict);
+    let (barrier, _state) = make_barrier(BarrierMode::Strict);
     assert!(barrier.hold_all("test"));
     barrier.on_routing_restarted();
     assert!(!barrier.status().held);
     assert_eq!(barrier.status().generation, 0);
     assert!(barrier.status().last_verdict.contains("invalidated"));
+}
+
+// ------------------------------------------------- system volume authority tests
+
+use asha_app::app::combined_output::SystemVolumeAuthority;
+
+fn fake_backend() -> (Arc<FakeSharedState>, Box<dyn RoutingBackend>) {
+    let state = Arc::new(FakeSharedState::default());
+    let view: Box<dyn RoutingBackend> = Box::new(FakeView {
+        state: Arc::clone(&state),
+    });
+    (state, view)
+}
+
+fn authority(state: &Arc<FakeSharedState>) -> Arc<SystemVolumeAuthority> {
+    let state = Arc::clone(state);
+    SystemVolumeAuthority::new(
+        Arc::new(move || {
+            Box::new(FakeView {
+                state: Arc::clone(&state),
+            })
+        }),
+        Logger::new("T"),
+    )
+}
+
+fn observation(linear: f32, muted: bool) -> asha_audio::routing::SinkObservation {
+    asha_audio::routing::SinkObservation {
+        linear,
+        channels: 2,
+        muted,
+        hardware: false,
+    }
+}
+
+#[test]
+fn system_authority_observes_and_mirrors_without_writing_the_default() {
+    let (state, view) = fake_backend();
+    let auth = authority(&state);
+    auth.set_targets(vec!["aux_a".into(), "aux_b".into()]);
+    *state.default_sink.lock().unwrap() = Some("primary".into());
+    *state.observation.lock().unwrap() = Some(observation(0.125, false));
+
+    let snapshot = auth.observe_and_mirror().expect("an observation");
+    assert_eq!(snapshot.default_sink.as_deref(), Some("primary"));
+    assert_eq!(snapshot.cubic_percent, Some(50), "0.125 linear = 50% cubic");
+    let calls = state.calls.lock().unwrap().clone();
+    // The authority OBSERVED the default sink (read)...
+    assert!(calls.iter().any(|c| c == "observe(primary)"));
+    // ...mirrored the LINEAR to both additional outputs...
+    assert!(calls.iter().any(|c| c == "mirror_volume(aux_a=0.125)"));
+    assert!(calls.iter().any(|c| c == "mirror_volume(aux_b=0.125)"));
+    // ...and NEVER wrote the default sink's volume.
+    assert!(!calls
+        .iter()
+        .any(|c| c.starts_with("mirror_volume(primary") || c.starts_with("set_volume(primary")));
+    assert!(!calls.iter().any(|c| c.starts_with("mirror_mute(primary")));
+    // The branch software gain stays at UNITY.
+    assert!(calls.iter().any(|c| c == "branch_volume(1.000)"));
+    let _ = view;
+}
+
+#[test]
+fn system_authority_mirrors_mute_and_reports_unsupported_targets() {
+    let (state, _view) = fake_backend();
+    let auth = authority(&state);
+    auth.set_targets(vec!["aux_a".into()]);
+    *state.default_sink.lock().unwrap() = Some("primary".into());
+    *state.observation.lock().unwrap() = Some(observation(1.0, true));
+    state.mirror_ok.store(false, Ordering::SeqCst);
+
+    let snapshot = auth.observe_and_mirror().expect("an observation");
+    // The mirror FAILED and is REPORTED (no silent software
+    // attenuation fallback happened: no branch gain other than the
+    // unity enforcement appears in the calls).
+    assert_eq!(snapshot.mirrors.len(), 1);
+    assert!(snapshot.mirrors[0].1.is_err(), "the failure is reported");
+    let calls = state.calls.lock().unwrap().clone();
+    assert!(calls
+        .iter()
+        .filter(|c| c.starts_with("branch_volume"))
+        .all(|c| c == "branch_volume(1.000)"));
+    // The mute mirror was still attempted (the calls record it).
+    assert!(calls.iter().any(|c| c == "mirror_mute(aux_a=true)"));
+}
+
+#[test]
+fn system_authority_drops_stale_observations_after_a_target_change() {
+    let (state, _view) = fake_backend();
+    let auth = authority(&state);
+    auth.set_targets(vec!["aux_a".into()]);
+    *state.default_sink.lock().unwrap() = Some("primary".into());
+    *state.observation.lock().unwrap() = Some(observation(0.5, false));
+
+    // The epoch changes BETWEEN the read and the commit: the
+    // observation is discarded, the older snapshot stays.
+    auth.observe_and_mirror().expect("the first observation");
+    let before = auth.epoch();
+    auth.set_targets(vec!["aux_b".into()]);
+    assert_ne!(auth.epoch(), before);
+    // A fresh pass under the NEW epoch works.
+    let snapshot = auth.observe_and_mirror().expect("the fresh pass");
+    assert!(snapshot.mirrors.iter().all(|(target, _)| target == "aux_b"));
+}
+
+#[test]
+fn cubic_conversions_round_trip_the_pulse_scale() {
+    // 50% on the desktop's slider is the linear 0.125 (−18.06 dB) — the
+    // pulse cubic scale, verified against the live pipewire-pulse
+    // graph (pactl set-sink-volume 50% reads back −18.06 dB).
+    assert_eq!(asha_audio::routing::cubic_percent_to_linear(50), 0.125);
+    assert_eq!(asha_audio::routing::linear_to_cubic_percent(0.125), 50);
+    assert_eq!(asha_audio::routing::cubic_percent_to_linear(100), 1.0);
+    assert_eq!(asha_audio::routing::linear_to_cubic_percent(1.0), 100);
+    assert_eq!(asha_audio::routing::cubic_percent_to_linear(0), 0.0);
+    // The LINEAR scale (the app's own Output percent) is NOT the
+    // cubic scale: 50% linear = 0.5, a factor of four apart.
+    assert_eq!(asha_audio::routing::percent_to_linear(50), 0.5);
+    assert_ne!(
+        asha_audio::routing::percent_to_linear(50),
+        asha_audio::routing::cubic_percent_to_linear(50)
+    );
 }

@@ -88,6 +88,7 @@ fn sliders_write_per_side_and_control_and_coalesce() {
                 })
             },
         }),
+        combiner: None,
         volume_throttle_ms: THROTTLE_MS,
     });
 

@@ -18,14 +18,17 @@ use asha_config::registry::REGISTRY;
 
 #[test]
 fn options_count_is_pinned() {
+    // 708 = 705 + the combiner/sharing keys (AUDIO.COMBINER_ENABLED,
+    // AUDIO.SHARING_ENABLED, AUDIO.SHARING_COUNT — the restored Python
+    // design's live controls).
     // 705 = 699 (689 + the ten dual-device/routing/GUI keys) + the
     // three phase-80 recovery keys (ASHA.RESTART_SINK_ON_STREAMING_TRANSITION,
     // ASHA.RESTART_SINK_MIN_PAUSE_SECONDS, AUDIO.ROUTING_RECONCILE_INTERVAL)
     // + the three dual-output keys (AUDIO.DUAL_BARRIER,
     // AUDIO.OUTPUT_VOLUME_MODE, AUDIO.OUTPUT_VOLUME_DEFAULT). The
     // earlier 699 pins predated the phase-80 additions.
-    assert_eq!(REGISTRY.options.len(), 705);
-    assert_eq!(REGISTRY.schema.len(), 705);
+    assert_eq!(REGISTRY.options.len(), 708);
+    assert_eq!(REGISTRY.schema.len(), 708);
 }
 
 #[test]
@@ -63,7 +66,7 @@ fn defaults_tree_is_37_sections_and_681_leaves() {
         .as_object()
         .expect("defaults is a JSON object");
     // 37 sections: 36 + DELAYS (the delay master's own
-    // Section). 697 leaves: 691 + the three phase-80 recovery keys
+    // Section). 700 leaves: 691 + the three phase-80 recovery keys
     // + the three dual-output keys (AUDIO +3).
     assert_eq!(sections.len(), 37, "defaults section count");
     let leaves: usize = sections
@@ -71,19 +74,19 @@ fn defaults_tree_is_37_sections_and_681_leaves() {
         .map(|v| v.as_object().map_or(1, |m| m.len()))
         .sum();
     assert_eq!(
-        leaves, 697,
+        leaves, 700,
         "defaults leaf count (shallow: one per section entry) — APP.BLACKLIST gained its Python default; DELAYS.OFF, APP.FIRST_ATTMEPT and MONITOR.ENABLED were later additions; the ten routing/GUI keys came last"
     );
 }
 
 #[test]
-fn canonical_maps_689_registered_names_onto_682_targets() {
+fn canonical_maps_689_registered_names_onto_685_targets() {
     // The 7 alias_ids collapse onto their targets: not a bijection.
     // 705/698: 699/692 + the three phase-80 recovery keys and the
     // three dual-output keys (each its own canonical target).
-    assert_eq!(REGISTRY.canonical.len(), 705);
+    assert_eq!(REGISTRY.canonical.len(), 708);
     let targets: HashSet<&str> = REGISTRY.canonical.values().map(|v| v.as_str()).collect();
-    assert_eq!(targets.len(), 698);
+    assert_eq!(targets.len(), 701);
     assert_eq!(REGISTRY.alias_ids.len(), 7);
     // The canonical keyset is exactly the registered options.
     let keys: HashSet<&str> = REGISTRY.options.iter().map(|o| o.key.as_str()).collect();

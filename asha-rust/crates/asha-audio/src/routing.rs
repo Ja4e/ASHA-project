@@ -183,6 +183,34 @@ pub trait RoutingBackend: Send {
         Err("branch volume is not supported by this backend".into())
     }
 
+    /// Set ONE branch's channel-selection mode (the branch is named by
+    /// its null-sink source, e.g. `asha_null`). The change is live:
+    /// the capture path applies it at the next buffer — no restart, no
+    /// ASHA interruption.
+    fn set_branch_channel(&mut self, _source: &str, _mode: ChannelMode) -> Result<(), String> {
+        Err("branch channel selection is not supported by this backend".into())
+    }
+
+    /// Observe one sink's effective volume state (linear + mute + the
+    /// hardware flag) WITHOUT writing anything — the system-mode
+    /// volume authority's read.
+    fn observe_sink(&mut self, _name: &str) -> Result<Option<SinkObservation>, String> {
+        Err("sink observation is not supported by this backend".into())
+    }
+
+    /// Set one sink's mute flag (volumes preserved). The mirroring
+    /// path's mute propagation.
+    fn set_sink_mute(&mut self, _name: &str, _muted: bool) -> Result<(), String> {
+        Err("sink muting is not supported by this backend".into())
+    }
+
+    /// Set one sink's volume as the LINEAR amplitude (the mirroring
+    /// path: the default sink's observed linear, unchanged — never a
+    /// percentage round trip between incompatible scales).
+    fn set_sink_volume_linear(&mut self, _name: &str, _linear: f32) -> Result<(), String> {
+        Err("linear sink volume is not supported by this backend".into())
+    }
+
     /// Probe the physical targets' volume capabilities. `hardware` is
     /// claimed ONLY from a device route carrying hardware-flagged
     /// `channelVolumes`; a successful parameter submission alone
@@ -253,6 +281,32 @@ pub struct TargetVolumeCaps {
 pub struct VolumeProbeReport {
     /// One entry per probed target, in probe order.
     pub targets: Vec<TargetVolumeCaps>,
+}
+
+// The channel-selection mode lives in the core crate (the GUI and
+// the configuration name it too); re-exported here for the backend
+// call sites.
+pub use asha_core::channel::ChannelMode;
+
+/// One sink's OBSERVED volume state — the system-mode authority's read
+/// model: the effective LINEAR volume (the same number PipeWire's
+/// node Props carry; never a UI percentage), the mute flag, and
+/// whether the surface that carried it is the device's hardware
+/// route. Conversion to any display scale (the pulse cubic percent)
+/// is the CONTROLLER's job, so no raw percentage ever crosses an
+/// incompatible boundary.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SinkObservation {
+    /// The effective linear amplitude (first channel volume; 1.0 =
+    /// unity).
+    pub linear: f32,
+    /// How many channel volumes the node reported.
+    pub channels: usize,
+    /// The Props `mute` flag.
+    pub muted: bool,
+    /// True when the volumes came from a hardware-flagged surface
+    /// (the device route marker — see `TargetVolumeCaps`).
+    pub hardware: bool,
 }
 
 // ----------------------------------------------------------- legacy backend
@@ -617,6 +671,33 @@ pub fn select_backend(
     }
 }
 
+/// The PulseAudio/system display scale is CUBIC: the interface's 50%
+/// is the linear amplitude 0.5³ = 0.125 (−18.06 dB), not 0.5. A
+/// volume observed on a PipeWire node (linear) must be converted with
+/// the cube root before it is shown as a system percentage, and a
+/// system percentage must be cubed before it is written as a linear
+/// amplitude. Copying raw percentages between the scales misrepresents
+/// the level by up to a factor of 8.
+pub fn linear_to_cubic_percent(linear: f32) -> u32 {
+    (linear.clamp(0.0, 1.0).powf(1.0 / 3.0) * 100.0).round() as u32
+}
+
+/// The inverse of [`linear_to_cubic_percent`] (the write direction:
+/// a system/pulse percentage to the linear amplitude PipeWire stores).
+pub fn cubic_percent_to_linear(percent: u32) -> f32 {
+    (percent.min(100) as f32 / 100.0).powi(3)
+}
+
+/// Percent (the pactl level: 100 = unity) to linear volume.
+pub fn percent_to_linear(percent: u32) -> f32 {
+    percent as f32 / 100.0
+}
+
+/// Linear volume to the pactl percent level (rounded).
+pub fn linear_to_percent(linear: f32) -> u32 {
+    (linear.clamp(0.0, 10.0) * 100.0).round() as u32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -706,7 +787,7 @@ mod tests {
             BackendMode::NativeOnly,
             FallbackPolicy::Once,
             make_legacy,
-            { || Err("no libpipewire".to_owned()) },
+            || Err("no libpipewire".to_owned()),
         ) {
             Ok(_) => panic!("native-only must refuse on failure"),
             Err(err) => err,
@@ -770,14 +851,4 @@ mod tests {
         assert_eq!(note.chosen, "native-pipewire");
         assert!(note.fell_back_from.is_none());
     }
-}
-
-/// Percent (the pactl level: 100 = unity) to linear volume.
-pub fn percent_to_linear(percent: u32) -> f32 {
-    percent as f32 / 100.0
-}
-
-/// Linear volume to the pactl percent level (rounded).
-pub fn linear_to_percent(linear: f32) -> u32 {
-    (linear.clamp(0.0, 10.0) * 100.0).round() as u32
 }

@@ -17,6 +17,7 @@
 //! * `RuntimeState.gtk_ui` (a live GTK window handle) belongs to the GUI
 //!   layer and is not part of core state in Rust.
 
+pub mod channel;
 pub mod container;
 pub mod event_bus;
 pub mod events;

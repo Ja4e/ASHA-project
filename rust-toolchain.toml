@@ -4,3 +4,8 @@
 # a full `cargo test --workspace` run recorded in docs/TESTING.md.
 channel = "1.100.0"
 profile = "minimal"
+# The components CI needs: rustup's AUTO-install (triggered by this
+# file on a clean runner) uses the minimal profile and would leave
+# cargo-fmt/cargo-clippy missing, failing the fmt job before the
+# dtolnay action's component step can add them.
+components = ["rustfmt", "clippy"]

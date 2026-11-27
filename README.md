@@ -26,7 +26,7 @@ Optional features:
 > | Tier | Status |
 > | --- | --- |
 > | Implemented and unit/integration-tested (mocked BlueZ D-Bus, mock bus, Xvfb GUI) | Yes — `cargo test --workspace` |
-> | Tested against live D-Bus / PipeWire services | Partially — live PipeWire sink tests and GUI tests under Xvfb |
+> | Tested against live D-Bus / PipeWire services | Partially — live PipeWire sink tests, the native dual-output end-to-end suite (`asha-audio/tests/pw_live_routes.rs`, a private PipeWire + WirePlumber graph: server-acknowledged topology, real audio through both branches, strict HOLD/RELEASE, verified volume readback), and GUI tests under Xvfb |
 > | Verified with real hearing aids over the air | **No. No real-device verification is recorded for any version of this code.** |
 >
 > All automated tests mock Bluetooth and audio. A passing test suite is

@@ -2180,3 +2180,15 @@ generated registry) and `tools/example_config.py --check`
 (config.example.json against the registry); descriptions in the wiki
 and in this catalog are now maintained directly.
 
+
+
+## New keys (the native dual-output backend)
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `AUDIO.DUAL_BARRIER` | `strict` | The combined-output barrier: `strict` (both branches verified before forwarding reopens — the default), `independent` (per-branch flow control only; the two-device invariant is NOT enforced), `off` (no branch gating; legacy routing semantics). |
+| `AUDIO.OUTPUT_VOLUME_MODE` | `auto` | The combined physical-output volume: `auto` (hardware when both targets' probes verify, else the identical software gain), `hardware` (identical verified node volume on both), `software` (identical branch gain on both). |
+| `AUDIO.OUTPUT_VOLUME_DEFAULT` | `100` | The percent applied when the routing topology (re)materializes. |
+
+Env/CLI spellings follow the registry convention
+(`ASHA_AUDIO_DUAL_BARRIER` / `--dual-barrier`, etc.).

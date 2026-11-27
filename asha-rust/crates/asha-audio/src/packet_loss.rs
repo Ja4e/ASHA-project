@@ -222,6 +222,10 @@ pub type LogFn = Box<dyn Fn(&str, String) + Send>;
 /// maxed-out tracking.
 pub struct PacketLossAdjuster {
     settings: PacketLossSettings,
+    /// The RUNTIME enabled override: -1 = follow `PL.ENABLED`, 0/1 =
+    /// forced off/on by the GUI's live toggle. The toggle takes
+    /// effect on the next evaluation — no restart.
+    enabled_override: std::sync::Arc<std::sync::atomic::AtomicI8>,
     inner: std::sync::Mutex<Inner>,
     clock: Box<dyn Clock>,
     /// The logger callback (`level`, text) — the Python's logger.pl /
@@ -236,6 +240,26 @@ impl PacketLossAdjuster {
 
     pub fn with_clock(settings: PacketLossSettings, clock: impl Clock + 'static) -> Self {
         Self::with_clock_and_logger(settings, clock, |_, _| {})
+    }
+
+    /// The live enable/disable (the GUI's "Automatic latency
+    /// adjustment" toggle).
+    pub fn set_enabled(&self, enabled: bool) {
+        self.enabled_override
+            .store(i8::from(enabled), std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether automatic latency adjustment is currently effective
+    /// (the runtime override, else `PL.ENABLED`).
+    pub fn is_enabled(&self) -> bool {
+        match self
+            .enabled_override
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            0 => false,
+            1 => true,
+            _ => self.settings.enabled,
+        }
     }
 
     pub fn with_clock_and_logger(
@@ -255,6 +279,7 @@ impl PacketLossAdjuster {
         hist_z.clear();
         PacketLossAdjuster {
             settings,
+            enabled_override: std::sync::Arc::new(std::sync::atomic::AtomicI8::new(-1)),
             inner: std::sync::Mutex::new(Inner {
                 hist_x,
                 hist_y,
@@ -359,7 +384,7 @@ impl PacketLossAdjuster {
 
     /// Feed one statistics sample; `true` = apply a latency step now.
     pub fn feed(&self, stats: &Stats) -> bool {
-        if !self.settings.enabled {
+        if !self.is_enabled() {
             return false;
         }
         let now = self.clock.now();

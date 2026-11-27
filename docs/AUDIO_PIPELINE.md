@@ -137,3 +137,66 @@ per-device lifecycle records (requested state, acknowledgement,
 streaming state, generation-guarded transitions, recovery), and the
 GUI can present fixed left/right device widgets (see the
 [configuration wiki](config/gtk.md) for `GTK.DESIGN`).
+
+
+## The native dual-output backend (feature `pipewire`)
+
+`AUDIO.BACKEND=native-preferred` selects the in-process backend
+(`asha-audio/src/pw.rs`): one PipeWire context on a dedicated loop
+thread, a registry listener replacing `pactl subscribe`, and a fully
+server-acknowledged topology — null sinks, branch routes
+(`pw_branch.rs`: capture from the side null-sink's monitor + playback
+into the target, per-branch CLOSED gates, SPSC ring), the combined
+virtual sink with `link-factory` links into the slaves, the default-
+sink metadata, and Props volume writes verified by parsed readback.
+Every acknowledgement is a graph observation after a `pw_core_sync`
+round trip; subscriber proxies are kept alive (events die with the
+proxy).
+
+The strict dual-output barrier (`AUDIO.DUAL_BARRIER=strict`, the
+default for native sessions) makes
+`FORWARDING = READY_A && READY_B && !HOLD_A && !HOLD_B &&
+GLOBAL_RELEASED` an enforced predicate: the branch gates default
+closed, the engine's Phase H closes them before any per-device
+messaging, and the release choke point verifies every branch before
+anything opens. `independent` (per-branch flow control only) and
+`off` (legacy semantics) are documented, loud, deliberate weakenings.
+
+The physical-output volume (`AUDIO.OUTPUT_VOLUME_MODE=auto`): the
+probe (a delta-then-restore write plus the device route's hardware
+flag) decides — identical verified hardware volume on both targets,
+or the identical branch software gain; never mixed. The GATT stream
+and microphone volumes are separate domains and unchanged.
+
+## Operation support matrix (native vs legacy, verified 2026-11-27)
+
+| Operation | legacy (pactl) | native (pipewire-rs) | Notes |
+| --- | --- | --- | --- |
+| List sinks / describe sinks | `pactl list short sinks` | registry snapshot | both carry descriptions |
+| Sink events (add/remove) | `pactl subscribe` | registry listener | native also tracks ports/links/devices/metadata |
+| Server restart marker | subscriber exit | core `error` (EPIPE on the core id) | both feed the same `on_audio_server_restarted` |
+| Create null sink | `module-null-sink` | adapter factory node | native: registry-confirmed before `Ok` |
+| Create loopback | `module-loopback` | in-process branch (capture+playback streams, ring, gate) | native adds the CLOSED-by-default branch gate |
+| Create combined | `module-combine-sink` | combined node + `link-factory` links | native: links registry-confirmed before `Ok` |
+| Destroy route | module unload | `destroy_object` / stream disconnect | native: removal registry-confirmed before `Ok` |
+| Default sink read | `pactl info` | `default.audio.sink` metadata listener | native updates live |
+| Default sink write | `pactl set-default-sink` | metadata write + readback | native verifies the listener's readback |
+| Volume read | `pactl get-sink-volume` | node `Props` enum (parsed) | both percent-level |
+| Volume write | `pactl set-sink-volume` | node `Props` write + parsed event readback | native verifies readback per write |
+| Volume capability probe | none | delta-restore write + route hardware flag | hardware ONLY from a hardware-flagged route |
+| Branch gates (strict barrier) | refused (logged) | hold/release/state per branch | legacy degrades to the sink-side gate |
+| Branch software gain | refused (logged) | identical gain on every branch | legacy falls back to sink-volume percent |
+| Foreign module reconciliation | `pactl list short modules` | not applicable (no modules) | native answers `supports_module_reconcile=false` |
+| Loopback latency | `latency_msec=...` arg | `node.latency` on the playback stream | clamped to the graph's quantum bounds |
+
+**Default backend: `legacy`.** The native backend is feature-complete and
+live-verified (see `asha-audio/tests/pw_live_routes.rs`), but the flip to
+`native-preferred` requires the full regression gate — including
+GUI-under-Xvfb and the asha-sink live suites on the target hardware — to
+pass on the same image first. Not flipped in this change.
+
+The strict barrier on the LEGACY backend: the branch-gate calls REFUSE;
+`hold` logs the refusal once and proceeds, and the release path treats
+"branch state unavailable" the same way (logged once, the sink-side gate
+remains the only forwarding gate). A refusal is never swallowed and never
+counted as success.

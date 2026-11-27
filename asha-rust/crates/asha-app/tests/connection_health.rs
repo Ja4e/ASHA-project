@@ -53,7 +53,7 @@ fn resolver(env: &[(&str, &str)], file: &[(&str, Value)]) -> ConfigResolver {
 /// A scripted probe: a queue of outcomes per mac, then a per-device
 /// Default once the queue drains; records every probe call.
 struct ScriptProbe {
-    script: Mutex<Vec<(&'static str, String, Vec<ProbeOutcome>, ProbeOutcome)>>,
+    script: Mutex<ProbeScript>,
     calls: Mutex<Vec<String>>,
 }
 
@@ -597,13 +597,16 @@ fn zero_pacing_disables_the_monitor() {
 // Exercised against the real resolver, exactly as wire_connection_health
 // Consumes them.
 
+/// One scripted probe interaction: (the probe label, the device, the
+/// per-round outcomes, the final outcome).
+type ProbeScript = Vec<(&'static str, String, Vec<ProbeOutcome>, ProbeOutcome)>;
+
 #[test]
 fn monitor_enabled_defaults_to_false() {
     // No env, no file: the registry default (false) must flow through.
     let r = resolver(&[], &[]);
-    assert_eq!(
-        asha_app::app::connection_health::monitor_enabled(&r),
-        false,
+    assert!(
+        !(asha_app::app::connection_health::monitor_enabled(&r)),
         "MONITOR.ENABLED must default to false"
     );
 }
@@ -611,9 +614,8 @@ fn monitor_enabled_defaults_to_false() {
 #[test]
 fn monitor_enabled_explicit_false_stays_disabled() {
     let r = resolver(&[], &[("MONITOR.ENABLED", serde_json::Value::Bool(false))]);
-    assert_eq!(
-        asha_app::app::connection_health::monitor_enabled(&r),
-        false,
+    assert!(
+        !(asha_app::app::connection_health::monitor_enabled(&r)),
         "an explicit file value of false keeps the subsystem disabled"
     );
 }
@@ -621,9 +623,8 @@ fn monitor_enabled_explicit_false_stays_disabled() {
 #[test]
 fn monitor_enabled_explicit_true_enables() {
     let r = resolver(&[], &[("MONITOR.ENABLED", serde_json::Value::Bool(true))]);
-    assert_eq!(
+    assert!(
         asha_app::app::connection_health::monitor_enabled(&r),
-        true,
         "an explicit file value of true enables the subsystem"
     );
 }
@@ -635,9 +636,8 @@ fn monitor_enabled_env_overrides_a_false_file_value() {
         &[("ASHA_MONITOR_ENABLED", "true")],
         &[("MONITOR.ENABLED", serde_json::Value::Bool(false))],
     );
-    assert_eq!(
+    assert!(
         asha_app::app::connection_health::monitor_enabled(&r),
-        true,
         "ASHA_MONITOR_ENABLED=true must win over a false file value"
     );
 }
@@ -650,9 +650,8 @@ fn monitor_enabled_unparseable_value_is_the_safe_disabled_default() {
         &[],
         &[("MONITOR.ENABLED", serde_json::Value::from("garbage"))],
     );
-    assert_eq!(
-        asha_app::app::connection_health::monitor_enabled(&r),
-        false,
+    assert!(
+        !(asha_app::app::connection_health::monitor_enabled(&r)),
         "an unparseable MONITOR.ENABLED value disables the subsystem"
     );
 }

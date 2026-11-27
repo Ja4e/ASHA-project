@@ -115,6 +115,30 @@ pub struct OriginalWindowModel {
     /// initial "No device found" search state from the REMOVED
     /// device's cleared row; the feeder carries that distinction).
     pub device_seen: bool,
+    /// The Audio Combiner + Audio Delay section (the restored PYTHON
+    /// design) — the section is built ABOVE the volume controls when
+    /// true, and hidden when false (no restart).
+    pub combiner_enabled: bool,
+    /// Device sharing enabled (the live toggle).
+    pub sharing_enabled: bool,
+    /// The number of devices sharing the output (default 2).
+    pub sharing_count: u32,
+    /// Side 1's channel selection (the LEFT / RIGHT / BOTH buttons).
+    pub chan1: asha_core::channel::ChannelMode,
+    /// Side 2's channel selection.
+    pub chan2: asha_core::channel::ChannelMode,
+    /// The live `(lat1, lat2)` the spin buttons show.
+    pub lat1: i64,
+    pub lat2: i64,
+    /// Automatic latency adjustment enabled (the PL engine's state).
+    pub auto_latency_enabled: bool,
+    /// The connected-device list (the Python design's device row).
+    pub devices: Vec<String>,
+    /// True when the desktop owns the output volume: the Output slider is a
+    /// READ-ONLY display of the observed level.
+    pub output_read_only: bool,
+    /// The observed mute state (system mode; None = not observed).
+    pub output_muted: Option<bool>,
 }
 
 impl Default for OriginalWindowModel {
@@ -125,6 +149,17 @@ impl Default for OriginalWindowModel {
             reconnect_rssi: None,
             output_volume_percent: None,
             device_seen: false,
+            combiner_enabled: false,
+            sharing_enabled: true,
+            sharing_count: 2,
+            chan1: asha_core::channel::ChannelMode::Both,
+            chan2: asha_core::channel::ChannelMode::Both,
+            lat1: 0,
+            lat2: 0,
+            auto_latency_enabled: false,
+            devices: Vec::new(),
+            output_read_only: false,
+            output_muted: None,
             left: OriginalDeviceModel::blank(),
             right: OriginalDeviceModel::blank(),
         }
@@ -222,8 +257,8 @@ pub mod host_original;
 
 #[cfg(feature = "gtk")]
 pub use host_original::{
-    DeviceWidgetState, LatencyActions, LatencyBlock, OriginalHost, OriginalHostConfig,
-    SliderSnapshot, VolumeActions, VolumeControl, VolumeSide,
+    CombinerActions, DeviceWidgetState, LatencyActions, LatencyBlock, OriginalHost,
+    OriginalHostConfig, SliderSnapshot, VolumeActions, VolumeControl, VolumeSide,
 };
 
 #[cfg(test)]

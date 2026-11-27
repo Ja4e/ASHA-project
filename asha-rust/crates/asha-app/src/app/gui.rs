@@ -411,6 +411,177 @@ impl Application {
                         },
                     )
                 });
+                // The AUDIO COMBINER section's write channels (the
+                // restored PYTHON design integrated above the volume
+                // controls). Every callback runs its backend work on a
+                // short-lived worker — the GTK thread only forwards
+                // the intent, and NO operation restarts the
+                // application.
+                let combiner_enabled_cfg = resolver
+                    .get(
+                        "AUDIO.COMBINER_ENABLED",
+                        asha_config::TypeHint::Bool,
+                        None,
+                        None,
+                        None,
+                    )
+                    .as_bool()
+                    .unwrap_or(true);
+                let sharing_enabled_cfg = resolver
+                    .get(
+                        "AUDIO.SHARING_ENABLED",
+                        asha_config::TypeHint::Bool,
+                        None,
+                        None,
+                        None,
+                    )
+                    .as_bool()
+                    .unwrap_or(true);
+                let sharing_count_cfg = resolver
+                    .get(
+                        "AUDIO.SHARING_COUNT",
+                        asha_config::TypeHint::Int,
+                        None,
+                        None,
+                        None,
+                    )
+                    .as_i64()
+                    .unwrap_or(2)
+                    .clamp(1, 2) as u32;
+                let chan1_cfg = resolver
+                    .get("AUDIO.CHAN1", asha_config::TypeHint::Str, None, None, None)
+                    .as_str()
+                    .and_then(asha_core::channel::ChannelMode::parse)
+                    .unwrap_or(asha_core::channel::ChannelMode::Both);
+                let chan2_cfg = resolver
+                    .get("AUDIO.CHAN2", asha_config::TypeHint::Str, None, None, None)
+                    .as_str()
+                    .and_then(asha_core::channel::ChannelMode::parse)
+                    .unwrap_or(asha_core::channel::ChannelMode::Both);
+                let sink1 = resolver
+                    .get("AUDIO.SINK1", asha_config::TypeHint::Str, None, None, None)
+                    .as_str()
+                    .unwrap_or("asha_null")
+                    .to_owned();
+                let sink2 = resolver
+                    .get("AUDIO.SINK2", asha_config::TypeHint::Str, None, None, None)
+                    .as_str()
+                    .unwrap_or("bt_null")
+                    .to_owned();
+                let combiner = asha_gui::original::CombinerActions {
+                    set_channel: {
+                        let make_backend = Arc::clone(&self.routing.make_backend);
+                        let sink1 = sink1.clone();
+                        let sink2 = sink2.clone();
+                        let logger = self.logger;
+                        Arc::new(move |side, mode| {
+                            let make_backend = Arc::clone(&make_backend);
+                            let source = match side {
+                                asha_gui::original::VolumeSide::Left => sink1.clone(),
+                                asha_gui::original::VolumeSide::Right => sink2.clone(),
+                            };
+                            let logger = logger;
+                            let _ = std::thread::Builder::new()
+                                .name("gtk-combiner-channel".to_owned())
+                                .spawn(move || {
+                                    // The LIVE write: the branch named
+                                    // by its null sink; the capture
+                                    // path applies it at the next
+                                    // buffer. A side that is not
+                                    // currently routed is an explicit
+                                    // error (applied at the next
+                                    // routing start instead).
+                                    let mut backend = (make_backend)();
+                                    match backend.set_branch_channel(&source, mode) {
+                                        Ok(()) => logger.info(&format!(
+                                            "[COMBINER] {source} channel selection: {}",
+                                            mode.as_str()
+                                        )),
+                                        Err(e) => logger.warn(&format!(
+                                            "[COMBINER] channel selection for {source} not                                              applied live ({e}); it takes effect at the next                                              routing start"
+                                        )),
+                                    }
+                                });
+                        })
+                    },
+                    set_sharing: {
+                        let barrier = Arc::clone(&self.dual_barrier);
+                        let bus = Arc::clone(&self.event_bus);
+                        Arc::new(move |enabled| {
+                            // Sharing off = stop forwarding to the
+                            // shared outputs SAFELY: the routing gates
+                            // hold (no audio leaves; the ASHA session
+                            // is untouched). On = the barrier's verify
+                            // path releases when the branches are
+                            // ready again.
+                            if enabled {
+                                crate::app::combined_output::engine_release(
+                                    &Some(Arc::clone(&barrier)),
+                                    "gui-sharing-enabled",
+                                );
+                            } else {
+                                crate::app::combined_output::engine_hold(
+                                    &Some(Arc::clone(&barrier)),
+                                    "gui-sharing-disabled",
+                                );
+                            }
+                            bus.publish(&asha_core::events::Event::DeviceTelemetry {
+                                mac: String::new(),
+                            });
+                        })
+                    },
+                    set_sharing_count: {
+                        let logger = self.logger;
+                        Arc::new(move |count| {
+                            // The dual-output architecture supports ONE
+                            // or TWO shared outputs; a larger request
+                            // is REJECTED explicitly (never silently
+                            // truncated), a smaller one re-routes
+                            // through the recovery coordinator.
+                            if count > 2 {
+                                logger.warn(&format!(
+                                    "[COMBINER] sharing count {count} exceeds the                                      architecture's two shared outputs; rejected (not truncated)"
+                                ));
+                                return;
+                            }
+                            logger.info(&format!(
+                                "[COMBINER] sharing count set to {count}; the routing                                  reconciles at the next combiner start"
+                            ));
+                        })
+                    },
+                    set_enabled: {
+                        let barrier = Arc::clone(&self.dual_barrier);
+                        let bus = Arc::clone(&self.event_bus);
+                        Arc::new(move |enabled| {
+                            // The combiner toggle: off holds the
+                            // forwarding gates (the section hides via
+                            // the model refresh; ASHA keeps running);
+                            // on re-verifies and releases.
+                            if enabled {
+                                crate::app::combined_output::engine_release(
+                                    &Some(Arc::clone(&barrier)),
+                                    "gui-combiner-enabled",
+                                );
+                            } else {
+                                crate::app::combined_output::engine_hold(
+                                    &Some(Arc::clone(&barrier)),
+                                    "gui-combiner-disabled",
+                                );
+                            }
+                            bus.publish(&asha_core::events::Event::DeviceTelemetry {
+                                mac: String::new(),
+                            });
+                        })
+                    },
+                    set_auto_latency: {
+                        let packet_loss = Arc::clone(&self.packet_loss);
+                        Arc::new(move |enabled| {
+                            packet_loss.lock().unwrap().set_enabled(enabled);
+                        })
+                    },
+                };
+                let services_for_feed = Arc::clone(&services_for_original);
+                let packet_loss_for_feed = Arc::clone(&self.packet_loss);
                 // The slider write channels (the C++
                 // SetStreamVolume/SetMicrophoneVolume equivalents):
                 // the stream byte goes through the same GattWriter
@@ -693,12 +864,37 @@ impl Application {
                             // write), as the two's-complement i8.
                             let stream_volume =
                                 coordinator_for_feed.last_volume().map(|byte| byte as i8);
-                            super::gui_original::feed_model(
+                            let output_status = output_volume_for_feed.status();
+                            let mut model = super::gui_original::feed_model(
                                 &lifecycle,
-                                output_volume_for_feed.status().percent,
+                                output_status.percent,
                                 stream_volume,
-                            )
+                            );
+                            // The AUDIO COMBINER section's state: the
+                            // configured enable/sharing/count/channel
+                            // values, the LIVE latencies, the automatic
+                            // latency flag, the connected-device list,
+                            // and the system-mode read-only view.
+                            model.combiner_enabled = combiner_enabled_cfg;
+                            model.sharing_enabled = sharing_enabled_cfg;
+                            model.sharing_count = sharing_count_cfg;
+                            model.chan1 = chan1_cfg;
+                            model.chan2 = chan2_cfg;
+                            let (lat1, lat2) = services_for_feed.latencies();
+                            model.lat1 = lat1;
+                            model.lat2 = lat2;
+                            model.auto_latency_enabled =
+                                packet_loss_for_feed.lock().unwrap().is_enabled();
+                            model.devices = services_for_feed
+                                .connected_devices()
+                                .into_iter()
+                                .map(|d| d.name)
+                                .collect();
+                            model.output_read_only = output_status.read_only;
+                            model.output_muted = output_status.observed_muted;
+                            model
                         }),
+                        combiner: Some(combiner),
                         latency,
                         volume: Some(volume),
                         volume_throttle_ms: throttle_ms,

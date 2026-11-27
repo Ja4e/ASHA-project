@@ -13,23 +13,23 @@
 //! Inserts, and every packet the sink `Buffer` receives has crossed it.
 //!
 //! Bit-exactness is NOT expected across a resampler (it legitimately
-//! Changes sample values). The verified properties are:
+//! changes sample values). The verified properties are:
 //!
 //! * flow — the sink delivers packets and its counters advance;
 //! * format — the sink's negotiated format is still S16P / 16000 Hz /
-//! FL,FR (the graph's 48000 Hz never leaks into the sink), while the
-//! Producer side of the same dump negotiates 48000 Hz (proving the
-//! Path really crossed rates);
+//!   FL,FR (the graph's 48000 Hz never leaks into the sink), while the
+//!   producer side of the same dump negotiates 48000 Hz (proving the
+//!   path really crossed rates);
 //! * channel separation — no L/R swap and no mono fold (the channels
-//! Carry different sines in disjoint amplitude bands);
+//!   carry different sines in disjoint amplitude bands);
 //! * fidelity — each delivered channel matches the sub-Nyquist reference
-//! Sine (440 Hz, far below both 48 kHz and 16 kHz Nyquist) after a
-//! Least-squares amplitude/phase/offset fit, within a small residual;
+//!   sine (440 Hz, far below both 48 kHz and 16 kHz Nyquist) after a
+//!   least-squares amplitude/phase/offset fit, within a small residual;
 //! * continuity — the delivered non-silent span covers the played
-//! Duration within a tolerance (no long dropouts);
+//!   duration within a tolerance (no long dropouts);
 //! * buffer accounting — every dequeued PipeWire buffer is released and
-//! No packet is lost at the sink (the same invariants as the
-//! Native-rate suite).
+//!   no packet is lost at the sink (the same invariants as the
+//!   native-rate suite).
 //!
 //! Run (verification mode, unavailability is a FAILURE not a skip):
 //! ASHA_REQUIRE_LIVE_PW=1 cargo test -p asha-sink --features pipewire \
