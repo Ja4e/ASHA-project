@@ -240,7 +240,10 @@
       "TARGET1_MODE": "name",
       "TARGET2_MODE": "name",
       "START_MIN_SIDES": 1,
-      "START_CONCURRENT": true
+      "START_CONCURRENT": true,
+      "DUAL_BARRIER": "strict",
+      "OUTPUT_VOLUME_MODE": "auto",
+      "OUTPUT_VOLUME_DEFAULT": 100
     },
     "REGEX": {
       "RING_PATTERN": "Ring Occupancy:\\s*(\\d+)\\s+High:\\s*(\\d+)\\s+Ring Dropped:\\s*(\\d+)\\s+Total:\\s*(\\d+)\\s+Adapter Dropped:\\s*(\\d+)\\s+Total:\\s*(\\d+)\\s+Silence:\\s*(\\d+)\\s+Total:\\s*(\\d+)(?:\\s+Rssi:\\s*(\\d+),\\s*(\\d+))?",
@@ -413,7 +416,7 @@
     },
     "GTK": {
       "GATT_ROW_MAX_WIDTH": 480,
-      "GATT_ONLY_TITLE": "ASHA GATT Control",
+      "GATT_ONLY_TITLE": "ASHA Manager",
       "GATT": {
         "ALLOW": true,
         "VOLUME_ID": "00e4ca9e-ab14-41e4-8823-f9e70c7e91df",
@@ -433,7 +436,7 @@
       "THREAD_JOIN_TIMEOUT": 3.0,
       "UI_POLL_INTERVAL": 0.1,
       "KEEP_ON_RECONNECT": false,
-      "WINDOW_TITLE": "ASHA Latency Control",
+      "WINDOW_TITLE": "ASHA Manager",
       "RESTART_BUTTON_LABEL": "Restart GUI",
       "DEVICES_NONE_TEXT": "Devices: none",
       "DEVICES_PREFIX": "Devices: ",
@@ -1685,7 +1688,10 @@
     "APP.DEVICE_LIFECYCLE_LOG": "LOGGING.DIAGNOSTICS.DEVICE_LIFECYCLE",
     "GTK.SHOW_LATENCY_CONTROLS": "UI.GTK.SHOW_LATENCY_CONTROLS",
     "GATT.MIC_VOLUME_ID": "BLUETOOTH.GATT.MIC_VOLUME_ID",
-    "GATT.MIC_VOLUME_SEC_ID": "BLUETOOTH.GATT.MIC_VOLUME_SEC_ID"
+    "GATT.MIC_VOLUME_SEC_ID": "BLUETOOTH.GATT.MIC_VOLUME_SEC_ID",
+    "AUDIO.DUAL_BARRIER": "AUDIO.DUAL_BARRIER",
+    "AUDIO.OUTPUT_VOLUME_MODE": "AUDIO.OUTPUT_VOLUME_MODE",
+    "AUDIO.OUTPUT_VOLUME_DEFAULT": "AUDIO.OUTPUT_VOLUME_DEFAULT"
   },
   "pinned_change_class": {
     "APP.ALLOW_MAC_REPLACEMENT": "session_restart",
@@ -2389,7 +2395,10 @@
     "APP.DEVICE_LIFECYCLE_LOG": "live",
     "GTK.SHOW_LATENCY_CONTROLS": "session_restart",
     "GATT.MIC_VOLUME_ID": "session_restart",
-    "GATT.MIC_VOLUME_SEC_ID": "session_restart"
+    "GATT.MIC_VOLUME_SEC_ID": "session_restart",
+    "AUDIO.DUAL_BARRIER": "session_restart",
+    "AUDIO.OUTPUT_VOLUME_MODE": "session_restart",
+    "AUDIO.OUTPUT_VOLUME_DEFAULT": "live"
   },
   "status": {
     "APP.DEFAULT_RETRY_INTERVAL": "reserved",
@@ -7521,7 +7530,7 @@
     },
     {
       "key": "GTK.GATT_ONLY_TITLE",
-      "default": "ASHA GATT Control",
+      "default": "ASHA Manager",
       "source_keys": [
         "UI.GATT.GATT_ONLY_TITLE",
         "GTK.GATT_ONLY_TITLE"
@@ -7791,7 +7800,7 @@
     },
     {
       "key": "GTK.WINDOW_TITLE",
-      "default": "ASHA Latency Control",
+      "default": "ASHA Manager",
       "source_keys": [
         "UI.GTK.WINDOW_TITLE",
         "GTK.WINDOW_TITLE"
@@ -13198,6 +13207,51 @@
       "canonical_env_name": "ASHA_AUDIO_BACKEND_MODE"
     },
     {
+      "key": "AUDIO.DUAL_BARRIER",
+      "default": "strict",
+      "source_keys": [
+        "AUDIO.DUAL_BARRIER"
+      ],
+      "cli_dest": "dual_barrier",
+      "cli_flag": "--dual-barrier",
+      "env_name": "ASHA_AUDIO_DUAL_BARRIER",
+      "doc": "The combined-output barrier mode: strict (the default — both branches verified before any forwarding reopens), independent (per-branch flow control only; the strict two-device invariant is NOT enforced), off (no branch gating — legacy routing semantics).",
+      "canonical_key": "AUDIO.DUAL_BARRIER",
+      "canonical_cli_dest": "dual_barrier",
+      "canonical_cli_flag": "--dual-barrier",
+      "canonical_env_name": "ASHA_AUDIO_DUAL_BARRIER"
+    },
+    {
+      "key": "AUDIO.OUTPUT_VOLUME_MODE",
+      "default": "auto",
+      "source_keys": [
+        "AUDIO.OUTPUT_VOLUME_MODE"
+      ],
+      "cli_dest": "output_volume_mode",
+      "cli_flag": "--output-volume-mode",
+      "env_name": "ASHA_AUDIO_OUTPUT_VOLUME_MODE",
+      "doc": "The combined physical-output volume mode: auto (hardware when both targets verify, else the identical software gain), hardware (identical verified node volume on both targets), software (the identical branch gain on both branches).",
+      "canonical_key": "AUDIO.OUTPUT_VOLUME_MODE",
+      "canonical_cli_dest": "output_volume_mode",
+      "canonical_cli_flag": "--output-volume-mode",
+      "canonical_env_name": "ASHA_AUDIO_OUTPUT_VOLUME_MODE"
+    },
+    {
+      "key": "AUDIO.OUTPUT_VOLUME_DEFAULT",
+      "default": 100,
+      "source_keys": [
+        "AUDIO.OUTPUT_VOLUME_DEFAULT"
+      ],
+      "cli_dest": "output_volume_default",
+      "cli_flag": "--output-volume-default",
+      "env_name": "ASHA_AUDIO_OUTPUT_VOLUME_DEFAULT",
+      "doc": "The combined physical-output volume applied at materialization (logical percent, 0-100).",
+      "canonical_key": "AUDIO.OUTPUT_VOLUME_DEFAULT",
+      "canonical_cli_dest": "output_volume_default",
+      "canonical_cli_flag": "--output-volume-default",
+      "canonical_env_name": "ASHA_AUDIO_OUTPUT_VOLUME_DEFAULT"
+    },
+    {
       "key": "AUDIO.NATIVE_FALLBACK_POLICY",
       "default": "once",
       "source_keys": [
@@ -16279,6 +16333,27 @@
     },
     "GATT.MIC_VOLUME_SEC_ID": {
       "type": "str"
+    },
+    "AUDIO.DUAL_BARRIER": {
+      "type": "str",
+      "choices": [
+        "strict",
+        "independent",
+        "off"
+      ]
+    },
+    "AUDIO.OUTPUT_VOLUME_MODE": {
+      "type": "str",
+      "choices": [
+        "auto",
+        "hardware",
+        "software"
+      ]
+    },
+    "AUDIO.OUTPUT_VOLUME_DEFAULT": {
+      "type": "int",
+      "min": 0,
+      "max": 150
     }
   },
   "int_strict_keys": [

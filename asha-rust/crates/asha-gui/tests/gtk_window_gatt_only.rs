@@ -78,7 +78,7 @@ fn keep_on_reconnect_and_gatt_only_window() {
     assert!(host.open_ui());
     let s = host.snapshot().unwrap();
     assert_eq!(
-        s.title, "ASHA GATT Control",
+        s.title, "ASHA Manager",
         "no latency controls -> the GATT-only title"
     );
     assert_eq!(s.latencies, None, "latency controls are hidden");

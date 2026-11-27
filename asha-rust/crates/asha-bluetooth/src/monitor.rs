@@ -386,7 +386,12 @@ impl Monitor {
                     if let Ok((iface, changed, _invalidated)) = body
                         .deserialize::<(String, HashMap<String, Value>, Vec<String>)>()
                     {
-                        if iface == self.settings.device_iface {
+                        if iface == self.settings.device_iface
+                            // The standard battery service reports its
+                            // percentage on the SAME device object: the
+                            // same convergence re-read applies it.
+                            || iface == "org.bluez.Battery1"
+                        {
                             let path = msg
                                 .header()
                                 .path()
@@ -466,6 +471,7 @@ impl Monitor {
             let mut device = BluezDevice::from_managed(&path, props);
             device.characteristics =
                 objects.characteristics_of(&path, &self.settings.gatt_char_iface);
+            device.battery = objects.battery_of(&path);
             self.absorb_device(device);
         }
     }
@@ -1040,6 +1046,7 @@ impl Monitor {
                     let mut device = BluezDevice::from_managed(path, props);
                     device.characteristics =
                         objects.characteristics_of(path, &self.settings.gatt_char_iface);
+                    device.battery = objects.battery_of(path);
                     self.absorb_device(device);
                 }
             }

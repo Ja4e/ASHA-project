@@ -92,6 +92,15 @@ impl PropValue {
             _ => None,
         }
     }
+
+    /// A u8-shaped value (the Battery1 `Percentage`).
+    pub fn as_u8(&self) -> Option<u8> {
+        match self {
+            Self::Uint(v) => u8::try_from(*v).ok(),
+            Self::Int(v) => u8::try_from(*v).ok(),
+            _ => None,
+        }
+    }
 }
 
 /// The whole `GetManagedObjects` reply: object path → interfaces.
@@ -158,6 +167,24 @@ impl ManagedObjects {
     /// Paths under the service path, so prefix-matching mirrors the
     /// Tree walk. `char_iface` is the CONFIGURED characteristic
     /// Interface name (`DBUS.GATT_CHAR_IFACE`).
+    /// The standard Battery1 percentage exposed on the device object
+    /// (`org.bluez.Battery1` / `Percentage`), when present: BLE
+    /// hearing aids publish their battery through it. None = the
+    /// device does not expose the interface (an explicit unavailable,
+    /// never a fabricated value).
+    pub fn battery_of(&self, device_path: &str) -> Option<u8> {
+        // A percentage outside 0..100 is refused (not clamped): the
+        // display never shows a value the device did not really
+        // report.
+        self.0
+            .get(device_path)?
+            .interfaces
+            .get("org.bluez.Battery1")?
+            .get("Percentage")?
+            .as_u8()
+            .filter(|p| *p <= 100)
+    }
+
     pub fn characteristics_of(
         &self,
         device_path: &str,
@@ -214,6 +241,9 @@ pub struct BluezDevice {
     pub mac: String,
     pub name: String,
     pub alias: String,
+    /// The standard Battery1 percentage (org.bluez.Battery1), when
+    /// the device exposes it (None = not reported by BlueZ).
+    pub battery: Option<u8>,
     pub connected: bool,
     pub services_resolved: bool,
     pub paired: bool,
@@ -245,6 +275,7 @@ impl BluezDevice {
             mac: get_str("Address"),
             name,
             alias,
+            battery: None,
             connected: props
                 .get("Connected")
                 .and_then(|v| v.as_bool())
@@ -316,5 +347,51 @@ fn parse_value(v: &Value<'_>) -> PropValue {
         },
         Value::U8(b) => PropValue::Uint(*b as u32),
         _ => PropValue::Other,
+    }
+}
+
+#[cfg(test)]
+mod battery_tests {
+    use super::*;
+
+    fn battery_iface(percentage: PropValue) -> ManagedObject {
+        let mut interfaces = HashMap::new();
+        let mut props = HashMap::new();
+        props.insert("Percentage".to_owned(), percentage);
+        interfaces.insert("org.bluez.Battery1".to_owned(), props);
+        ManagedObject { interfaces }
+    }
+
+    fn objects_with(path: &str, obj: ManagedObject) -> ManagedObjects {
+        let mut map = HashMap::new();
+        map.insert(path.to_owned(), obj);
+        ManagedObjects(map)
+    }
+
+    #[test]
+    fn battery_of_reads_the_percentage_from_the_battery1_interface() {
+        let objects = objects_with("/org/bluez/hci0/dev_AA", battery_iface(PropValue::Int(87)));
+        assert_eq!(objects.battery_of("/org/bluez/hci0/dev_AA"), Some(87));
+        // A u32-shaped value parses identically (zbus may hand either).
+        let objects = objects_with("/org/bluez/hci0/dev_AA", battery_iface(PropValue::Uint(64)));
+        assert_eq!(objects.battery_of("/org/bluez/hci0/dev_AA"), Some(64));
+    }
+
+    #[test]
+    fn battery_of_is_none_without_the_interface_or_out_of_range() {
+        // No Battery1 interface at all.
+        let objects = objects_with(
+            "/org/bluez/hci0/dev_AA",
+            ManagedObject {
+                interfaces: HashMap::new(),
+            },
+        );
+        assert_eq!(objects.battery_of("/org/bluez/hci0/dev_AA"), None);
+        // A different device path.
+        let objects = objects_with("/org/bluez/hci0/dev_BB", battery_iface(PropValue::Int(87)));
+        assert_eq!(objects.battery_of("/org/bluez/hci0/dev_AA"), None);
+        // Out-of-range percentages are refused, not clamped.
+        let objects = objects_with("/org/bluez/hci0/dev_AA", battery_iface(PropValue::Int(101)));
+        assert_eq!(objects.battery_of("/org/bluez/hci0/dev_AA"), None);
     }
 }

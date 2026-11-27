@@ -399,11 +399,7 @@ struct SinkState {
 impl SinkState {
     fn on_event(&self, event: &ManagerEvent) {
         match event {
-            ManagerEvent::DeviceAdded {
-                mac,
-                alias,
-                connected: _,
-            } => {
+            ManagerEvent::DeviceAdded { mac, alias, .. } => {
                 self.aliases
                     .lock()
                     .unwrap()

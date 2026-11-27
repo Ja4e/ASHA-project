@@ -151,6 +151,108 @@ pub trait RoutingBackend: Send {
     fn event_source(&self) -> Option<Box<dyn PulseEventSource>> {
         None
     }
+
+    /// Hold EVERY branch gate at once (the strict dual-output
+    /// barrier's global close). Returns the new gate generation.
+    ///
+    /// Backends without branch gates (the pactl backend) refuse: the
+    /// barrier then degrades to the sink-side gate alone and the
+    /// refusal is logged, never swallowed.
+    fn routing_gate_hold(&mut self) -> Result<u64, String> {
+        Err("branch gates are not supported by this backend".into())
+    }
+
+    /// Release every branch gate. Opening is the CALLER's verified
+    /// decision (both branches ready, current-generation, release
+    /// requirements met); the gate is only the enforcement point, so
+    /// this never checks readiness itself.
+    fn routing_gate_release(&mut self) -> Result<u64, String> {
+        Err("branch gates are not supported by this backend".into())
+    }
+
+    /// The whole routing-gate state: one report per created branch
+    /// (existence, streaming, ACTUAL frame delivery, gate state) plus
+    /// the gate generation.
+    fn routing_gate_state(&mut self) -> Result<RoutingGateSnapshot, String> {
+        Err("branch gates are not supported by this backend".into())
+    }
+
+    /// The software volume fallback: one linear gain (0.0 = silence,
+    /// 1.0 = unity) applied identically to every branch's data path.
+    fn set_branch_volume(&mut self, _linear: f32) -> Result<(), String> {
+        Err("branch volume is not supported by this backend".into())
+    }
+
+    /// Probe the physical targets' volume capabilities. `hardware` is
+    /// claimed ONLY from a device route carrying hardware-flagged
+    /// `channelVolumes`; a successful parameter submission alone
+    /// never qualifies (node gain may be adapter software).
+    fn probe_output_volume(&mut self, _targets: &[String]) -> Result<VolumeProbeReport, String> {
+        Err("volume probing is not supported by this backend".into())
+    }
+}
+
+/// One output branch's state as the routing layer reports it — the
+/// strict dual-output barrier's per-branch view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchReport {
+    /// The route id (`create_loopback`'s return value).
+    pub id: String,
+    /// The side's null-sink name (the loopback source, `.monitor`
+    /// stripped).
+    pub source: String,
+    /// The resolved target sink name.
+    pub target: String,
+    /// The branch's stream nodes exist in the server graph.
+    pub present: bool,
+    /// The playback stream is in the Streaming state.
+    pub streaming: bool,
+    /// Frames pulled from the side's monitor.
+    pub frames_in: u64,
+    /// Frames of REAL audio delivered toward the target (silence fed
+    /// during starvation does not count: Streaming state alone is not
+    /// frame delivery).
+    pub frames_out: u64,
+    /// Frames dropped while the branch gate was held.
+    pub frames_gated: u64,
+    /// Frames of silence the playback path starved in.
+    pub frames_starved: u64,
+    /// Frames dropped by ring overrun (the target fell behind).
+    pub frames_dropped: u64,
+    /// Whether the branch gate is held (forwarding suppressed).
+    pub gated: bool,
+    /// The branch gate's generation.
+    pub generation: u64,
+}
+
+/// The whole routing-gate state — every branch at once plus the
+/// generation of the last hold/release transition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoutingGateSnapshot {
+    /// The gate generation (bumped by every hold/release).
+    pub generation: u64,
+    /// One report per created branch, in creation order.
+    pub branches: Vec<BranchReport>,
+}
+
+/// One physical target's verified volume capabilities.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetVolumeCaps {
+    /// The target sink name that was probed.
+    pub target: String,
+    /// The node exists AND a Props write read back the written
+    /// volumes (server-confirmed).
+    pub node_verified: bool,
+    /// A device route carried hardware-flagged `channelVolumes` (the
+    /// hardware-mixer marker). False means unverified.
+    pub hardware: bool,
+}
+
+/// The probe result the combined-output volume controller decides on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VolumeProbeReport {
+    /// One entry per probed target, in probe order.
+    pub targets: Vec<TargetVolumeCaps>,
 }
 
 // ----------------------------------------------------------- legacy backend
@@ -668,4 +770,14 @@ mod tests {
         assert_eq!(note.chosen, "native-pipewire");
         assert!(note.fell_back_from.is_none());
     }
+}
+
+/// Percent (the pactl level: 100 = unity) to linear volume.
+pub fn percent_to_linear(percent: u32) -> f32 {
+    percent as f32 / 100.0
+}
+
+/// Linear volume to the pactl percent level (rounded).
+pub fn linear_to_percent(linear: f32) -> u32 {
+    (linear.clamp(0.0, 10.0) * 100.0).round() as u32
 }

@@ -266,13 +266,18 @@ mod tests {
 
     #[test]
     fn registry_loads() {
-        // 699 = 689 + the ten dual-device/routing/GUI keys:
+        // 705 = 699 (689 + the ten dual-device/routing/GUI keys:
         // AUDIO.BACKEND, AUDIO.NATIVE_FALLBACK_POLICY, AUDIO.ROUTING_MODE,
         // AUDIO.TARGET1_MODE, AUDIO.TARGET2_MODE, AUDIO.START_MIN_SIDES,
         // AUDIO.START_CONCURRENT, GTK.DESIGN,
-        // GTK.ORIGINAL_VOLUME_THROTTLE_MS, APP.DEVICE_LIFECYCLE_LOG.
-        assert_eq!(REGISTRY.options.len(), 699);
-        assert_eq!(REGISTRY.schema.len(), 699);
+        // GTK.ORIGINAL_VOLUME_THROTTLE_MS, APP.DEVICE_LIFECYCLE_LOG)
+        // + the phase-80 recovery keys (ASHA.RESTART_SINK_ON_STREAMING_TRANSITION,
+        // ASHA.RESTART_SINK_MIN_PAUSE_SECONDS, AUDIO.ROUTING_RECONCILE_INTERVAL —
+        // the earlier 699 pin predated them)
+        // + the dual-output keys (AUDIO.DUAL_BARRIER,
+        // AUDIO.OUTPUT_VOLUME_MODE, AUDIO.OUTPUT_VOLUME_DEFAULT).
+        assert_eq!(REGISTRY.options.len(), 705);
+        assert_eq!(REGISTRY.schema.len(), 705);
         assert!(!REGISTRY.canonical.is_empty());
     }
 

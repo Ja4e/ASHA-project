@@ -84,7 +84,7 @@ fn content_and_clicks() {
     );
 
     let s = host.snapshot().expect("snapshot");
-    assert_eq!(s.title, "ASHA Latency Control");
+    assert_eq!(s.title, "ASHA Manager");
     assert_eq!(s.devices_text, "Devices: none");
     assert_eq!(s.latencies, Some((34, 0)));
     assert_eq!(

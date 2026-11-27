@@ -53,6 +53,21 @@ impl WindowHost {
         }
     }
 
+    /// Push a fresh model into the LIVE window — the device-event
+    /// refresh path (the C++ `SetDeviceUpdatedCallback` →
+    /// `UpdateDevice` chain the port was missing). The original host
+    /// re-feeds itself from the lifecycle registry; the legacy host
+    /// re-presents through its own `open_ui`. Never blocks: the model
+    /// crosses to the GUI thread through a glib idle.
+    pub fn refresh_ui(&self) {
+        match self {
+            WindowHost::Legacy(h) => {
+                let _ = h.open_ui();
+            }
+            WindowHost::Original(h) => h.refresh_from_feed(),
+        }
+    }
+
     /// Tear the window down (app shutdown; both hosts are safe to
     /// destroy when the GUI never started).
     pub fn destroy(&self) {
@@ -363,7 +378,7 @@ impl Application {
                         None,
                     )
                     .as_str()
-                    .unwrap_or("ASHA Devices")
+                    .unwrap_or("ASHA Manager")
                     .to_owned();
                 // GTK.SHOW_LATENCY_CONTROLS (off by default): the
                 // original window stays the pure C++ volume design;
@@ -474,9 +489,41 @@ impl Application {
                 let volume_logger = self.logger;
                 let lifecycle_for_stream = Arc::clone(&self.device_lifecycle);
                 let lifecycle_for_mic = Arc::clone(&self.device_lifecycle);
+                let bus_for_stream = Arc::clone(&self.event_bus);
+                let bus_for_mic = Arc::clone(&self.event_bus);
+                let volume_sync_for_stream = Arc::clone(&self.volume_sync);
                 let writer_for_stream = Arc::clone(&gatt_writer);
                 let manager_for_mic = Arc::clone(&self.manager_slot);
+                let output_volume_ctrl = Arc::clone(&self.output_volume);
+                let output_volume_for_feed = Arc::clone(&self.output_volume);
+                let coordinator_for_feed = Arc::clone(&self.coordinator);
                 let volume = asha_gui::original::VolumeActions {
+                    set_output_volume: Arc::new(move |value| {
+                        // The combined physical-output volume: the
+                        // controller's apply runs OFF the GUI thread
+                        // (the PendingEvent throttle coalesced the
+                        // drag; one short-lived worker per applied
+                        // value, the stream-volume write's pattern).
+                        let ctrl = Arc::clone(&output_volume_ctrl);
+                        let _ = std::thread::Builder::new()
+                            .name("gtk-output-volume".to_owned())
+                            .spawn(move || {
+                                let status = ctrl.apply(value.clamp(0, 150) as u32);
+                                let mechanism = match &status.mechanism {
+                                    crate::app::combined_output::VolumeMechanism::HardwareBoth => "hardware (verified on both outputs)",
+                                    crate::app::combined_output::VolumeMechanism::SoftwareBoth => "software (identical branch gain)",
+                                    crate::app::combined_output::VolumeMechanism::LegacySinkVolume => "legacy pactl sink volume",
+                                    crate::app::combined_output::VolumeMechanism::Failed(e) => {
+                                        eprintln!("[GUI] output volume failed: {e}");
+                                        "failed"
+                                    }
+                                };
+                                eprintln!(
+                                    "[GUI] output volume {}% applied via {}",
+                                    status.percent, mechanism
+                                );
+                            });
+                    }),
                     set_stream_volume: Arc::new(move |side, value| {
                         let app_side = match side {
                             asha_gui::original::VolumeSide::Left => {
@@ -507,6 +554,9 @@ impl Application {
                             .unwrap_or_else(|| stream_primary.clone());
                         drop(reg);
                         let writer = Arc::clone(&writer_for_stream);
+                        let lifecycle_for_stream = Arc::clone(&lifecycle_for_stream);
+                        let volume_sync_for_stream = Arc::clone(&volume_sync_for_stream);
+                        let bus_for_stream = Arc::clone(&bus_for_stream);
                         let logger = volume_logger;
                         let _ = std::thread::Builder::new()
                             .name("gtk-original-volume".to_owned())
@@ -515,15 +565,34 @@ impl Application {
                                 // byte to the ASHA volume
                                 // characteristic (type "command").
                                 let hex = format!("0x{:02x}", (value as i8) as u8);
+                                let volume_byte = (value as i8) as u8;
                                 match writer.write_manual_characteristic(
                                     &mac,
                                     &uuid,
                                     &hex,
                                     write_timeout,
                                 ) {
-                                    Ok(true) => logger.info(&format!(
-                                        "[GUI] stream volume {value} written to {mac}"
-                                    )),
+                                    Ok(true) => {
+                                        // The confirmed write becomes the
+                                        // DEVICE's state (the slider's next
+                                        // refresh shows the confirmed
+                                        // value) AND the application's
+                                        // single applied-volume choke
+                                        // point (persistence + the
+                                        // post-connect re-assert, the
+                                        // same discipline the manual
+                                        // queue's writes follow).
+                                        lifecycle_for_stream
+                                            .lock()
+                                            .unwrap()
+                                            .set_stream_volume(&mac, value as i8);
+                                        volume_sync_for_stream.applied(volume_byte);
+                                        bus_for_stream
+                                            .publish(&Event::DeviceTelemetry { mac: mac.clone() });
+                                        logger.info(&format!(
+                                            "[GUI] stream volume {value} written to {mac}"
+                                        ))
+                                    }
                                     Ok(false) => logger.warn(&format!(
                                         "[GUI] stream volume write to {mac} not confirmed"
                                     )),
@@ -563,6 +632,8 @@ impl Application {
                             .unwrap_or_else(|| mic_primary.clone());
                         drop(reg);
                         let manager_slot = Arc::clone(&manager_for_mic);
+                        let lifecycle_for_mic = Arc::clone(&lifecycle_for_mic);
+                        let bus_for_mic = Arc::clone(&bus_for_mic);
                         let logger = volume_logger;
                         let _ = std::thread::Builder::new()
                             .name("gtk-original-mic".to_owned())
@@ -585,6 +656,17 @@ impl Application {
                                     Some(write_timeout),
                                 ) {
                                     asha_bluetooth::gatt::WriteResult::Confirmed => {
+                                        // The confirmed write becomes the
+                                        // device's state; the GUI refresh
+                                        // follows (the confirmed value,
+                                        // not the requested one).
+                                        lifecycle_for_mic
+                                            .lock()
+                                            .unwrap()
+                                            .set_mic_volume(&mac, byte);
+                                        bus_for_mic.publish(&Event::DeviceTelemetry {
+                                            mac: mac.clone(),
+                                        });
                                         logger.info(&format!(
                                             "[GUI] microphone volume {byte} written to {mac}"
                                         ))
@@ -599,7 +681,24 @@ impl Application {
                 WindowHost::Original(Arc::new(asha_gui::original::OriginalHost::new(
                     asha_gui::original::OriginalHostConfig {
                         title,
-                        model_feed: Arc::new(move || super::gui_original::feed_model(&lifecycle)),
+                        // The feeder re-reads the LIVE state on every
+                        // (re)open AND on every device-event refresh:
+                        // the registry's device telemetry and the
+                        // output controller's last APPLIED percent
+                        // (never a zero default while a valid value
+                        // exists).
+                        model_feed: Arc::new(move || {
+                            // The shared ASHA stream volume the
+                            // coordinator last confirmed (seed or
+                            // write), as the two's-complement i8.
+                            let stream_volume =
+                                coordinator_for_feed.last_volume().map(|byte| byte as i8);
+                            super::gui_original::feed_model(
+                                &lifecycle,
+                                output_volume_for_feed.status().percent,
+                                stream_volume,
+                            )
+                        }),
                         latency,
                         volume: Some(volume),
                         volume_throttle_ms: throttle_ms,
@@ -637,10 +736,41 @@ impl Application {
                     }
                 });
         });
+        // The device-event model refreshes: every device lifecycle
+        // transition (and the quieter telemetry updates — RSSI,
+        // battery, confirmed volume writes) re-feeds the LIVE
+        // window's model. This is the C++ `SetDevice*Callback` →
+        // `UpdateDevice` chain the port was missing: the original
+        // window's labels and sliders now follow the real device
+        // state instead of staying at whatever the FIRST open fed.
+        // The callback never blocks the dispatch thread: the refresh
+        // itself runs on a short-lived worker (the host's model
+        // build is posted onto the GUI thread through a glib idle).
+        let mut refresh_subscriptions = Vec::new();
+        for topic in [
+            "DeviceConnected",
+            "DeviceDisconnected",
+            "DeviceReconnected",
+            "DeviceTelemetry",
+        ] {
+            let host_for_refresh = host.clone();
+            let refresh = self.event_bus.subscribe(topic, move |_| {
+                let host = host_for_refresh.clone();
+                // Never build a model on the event dispatch thread.
+                let _ = std::thread::Builder::new()
+                    .name("gui-model-refresh".to_owned())
+                    .spawn(move || host.refresh_ui());
+            });
+            refresh_subscriptions.push(refresh);
+        }
         Ok(GuiRuntime {
             host,
             controller,
-            _subscriptions: vec![trigger, reopen],
+            _subscriptions: {
+                let mut subs = vec![trigger, reopen];
+                subs.extend(refresh_subscriptions);
+                subs
+            },
         })
     }
 

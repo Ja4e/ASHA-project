@@ -108,6 +108,13 @@ pub struct OriginalWindowModel {
     pub reconnect_rssi: Option<i64>,
     pub left: OriginalDeviceModel,
     pub right: OriginalDeviceModel,
+    /// The combined output volume (0..100) shown by the Output
+    /// slider; `None` keeps the 100% default.
+    pub output_volume_percent: Option<u32>,
+    /// Whether a device has EVER been seen (the C++ distinguished the
+    /// initial "No device found" search state from the REMOVED
+    /// device's cleared row; the feeder carries that distinction).
+    pub device_seen: bool,
 }
 
 impl Default for OriginalWindowModel {
@@ -116,6 +123,8 @@ impl Default for OriginalWindowModel {
             sink_name: String::new(),
             hisync: None,
             reconnect_rssi: None,
+            output_volume_percent: None,
+            device_seen: false,
             left: OriginalDeviceModel::blank(),
             right: OriginalDeviceModel::blank(),
         }
@@ -213,8 +222,8 @@ pub mod host_original;
 
 #[cfg(feature = "gtk")]
 pub use host_original::{
-    LatencyActions, LatencyBlock, OriginalHost, OriginalHostConfig, VolumeActions, VolumeControl,
-    VolumeSide,
+    DeviceWidgetState, LatencyActions, LatencyBlock, OriginalHost, OriginalHostConfig,
+    SliderSnapshot, VolumeActions, VolumeControl, VolumeSide,
 };
 
 #[cfg(test)]

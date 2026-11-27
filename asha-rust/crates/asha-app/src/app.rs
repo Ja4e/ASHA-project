@@ -55,6 +55,7 @@ use crate::persistence::{
 };
 use crate::sink::{AshaProcessManager, SinkLine, SpawnEvents};
 
+pub mod combined_output;
 pub mod connect_cooldown;
 pub mod connection_delay;
 pub mod connection_health;
@@ -157,6 +158,13 @@ pub struct Application {
     /// Selection with its fallback policy, the per-call backend
     /// Factory every combiner path goes through).
     routing: Arc<RoutingWiring>,
+    /// The strict dual-output barrier (AUDIO.DUAL_BARRIER): the
+    /// routing-side branch gates' owner, driven by the stream-control
+    /// engine's jobs.
+    dual_barrier: Arc<crate::app::combined_output::CombinedOutputBarrier>,
+    /// The combined physical-output volume controller
+    /// (AUDIO.OUTPUT_VOLUME_*): the GUI slider's backend.
+    output_volume: Arc<crate::app::combined_output::OutputVolumeController>,
     ///: the routing targets' identity registry
     /// (`AUDIO.TARGET1_MODE` / `AUDIO.TARGET2_MODE`).
     target_registry: Arc<Mutex<TargetPair>>,
@@ -392,6 +400,20 @@ impl Application {
             PactlProtocol::default(),
             &logger,
         );
+        // The combined-output barrier + the physical-output volume
+        // controller: both drive the session's ONE backend (the
+        // wiring's factory). The barrier defaults to strict for native
+        // sessions; the volume controller probes and applies.
+        let dual_barrier = crate::app::combined_output::CombinedOutputBarrier::from_resolver(
+            &config.resolver,
+            Arc::clone(&routing.make_backend),
+            Logger::new("DUAL-BARRIER"),
+        );
+        let output_volume = crate::app::combined_output::OutputVolumeController::from_resolver(
+            &config.resolver,
+            Arc::clone(&routing.make_backend),
+            Logger::new("OUTPUT-VOLUME"),
+        );
         let combiner_enabled = combiner_enabled && !routing.disabled;
         let combiner = build_combiner(&config.resolver, routing.routing_mode);
         //: the routing targets' identity registry.
@@ -491,6 +513,7 @@ impl Application {
                 volume: Arc::clone(&volume_sync),
                 combiner: Arc::clone(&combiner),
                 routing: Arc::clone(&routing),
+                output_volume: Arc::clone(&output_volume),
                 target_registry: Arc::clone(&target_registry),
                 device_lifecycle: Arc::clone(&device_lifecycle),
                 start_concurrent,
@@ -702,6 +725,8 @@ impl Application {
             connection_health: Mutex::new(None),
             combiner,
             routing,
+            dual_barrier,
+            output_volume,
             target_registry,
             device_lifecycle,
             packet_loss,
@@ -1118,6 +1143,11 @@ impl Application {
         self.logger.warn(
             "Audio server restarted: resetting the pactl module bookkeeping and rebuilding the topology",
         );
+        // The combined-output barrier's epochs and gate state died
+        // with the connection; the volume probe cache is stale too
+        // (the reconstruction re-materializes and re-applies).
+        self.dual_barrier.on_routing_restarted();
+        self.output_volume.on_routing_restarted();
         //: every resolved runtime id is stale.
         self.target_registry.lock().unwrap().on_server_restarted();
         {
@@ -1472,6 +1502,15 @@ impl Application {
                 }
             }
         }
+        // The GUI's device-info refresh trigger for the QUIETER BlueZ
+        // Property changes (RSSI/battery/alias): DeviceConnected,
+        // DeviceDisconnected and DeviceReconnected are published by
+        // publish_device_event below; this covers the updates that
+        // carry no lifecycle transition.
+        if let ManagerEvent::DeviceAdded { mac, .. } = event {
+            self.event_bus
+                .publish(&asha_core::events::Event::DeviceTelemetry { mac: mac.clone() });
+        }
         self.publish_device_event(event);
         //: device-set changes poke the connection-health
         // Monitor so its pacing re-evaluates at once — a registration
@@ -1644,6 +1683,7 @@ impl Application {
             devices,
             Logger::new("ASHA-CONTROL"),
         );
+        engine.set_routing_barrier(Some(Arc::clone(&self.dual_barrier)));
         *self.stream_control.lock().unwrap() = Some(engine);
         *self.gate.lock().unwrap() = gate;
     }
@@ -2292,6 +2332,7 @@ fn resolver_f64(resolver: &asha_config::ConfigResolver, key: &str, default: f64)
 }
 
 struct AppDeps {
+    output_volume: Arc<crate::app::combined_output::OutputVolumeController>,
     manager: Arc<Mutex<Option<Arc<BluetoothManager>>>>,
     sink: Arc<AshaProcessManager>,
     /// The volume choke point: write_volume routes every
@@ -2560,6 +2601,8 @@ impl CoordinatorDeps for AppDeps {
             return false;
         }
         let combiner = Arc::clone(&self.combiner);
+        let output_volume = Arc::clone(&self.output_volume);
+        let volume_target_registry = Arc::clone(&self.target_registry);
         let make = Arc::clone(&self.routing.make_backend);
         let make_for_events = Arc::clone(&make);
         let backend_factory = move || make();
@@ -2613,6 +2656,25 @@ impl CoordinatorDeps for AppDeps {
                         logger.warn(&format!(
                             "Audio combiner dual start: {:?} (side1={:?}, side2={:?})",
                             report.outcome, report.side1.outcome, report.side2.outcome
+                        ));
+                    }
+                    // The routing topology (re)materialized: refresh
+                    // the volume controller's targets and re-apply the
+                    // last logical percent (the branches start with
+                    // the gates closed; the barrier owns the opening).
+                    if matches!(report.outcome, asha_audio::combiner::StartOutcome::Running) {
+                        let targets = {
+                            let reg = volume_target_registry.lock().unwrap();
+                            vec![
+                                reg.target1.effective_name().to_owned(),
+                                reg.target2.effective_name().to_owned(),
+                            ]
+                        };
+                        output_volume.set_targets(targets);
+                        let status = output_volume.apply(output_volume.status().percent);
+                        logger.info(&format!(
+                            "[OUTPUT-VOLUME] re-applied after routing start: {}% via {:?}",
+                            status.percent, status.mechanism
                         ));
                     }
                     report.outcome

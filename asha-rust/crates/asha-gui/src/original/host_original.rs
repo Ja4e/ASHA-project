@@ -78,6 +78,14 @@ thread_local! {
     /// `set_volume` automation path (rebuilt with every window; see
     /// `build_grid`).
     static SLIDERS: RefCell<Vec<(VolumeSide, gtk::Scale, gtk::Scale)>> = const { RefCell::new(Vec::new()) };
+    /// The combined-output volume scales (not per-side): the
+    /// automation path drives them like the device sliders.
+    static OUTPUT_SLIDERS: RefCell<Vec<gtk::Scale>> = const { RefCell::new(Vec::new()) };
+    /// The live device labels (side → name/battery/rssi) and the
+    /// sink-name row, for the inspection snapshot below.
+    static DEVICE_LABELS: RefCell<Vec<(VolumeSide, [gtk::Label; 3])>> =
+        const { RefCell::new(Vec::new()) };
+    static SINK_NAME_LABEL: RefCell<Option<gtk::Label>> = const { RefCell::new(None) };
     /// The GUI thread's main loop (quit at destroy).
     static LOOP: RefCell<Option<glib::MainLoop>> = const { RefCell::new(None) };
 }
@@ -99,6 +107,68 @@ pub enum VolumeControl {
     Microphone,
 }
 
+/// One side's live widget state (the inspection snapshot): the
+/// label texts and the two sliders' values and value-drawing flags.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DeviceWidgetState {
+    /// The "Name:" row's text.
+    pub name: String,
+    /// The "Battery:" row's text.
+    pub battery: String,
+    /// The "Rssi:" row's text.
+    pub rssi: String,
+    /// The stream-volume slider's current value (-128..0).
+    pub stream_volume: i64,
+    /// The microphone slider's current value (0..255).
+    pub mic_volume: i64,
+    /// Whether the stream slider draws its numerical value.
+    pub stream_draws_value: bool,
+    /// Whether the microphone slider draws its numerical value.
+    pub mic_draws_value: bool,
+}
+
+/// The live window's widget state (the inspection snapshot): the
+/// sink-name row, both device widgets, and the output slider.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SliderSnapshot {
+    /// The window's title row (the device name line).
+    pub sink_name: String,
+    /// The left column's device widget.
+    pub left: DeviceWidgetState,
+    /// The right column's device widget.
+    pub right: DeviceWidgetState,
+    /// The output slider's current value (0..100).
+    pub output: i64,
+    /// Whether the output slider draws its numerical value.
+    pub output_draws_value: bool,
+}
+
+/// Read one side's widget state (GUI thread only).
+fn device_widget_state(side: VolumeSide) -> DeviceWidgetState {
+    let mut state = DeviceWidgetState::default();
+    SLIDERS.with(|sliders| {
+        for (slider_side, stream, mic) in sliders.borrow().iter() {
+            if *slider_side != side {
+                continue;
+            }
+            state.stream_volume = stream.value() as i64;
+            state.mic_volume = mic.value() as i64;
+            state.stream_draws_value = stream.draws_value();
+            state.mic_draws_value = mic.draws_value();
+        }
+    });
+    DEVICE_LABELS.with(|labels| {
+        for (label_side, [name, battery, rssi]) in labels.borrow().iter() {
+            if *label_side == side {
+                state.name = name.label().to_string();
+                state.battery = battery.label().to_string();
+                state.rssi = rssi.label().to_string();
+            }
+        }
+    });
+    state
+}
+
 /// The device-side volume write channels (the C++
 /// `Side::SetStreamVolume` / `Side::SetMicrophoneVolume`
 /// equivalents), provided by the application. Called ON the GUI
@@ -109,6 +179,9 @@ pub struct VolumeActions {
     pub set_stream_volume: Arc<dyn Fn(VolumeSide, i64) + Send + Sync>,
     /// Microphone volume: `value` in 0..255.
     pub set_microphone_volume: Arc<dyn Fn(VolumeSide, i64) + Send + Sync>,
+    /// The combined PHYSICAL output volume: `value` in 0..100 (the
+    /// pactl percent level; the GATT domains above stay untouched).
+    pub set_output_volume: Arc<dyn Fn(i64) + Send + Sync>,
 }
 
 /// The C++ `DeviceWidget::PendingEvent` port: rapid slider bursts
@@ -357,6 +430,24 @@ impl OriginalHost {
         });
     }
 
+    /// Set the combined OUTPUT volume programmatically — the
+    /// automation path (and the tests): routes through the SAME
+    /// value-changed signal a user drag takes, so the write
+    /// throttling applies too. A no-op when the GUI thread is not
+    /// running.
+    pub fn set_output_volume(&self, value: i64) {
+        if !self.shared.running.load(Ordering::SeqCst) {
+            return;
+        }
+        glib::idle_add_once(move || {
+            OUTPUT_SLIDERS.with(|sliders| {
+                for scale in sliders.borrow().iter() {
+                    scale.set_value(value.clamp(0, 100) as f64);
+                }
+            });
+        });
+    }
+
     /// Open (or reopen) the window with a freshly fed model: spawn
     /// the GUI thread on the first call, and on later calls present
     /// the existing window with refreshed content. Returns whether
@@ -419,6 +510,61 @@ impl OriginalHost {
             }
         }
         false
+    }
+
+    /// Push a fresh model into the LIVE window: the device widgets'
+    /// labels and slider positions re-build on the GUI thread (the
+    /// same `post` path a reopen takes). The C++ equivalent was the
+    /// `SetDeviceAdded/Updated/RemovedCallback` → `UpdateDevice`
+    /// chain: the Rust port kept the model but never pushed updates —
+    /// this is that missing half. A no-op when the GUI thread is not
+    /// running or the window was closed (the next `open` re-feeds);
+    /// never blocks the caller (the model crosses to the GUI thread
+    /// through a glib idle).
+    pub fn refresh(&self, model: OriginalWindowModel) {
+        if self.shared.running.load(Ordering::SeqCst) {
+            post(&self.shared, model);
+        }
+    }
+
+    /// Read the live window's widget state (the sliders' values, the
+    /// device labels' texts, whether the scales draw their numerical
+    /// value): the verification path for the slider INITIALIZATION
+    /// and the model refresh. `None` when the GUI thread is not
+    /// running or the read did not complete in time.
+    pub fn snapshot_sliders(&self) -> Option<SliderSnapshot> {
+        if !self.shared.running.load(Ordering::SeqCst) {
+            return None;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        glib::idle_add_once(move || {
+            let snapshot = SliderSnapshot {
+                sink_name: SINK_NAME_LABEL
+                    .with(|l| l.borrow().clone().map(|l| l.label().to_string()))
+                    .unwrap_or_default(),
+                left: device_widget_state(VolumeSide::Left),
+                right: device_widget_state(VolumeSide::Right),
+                output: OUTPUT_SLIDERS
+                    .with(|s| s.borrow().first().map(|scale| scale.value() as i64))
+                    .unwrap_or(0),
+                output_draws_value: OUTPUT_SLIDERS
+                    .with(|s| s.borrow().first().map(|scale| scale.draws_value()))
+                    .unwrap_or(false),
+            };
+            let _ = tx.send(snapshot);
+        });
+        rx.recv_timeout(Duration::from_secs(2)).ok()
+    }
+
+    /// Push a freshly FED model into the live window: the application's
+    /// device-event refresh path — the feeder re-reads the registry
+    /// (and the output controller's applied percent) on the CALLING
+    /// thread, then the build happens on the GUI thread.
+    pub fn refresh_from_feed(&self) {
+        if self.shared.running.load(Ordering::SeqCst) {
+            let model = (self.shared.feed)();
+            post(&self.shared, model);
+        }
     }
 
     /// Whether the window is currently visible.
@@ -496,6 +642,9 @@ fn destroy_tracked_window() {
         }
     });
     SLIDERS.with(|sliders| sliders.borrow_mut().clear());
+    OUTPUT_SLIDERS.with(|sliders| sliders.borrow_mut().clear());
+    DEVICE_LABELS.with(|labels| labels.borrow_mut().clear());
+    SINK_NAME_LABEL.with(|l| *l.borrow_mut() = None);
 }
 
 /// Build a fresh window with `model`, wire its signals, track it and
@@ -593,18 +742,28 @@ fn build_grid(
     // A fresh build replaces the tracked sliders (the automation
     // path must never touch a destroyed window's scales).
     SLIDERS.with(|sliders| sliders.borrow_mut().clear());
+    OUTPUT_SLIDERS.with(|sliders| sliders.borrow_mut().clear());
     let layout = gtk::Grid::new();
     layout.set_column_spacing(6);
     layout.set_row_spacing(6);
     let mut row = 0;
 
     // Row 0: the sink-name title (the C++ m_pw_name, spanning both
-    // columns; "No device found" until a device reports).
+    // columns). Three states, exactly the C++'s: "No device found"
+    // while NO device was ever seen (the searching state), the
+    // device's name while connected, and the CLEARED row after a
+    // removal (`OnDeviceRemoved` set it to "") — distinct states,
+    // never a misleading "No device found" while a device exists.
     let sink_name = gtk::Label::new(Some(if model.sink_name.is_empty() {
-        "No device found"
+        if model.device_seen {
+            ""
+        } else {
+            "No device found"
+        }
     } else {
         &model.sink_name
     }));
+    SINK_NAME_LABEL.with(|l| *l.borrow_mut() = Some(sink_name.clone()));
     sink_name.set_hexpand(true);
     layout.attach(&sink_name, 0, row, 2, 1);
     row += 1;
@@ -629,6 +788,7 @@ fn build_grid(
     let rssi = gtk::Scale::with_range(gtk::Orientation::Horizontal, -127.0, 0.0, 1.0);
     rssi.set_round_digits(0);
     rssi.set_draw_value(true);
+    rssi.set_value_pos(gtk::PositionType::Right);
     rssi.set_value(model.reconnect_rssi.unwrap_or(0) as f64);
     rssi.set_hexpand(true);
     layout.attach(&rssi, 1, row, 1, 1);
@@ -641,6 +801,38 @@ fn build_grid(
     right.set_hexpand(true);
     layout.attach(&left, 0, row, 1, 1);
     layout.attach(&right, 1, row, 1, 1);
+    row += 1;
+
+    // Row 4: the COMBINED OUTPUT volume — one slider for both
+    // physical outputs (the third volume domain: neither the GATT
+    // stream nor the GATT microphone sliders above). Throttled with
+    // the same PendingEvent coalescing the device sliders use; the
+    // application's write runs off the GUI thread.
+    let output_label = right_aligned("Output:");
+    layout.attach(&output_label, 0, row, 1, 1);
+    let output_scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 1.0);
+    output_scale.set_round_digits(0);
+    output_scale.set_draw_value(true);
+    output_scale.set_value_pos(gtk::PositionType::Right);
+    output_scale.set_value(model.output_volume_percent.unwrap_or(100) as f64);
+    output_scale.set_sensitive(volume.is_some());
+    output_scale.set_hexpand(true);
+    if let Some(actions) = volume {
+        let throttle = Rc::new(PendingEvent::new());
+        let write = Arc::clone(&actions.set_output_volume);
+        let scale = output_scale.clone();
+        output_scale.connect_value_changed(move |_| {
+            let value = scale.value() as i64;
+            let write = Arc::clone(&write);
+            PendingEvent::post(
+                &throttle,
+                volume_throttle_ms,
+                Box::new(move || write(value)),
+            );
+        });
+    }
+    OUTPUT_SLIDERS.with(|sliders| sliders.borrow_mut().push(output_scale.clone()));
+    layout.attach(&output_scale, 1, row, 1, 1);
     row += 1;
 
     // The latency block (the Python design's), BELOW the devices in
@@ -745,21 +937,31 @@ fn device_grid(
     grid.attach(&name, 1, row, 1, 1);
     row += 1;
 
-    // "Battery:" + percent.
+    // "Battery:" + percent. None is an EXPLICIT unavailable state
+    // (the device does not expose `org.bluez.Battery1`), never an
+    // unexplained empty field — and never a fabricated value.
     let battery_label = right_aligned("Battery:");
     grid.attach(&battery_label, 0, row, 1, 1);
     let battery = gtk::Label::new(Some(
-        &model.battery.map(|b| format!("{b}%")).unwrap_or_default(),
+        &model
+            .battery
+            .map(|b| format!("{b}%"))
+            .unwrap_or_else(|| "—".to_owned()),
     ));
     battery.set_hexpand(true);
     grid.attach(&battery, 1, row, 1, 1);
     row += 1;
 
-    // "Rssi:" + dB.
+    // "Rssi:" + dB. None is an explicit unavailable state (BlueZ
+    // has not observed an RSSI for this device — the C++ showed the
+    // side's last known value the same way).
     let rssi_label = right_aligned("Rssi:");
     grid.attach(&rssi_label, 0, row, 1, 1);
     let rssi = gtk::Label::new(Some(
-        &model.rssi.map(|r| format!("{r} dB")).unwrap_or_default(),
+        &model
+            .rssi
+            .map(|r| format!("{r} dB"))
+            .unwrap_or_else(|| "—".to_owned()),
     ));
     rssi.set_hexpand(true);
     grid.attach(&rssi, 1, row, 1, 1);
@@ -774,6 +976,12 @@ fn device_grid(
     grid.attach(&volume_label, 0, row, 1, 1);
     let volume_scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, -128.0, 0.0, 1.0);
     volume_scale.set_round_digits(0);
+    // The numerical value the slider stands at (the C++ drew the
+    // reconnect-RSSI scale's value the same way): drawn ON the
+    // scale, right of the fill, updating live while dragging — no
+    // backend write is involved in the display itself.
+    volume_scale.set_draw_value(true);
+    volume_scale.set_value_pos(gtk::PositionType::Right);
     if let Some(v) = model.stream_volume {
         volume_scale.set_value(v as f64);
     }
@@ -805,6 +1013,8 @@ fn device_grid(
     grid.attach(&mic_label, 0, row, 1, 1);
     let mic_scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 255.0, 1.0);
     mic_scale.set_round_digits(0);
+    mic_scale.set_draw_value(true);
+    mic_scale.set_value_pos(gtk::PositionType::Right);
     if let Some(v) = model.mic_volume {
         mic_scale.set_value(v as f64);
     }
@@ -829,6 +1039,9 @@ fn device_grid(
     // Track the pair for the automation path (cleared by the next
     // build or the window's destruction).
     SLIDERS.with(|sliders| sliders.borrow_mut().push((side, volume_scale, mic_scale)));
+    // Track the label rows for the inspection snapshot (same
+    // lifecycle as the sliders).
+    DEVICE_LABELS.with(|labels| labels.borrow_mut().push((side, [name, battery, rssi])));
 
     grid
 }

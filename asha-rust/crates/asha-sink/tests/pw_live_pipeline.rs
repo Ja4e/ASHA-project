@@ -349,11 +349,24 @@ impl Pipeline {
                     inner,
                     stats: BufferStats::default(),
                 })));
+                // The threaded buffer's own derivation: its
+                // delivery thread paces dry-ring silence, so the
+                // policy's ticker flag is FALSE (the aggregator's
+                // `silence_policy()` derives exactly this for the
+                // default algorithm). PipeWire 1.4 pauses the node
+                // when no producer is linked — the threaded buffer
+                // rides that out with its own silence pacing, which
+                // is what this test asserts.
+                let threaded_silence = asha_sink::config::SilencePolicy {
+                    hold_seconds: 0.0,
+                    forever: false,
+                    ticker_feeds_silence: false,
+                };
                 let _ = rt.lock().unwrap().as_ref().unwrap().add_stream(
                     &format!("asha_{hisync}"),
                     device.name(),
                     tee,
-                    asha_sink::config::SilencePolicy::legacy(),
+                    threaded_silence,
                 );
             });
         }

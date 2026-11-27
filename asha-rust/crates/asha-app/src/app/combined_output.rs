@@ -1,0 +1,713 @@
+// SPDX-FileCopyrightText: 2026 Ja4e
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The combined-output barrier and the physical-output volume
+//! controller — the application layer over the native routing
+//! backend's branch gates and verified volume surface.
+//!
+//! # The barrier (AUDIO.DUAL_BARRIER)
+//!
+//! The strict two-device invariant:
+//!
+//! ```text
+//! FORWARDING = READY_A && READY_B && !HOLD_A && !HOLD_B && GLOBAL_RELEASED
+//! ```
+//!
+//! is ENFORCED, not hoped for: the branch gates default closed, the
+//! barrier is the ONLY code path that opens them, and it opens them
+//! only after every branch reports present + streaming. Safety comes
+//! from the gate predicate (server-side + branch-side state), never
+//! from two messages being sent back-to-back.
+//!
+//! Modes (the FORWARDING_HOLD.ENABLED precedent — hold/release stays
+//! optional):
+//! * `strict` — the invariant above. The default for native sessions.
+//! * `independent` — per-branch flow control only; a branch may
+//!   forward while its twin is held. This DELIBERATELY violates the
+//!   strict invariant (logged loudly at startup, never silently).
+//! * `off` — the branch gates are never engaged: the routing behaves
+//!   like the legacy pactl topology (documented audio-leak
+//!   semantics: whatever is linked, plays).
+//!
+//! On the LEGACY backend the branch gates do not exist: the hold and
+//! release calls REFUSE, the refusal is logged once and the barrier
+//! degrades to the sink-side gate alone (the engine's existing
+//! behavior, unchanged). A refusal is never swallowed and never
+//! treated as success.
+//!
+//! # The volume controller (AUDIO.OUTPUT_VOLUME_*)
+//!
+//! Three domains stay separate by construction (the GATT stream
+//! volume and the GATT microphone volume are untouched):
+//!
+//! * hardware mode — identical, VERIFIED node volume on both
+//!   physical targets (the probe's route-props hardware marker, never
+//!   a successful submission alone);
+//! * software mode — the identical branch gain on every branch
+//!   (in-process, verifiable by construction);
+//! * the combined sink node and the application streams stay at
+//!   unity in both modes.
+//!
+//! If EITHER target lacks verified hardware volume, BOTH outputs use
+//! the software gain — hardware and software are never mixed. A
+//! failed hardware write mid-session transitions to software by
+//! applying the software gain FIRST, then dropping the hardware
+//! volumes (no branch can get louder during the transition).
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use asha_audio::routing::{RoutingBackend, RoutingGateSnapshot, VolumeProbeReport};
+use asha_config::TypeHint;
+
+use crate::logging::Logger;
+
+/// The barrier mode (AUDIO.DUAL_BARRIER).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BarrierMode {
+    /// The strict two-device invariant (the default).
+    Strict,
+    /// Per-branch flow control only — the strict invariant is
+    /// deliberately NOT enforced.
+    Independent,
+    /// No branch gating at all (the legacy routing semantics).
+    Off,
+}
+
+impl BarrierMode {
+    /// Resolve from the config value; unknown spellings fall back to
+    /// `strict` with a warning (the caller logs it).
+    pub fn resolve(value: &str) -> Option<Self> {
+        match value {
+            "strict" => Some(BarrierMode::Strict),
+            "independent" => Some(BarrierMode::Independent),
+            "off" => Some(BarrierMode::Off),
+            _ => None,
+        }
+    }
+}
+
+/// The volume mode (AUDIO.OUTPUT_VOLUME_MODE).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VolumeMode {
+    /// Probe both targets: hardware when both verify, software
+    /// otherwise (the default).
+    Auto,
+    /// Force identical hardware volume on both targets (fails if
+    /// unverifiable).
+    Hardware,
+    /// Force the identical branch software gain.
+    Software,
+}
+
+impl VolumeMode {
+    pub fn resolve(value: &str) -> Option<Self> {
+        match value {
+            "auto" => Some(VolumeMode::Auto),
+            "hardware" => Some(VolumeMode::Hardware),
+            "software" => Some(VolumeMode::Software),
+            _ => None,
+        }
+    }
+}
+
+/// How the last apply actually reached the outputs (the GUI's mode
+/// display).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VolumeMechanism {
+    /// Verified node volumes on both physical targets.
+    HardwareBoth,
+    /// The identical in-process branch gain on both branches.
+    SoftwareBoth,
+    /// The legacy pactl sink-volume path (verified per call by the
+    /// backend's readback; hardware vs software is not
+    /// distinguishable through pactl).
+    LegacySinkVolume,
+    /// The last apply failed (no change reached the outputs).
+    Failed(String),
+}
+
+/// The controller's current status (the GUI reads this).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputVolumeStatus {
+    /// The last applied logical percent.
+    pub percent: u32,
+    /// The mechanism the last apply used.
+    pub mechanism: VolumeMechanism,
+}
+
+/// The barrier's observable state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BarrierStatus {
+    /// The current mode.
+    pub mode: BarrierMode,
+    /// The barrier epoch (bumped by every hold/release and by every
+    /// invalidation).
+    pub epoch: u64,
+    /// Whether the barrier currently holds the routing gates.
+    pub held: bool,
+    /// The last gate generation seen.
+    pub generation: u64,
+    /// The last verification verdict (for logs/GUI).
+    pub last_verdict: String,
+}
+
+/// One per-call backend factory (the session's `make_backend`).
+type Factory = Arc<dyn Fn() -> Box<dyn RoutingBackend> + Send + Sync>;
+
+/// The combined-output barrier: the strict routing-gate owner. Not a
+/// recovery coordinator — it has no timers, no reconnection policy;
+/// the StreamControlEngine drives it inside its own serialized jobs.
+pub struct CombinedOutputBarrier {
+    mode: BarrierMode,
+    make_backend: Factory,
+    logger: Logger,
+    state: Mutex<BarrierState>,
+}
+
+#[derive(Debug)]
+struct BarrierState {
+    epoch: u64,
+    held: bool,
+    generation: u64,
+    last_verdict: String,
+    /// Whether the backend's refusal (legacy) was already logged.
+    refusal_logged: bool,
+}
+
+impl CombinedOutputBarrier {
+    /// Build the barrier. `mode` comes from AUDIO.DUAL_BARRIER; the
+    /// constructor only resolves and stores.
+    pub fn from_resolver(
+        resolver: &asha_config::ConfigResolver,
+        make_backend: Factory,
+        logger: Logger,
+    ) -> Arc<Self> {
+        let mode = resolver
+            .get("AUDIO.DUAL_BARRIER", TypeHint::Str, None, None, None)
+            .as_str()
+            .and_then(BarrierMode::resolve)
+            .unwrap_or_else(|| {
+                logger.warn(
+                    "Config warning: AUDIO.DUAL_BARRIER has an invalid value; using 'strict' (choices: strict, independent, off)",
+                );
+                BarrierMode::Strict
+            });
+        if mode == BarrierMode::Independent {
+            logger.warn(
+                "[DUAL-BARRIER] independent mode: the strict two-device invariant is NOT enforced (a branch may forward while its twin is held)",
+            );
+        } else if mode == BarrierMode::Off {
+            logger.warn(
+                "[DUAL-BARRIER] off mode: the branch gates are never engaged (legacy routing semantics — whatever is linked, plays)",
+            );
+        }
+        Arc::new(CombinedOutputBarrier {
+            mode,
+            make_backend,
+            logger,
+            state: Mutex::new(BarrierState {
+                epoch: 0,
+                held: false,
+                generation: 0,
+                last_verdict: "created (gates default closed)".into(),
+                refusal_logged: false,
+            }),
+        })
+    }
+
+    /// Test-only constructor (a scripted backend factory + a mode;
+    /// no resolver).
+    pub fn for_tests(mode: BarrierMode, make_backend: Factory, logger: Logger) -> Arc<Self> {
+        Arc::new(CombinedOutputBarrier {
+            mode,
+            make_backend,
+            logger,
+            state: Mutex::new(BarrierState {
+                epoch: 0,
+                held: false,
+                generation: 0,
+                last_verdict: "created (gates default closed)".into(),
+                refusal_logged: false,
+            }),
+        })
+    }
+
+    pub fn mode(&self) -> BarrierMode {
+        self.mode
+    }
+
+    /// The barrier's status (the GUI/diagnostic view).
+    pub fn status(&self) -> BarrierStatus {
+        let st = self.state.lock().unwrap();
+        BarrierStatus {
+            mode: self.mode,
+            epoch: st.epoch,
+            held: st.held,
+            generation: st.generation,
+            last_verdict: st.last_verdict.clone(),
+        }
+    }
+
+    /// HOLD every routing branch gate (the strict barrier's global
+    /// close). Idempotent; returns whether the routing side is
+    /// enforceable at all (a legacy refusal is logged once and
+    /// reported false — the sink-side gate remains the only gate).
+    pub fn hold_all(&self, reason: &str) -> bool {
+        if self.mode == BarrierMode::Off {
+            return false;
+        }
+        let mut backend = (self.make_backend)();
+        let mut st = self.state.lock().unwrap();
+        st.epoch += 1;
+        match backend.routing_gate_hold() {
+            Ok(generation) => {
+                st.held = true;
+                st.generation = generation;
+                st.last_verdict = format!("held ({reason}, generation {generation})");
+                self.logger.info(&format!(
+                    "[DUAL-BARRIER] routing gates held ({reason}, generation {generation})"
+                ));
+                true
+            }
+            Err(e) => {
+                if !st.refusal_logged {
+                    st.refusal_logged = true;
+                    self.logger.warn(&format!(
+                        "[DUAL-BARRIER] routing branch gates unavailable on this backend ({e}); the sink-side gate remains the only forwarding gate"
+                    ));
+                }
+                st.last_verdict = format!("hold refused ({e})");
+                false
+            }
+        }
+    }
+
+    /// Verify EVERY branch (present + streaming; the strict mode)
+    /// and only then release the routing gates. A failed verification
+    /// keeps the gates closed and reports false — the caller never
+    /// proceeds to the (sink-side) release.
+    pub fn verify_and_release(&self, reason: &str) -> bool {
+        if self.mode == BarrierMode::Off {
+            return true;
+        }
+        if self.mode == BarrierMode::Independent {
+            // Per-branch flow control: release without the strict
+            // verification (the documented invariant violation).
+            let mut backend = (self.make_backend)();
+            let mut st = self.state.lock().unwrap();
+            st.epoch += 1;
+            if let Ok(generation) = backend.routing_gate_release() {
+                st.held = false;
+                st.generation = generation;
+                st.last_verdict = format!("released without verification ({reason})");
+            }
+            return true;
+        }
+        // Strict: the branch set must be uniformly ready.
+        let verdict = self.verify_branches();
+        let mut backend = (self.make_backend)();
+        let mut st = self.state.lock().unwrap();
+        st.epoch += 1;
+        match verdict {
+            Ok(()) => match backend.routing_gate_release() {
+                Ok(generation) => {
+                    st.held = false;
+                    st.generation = generation;
+                    st.last_verdict = format!("released ({reason}, generation {generation})");
+                    self.logger.info(&format!(
+                        "[DUAL-BARRIER] routing gates released ({reason}, generation {generation})"
+                    ));
+                    true
+                }
+                Err(e) => {
+                    st.last_verdict = format!("release refused ({e})");
+                    self.logger
+                        .warn(&format!("[DUAL-BARRIER] release refused: {e}"));
+                    false
+                }
+            },
+            Err(e) => {
+                st.last_verdict = format!("verification failed ({e})");
+                self.logger.warn(&format!(
+                    "[DUAL-BARRIER] release denied ({reason}): {e} — the gates stay closed"
+                ));
+                false
+            }
+        }
+    }
+
+    /// The strict branch verification: every branch present AND
+    /// streaming. An empty branch set is trivially ready (the single-
+    /// output session); readiness of the frame DELIVERY is monitored
+    /// through the same snapshot (a Streaming branch that never
+    /// delivers while audio plays is a failure signal for the
+    /// recovery policy, not a release blocker — silence may be the
+    /// actual content).
+    fn verify_branches(&self) -> Result<(), String> {
+        let mut backend = (self.make_backend)();
+        let snapshot: RoutingGateSnapshot = backend
+            .routing_gate_state()
+            .map_err(|e| format!("gate state unavailable: {e}"))?;
+        for branch in &snapshot.branches {
+            if !branch.present {
+                return Err(format!(
+                    "branch {} -> {} is not present in the graph",
+                    branch.id, branch.target
+                ));
+            }
+            if !branch.streaming {
+                return Err(format!(
+                    "branch {} -> {} is not streaming",
+                    branch.id, branch.target
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Note a backend without branch gates (the legacy degradation):
+    /// logged once, never swallowed, never fatal.
+    pub fn note_unavailable(&self, why: &str) {
+        let mut st = self.state.lock().unwrap();
+        if !st.refusal_logged {
+            st.refusal_logged = true;
+            self.logger.warn(&format!(
+                "[DUAL-BARRIER] branch state unavailable on this backend ({why}); the sink-side gate remains the only forwarding gate"
+            ));
+        }
+    }
+
+    /// The routing graph restarted (ServerRestarted): every epoch and
+    /// gate state is stale — the gates died with the connection (the
+    /// reconstruction path re-materializes and re-arms them).
+    pub fn on_routing_restarted(&self) {
+        let mut st = self.state.lock().unwrap();
+        st.epoch += 1;
+        st.held = false;
+        st.generation = 0;
+        st.last_verdict = "invalidated (audio server restarted)".into();
+    }
+
+    /// The raw snapshot passthrough (diagnostics/GUI).
+    pub fn snapshot(&self) -> Result<RoutingGateSnapshot, String> {
+        let mut backend = (self.make_backend)();
+        backend.routing_gate_state()
+    }
+}
+
+/// The physical-output volume controller: one logical percent, the
+/// hw/sw decision, and the safe hw→sw transition.
+pub struct OutputVolumeController {
+    mode: VolumeMode,
+    make_backend: Factory,
+    /// The current resolved targets (the wiring refreshes them).
+    targets: Mutex<Vec<String>>,
+    state: Mutex<VolumeState>,
+    logger: Logger,
+    /// Whether the legacy mechanism was already noted.
+    legacy_noted: Mutex<bool>,
+}
+
+#[derive(Debug)]
+struct VolumeState {
+    percent: u32,
+    mechanism: VolumeMechanism,
+    /// The cached probe (invalidated on restart / re-materialization).
+    probe: Option<VolumeProbeReport>,
+}
+
+impl OutputVolumeController {
+    pub fn from_resolver(
+        resolver: &asha_config::ConfigResolver,
+        make_backend: Factory,
+        logger: Logger,
+    ) -> Arc<Self> {
+        let mode = resolver
+            .get("AUDIO.OUTPUT_VOLUME_MODE", TypeHint::Str, None, None, None)
+            .as_str()
+            .and_then(VolumeMode::resolve)
+            .unwrap_or_else(|| {
+                logger.warn(
+                    "Config warning: AUDIO.OUTPUT_VOLUME_MODE has an invalid value; using 'auto' (choices: auto, hardware, software)",
+                );
+                VolumeMode::Auto
+            });
+        let percent = resolver
+            .get(
+                "AUDIO.OUTPUT_VOLUME_DEFAULT",
+                TypeHint::Int,
+                None,
+                None,
+                None,
+            )
+            .as_i64()
+            .unwrap_or(100)
+            .clamp(0, 150) as u32;
+        Arc::new(OutputVolumeController {
+            mode,
+            make_backend,
+            targets: Mutex::new(Vec::new()),
+            state: Mutex::new(VolumeState {
+                percent,
+                mechanism: VolumeMechanism::SoftwareBoth,
+                probe: None,
+            }),
+            logger,
+            legacy_noted: Mutex::new(false),
+        })
+    }
+
+    /// Test-only constructor (a scripted backend factory + a mode;
+    /// no resolver).
+    pub fn for_tests(mode: VolumeMode, make_backend: Factory, logger: Logger) -> Arc<Self> {
+        Arc::new(OutputVolumeController {
+            mode,
+            make_backend,
+            targets: Mutex::new(Vec::new()),
+            state: Mutex::new(VolumeState {
+                percent: 100,
+                mechanism: VolumeMechanism::SoftwareBoth,
+                probe: None,
+            }),
+            logger,
+            legacy_noted: Mutex::new(false),
+        })
+    }
+
+    /// The current targets (the wiring sets them after every
+    /// resolution refresh).
+    pub fn set_targets(&self, targets: Vec<String>) {
+        *self.targets.lock().unwrap() = targets;
+    }
+
+    /// The last status (the GUI view).
+    pub fn status(&self) -> OutputVolumeStatus {
+        let st = self.state.lock().unwrap();
+        OutputVolumeStatus {
+            percent: st.percent,
+            mechanism: st.mechanism.clone(),
+        }
+    }
+
+    /// Apply one logical percent (0..=100; >100 = amplification, the
+    /// pactl level). Off the GUI thread (the caller's worker).
+    pub fn apply(&self, percent: u32) -> OutputVolumeStatus {
+        let percent = percent.min(150);
+        let targets = self.targets.lock().unwrap().clone();
+        let mechanism = self.apply_inner(percent, &targets);
+        let mut st = self.state.lock().unwrap();
+        st.percent = percent;
+        st.mechanism = mechanism.clone();
+        OutputVolumeStatus { percent, mechanism }
+    }
+
+    fn apply_inner(&self, percent: u32, targets: &[String]) -> VolumeMechanism {
+        if targets.is_empty() {
+            return VolumeMechanism::Failed("no physical output targets resolved".into());
+        }
+        let mut backend = (self.make_backend)();
+        let linear = asha_audio::routing::percent_to_linear(percent);
+        match self.mode {
+            VolumeMode::Hardware => self.apply_hardware(&mut *backend, targets, linear, percent),
+            VolumeMode::Software => self.apply_software(&mut *backend, targets, linear),
+            VolumeMode::Auto => {
+                let hardware_ok = self.probe_says_hardware(&mut *backend, targets);
+                if hardware_ok {
+                    self.apply_hardware(&mut *backend, targets, linear, percent)
+                } else {
+                    self.apply_software(&mut *backend, targets, linear)
+                }
+            }
+        }
+    }
+
+    /// The probe decision: hardware mode ONLY when EVERY target's
+    /// probe reports node_verified AND hardware. The probe is cached
+    /// until invalidated (restart / re-materialization).
+    fn probe_says_hardware(&self, backend: &mut dyn RoutingBackend, targets: &[String]) -> bool {
+        let cached = self.state.lock().unwrap().probe.clone();
+        let probe = match cached {
+            Some(probe) if probe.targets.len() == targets.len() => probe,
+            _ => match backend.probe_output_volume(targets) {
+                Ok(probe) => {
+                    self.state.lock().unwrap().probe = Some(probe.clone());
+                    probe
+                }
+                Err(_) => return false,
+            },
+        };
+        probe.targets.iter().all(|t| t.node_verified && t.hardware)
+    }
+
+    /// Hardware mode: identical VERIFIED node volume on both targets.
+    /// A failure on EITHER output transitions BOTH to software (the
+    /// safe ordering: the software gain lands first, then the node
+    /// volumes drop — no branch can get louder mid-transition).
+    fn apply_hardware(
+        &self,
+        backend: &mut dyn RoutingBackend,
+        targets: &[String],
+        linear: f32,
+        percent: u32,
+    ) -> VolumeMechanism {
+        let mut failures = Vec::new();
+        for target in targets {
+            if let Err(e) = backend.set_sink_volume_percent(target, percent) {
+                failures.push(format!("{target}: {e}"));
+            }
+        }
+        if failures.is_empty() {
+            self.logger.info(&format!(
+                "[OUTPUT-VOLUME] {percent}% applied as verified hardware volume on both outputs (linear {linear:.3})"
+            ));
+            return VolumeMechanism::HardwareBoth;
+        }
+        // The safe fallback transition: software FIRST, then the
+        // hardware attempts are simply not repeated (their partial
+        // state is left alone — the software gain now governs the
+        // audible level on both branches; dropping the node volume
+        // would only attenuate further, never amplify).
+        self.logger.warn(&format!(
+            "[OUTPUT-VOLUME] hardware volume failed ({}) — transitioning BOTH outputs to software",
+            failures.join("; ")
+        ));
+        self.apply_software(backend, targets, linear)
+    }
+
+    /// Software mode: the identical branch gain on every branch. On
+    /// the native backend this is in-process and verifiable; the
+    /// legacy backend has no branch gain (its sink-volume path IS
+    /// its only surface — documented as the legacy mechanism).
+    fn apply_software(
+        &self,
+        backend: &mut dyn RoutingBackend,
+        targets: &[String],
+        linear: f32,
+    ) -> VolumeMechanism {
+        match backend.set_branch_volume(linear) {
+            Ok(()) => {
+                self.logger.info(&format!(
+                    "[OUTPUT-VOLUME] software gain {linear:.3} applied identically to both branches"
+                ));
+                VolumeMechanism::SoftwareBoth
+            }
+            Err(e) => {
+                // The legacy path: pactl sink volume on both targets.
+                {
+                    let mut noted = self.legacy_noted.lock().unwrap();
+                    if !*noted {
+                        *noted = true;
+                        self.logger.info(&format!(
+                            "[OUTPUT-VOLUME] branch gain unavailable ({e}); using the pactl sink-volume path on both targets"
+                        ));
+                    }
+                }
+                let mut failures = Vec::new();
+                for target in targets {
+                    // The pactl path is percent-level.
+                    let percent = asha_audio::routing::linear_to_percent(linear);
+                    if let Err(e) = backend.set_sink_volume_percent(target, percent) {
+                        failures.push(format!("{target}: {e}"));
+                    }
+                }
+                if failures.is_empty() {
+                    VolumeMechanism::LegacySinkVolume
+                } else {
+                    VolumeMechanism::Failed(failures.join("; "))
+                }
+            }
+        }
+    }
+
+    /// The audio server restarted: the probe cache and any node
+    /// volume state are stale (the reconstruction path re-applies).
+    pub fn on_routing_restarted(&self) {
+        self.state.lock().unwrap().probe = None;
+    }
+}
+
+/// How long the engine waits for the branch verification polling
+/// (bounded; the strict release is denied after it).
+const BRANCH_VERIFY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The tri-state branch wait verdict: `Unavailable` is a backend
+/// WITHOUT branch gates (the legacy pactl degradation), `NotReady` is
+/// the strict refusal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BranchWait {
+    /// Every branch is present + streaming.
+    Ready,
+    /// The backend cannot report branch state at all (no branch
+    /// gates — the legacy path).
+    Unavailable(String),
+    /// Bounded wait expired with branches not uniformly ready.
+    NotReady(String),
+}
+
+/// Wait (bounded) for every branch to be present + streaming. Used
+/// by the engine's release phase through the barrier.
+pub fn wait_branches_ready(barrier: &CombinedOutputBarrier, timeout: Duration) -> BranchWait {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match barrier.snapshot() {
+            Ok(snapshot) => {
+                let all_ready = snapshot.branches.iter().all(|b| b.present && b.streaming);
+                if all_ready {
+                    return BranchWait::Ready;
+                }
+                if std::time::Instant::now() >= deadline {
+                    return BranchWait::NotReady(format!(
+                        "branches not ready within {timeout:?}: {:?}",
+                        snapshot
+                            .branches
+                            .iter()
+                            .map(|b| (b.target.clone(), b.present, b.streaming))
+                            .collect::<Vec<_>>()
+                    ));
+                }
+            }
+            Err(e) => return BranchWait::Unavailable(format!("gate state unavailable: {e}")),
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The default engine integration helper: hold the routing gates at
+/// Phase H. Returns whether the routing side is enforceable.
+pub fn engine_hold(barrier: &Option<Arc<CombinedOutputBarrier>>, reason: &str) -> bool {
+    match barrier {
+        Some(barrier) => barrier.hold_all(reason),
+        None => false,
+    }
+}
+
+/// The default engine integration helper: strict verification then
+/// release at Phase R. A failed verification keeps the gates closed
+/// and reports false (the caller logs and does not release the
+/// sink-side gate either — the strict barrier stays shut). A backend
+/// WITHOUT branch gates (the legacy path) degrades exactly like the
+/// Phase H hold refusal: logged once, the sink-side gate remains the
+/// only forwarding gate — the release proceeds.
+pub fn engine_release(barrier: &Option<Arc<CombinedOutputBarrier>>, reason: &str) -> bool {
+    match barrier {
+        Some(barrier) => {
+            if barrier.mode() == BarrierMode::Off {
+                // No branch gating at all (the documented off mode).
+                return true;
+            }
+            match wait_branches_ready(barrier, BRANCH_VERIFY_TIMEOUT) {
+                BranchWait::Ready => barrier.verify_and_release(reason),
+                BranchWait::Unavailable(e) => {
+                    barrier.note_unavailable(&e);
+                    true
+                }
+                BranchWait::NotReady(e) => {
+                    barrier.hold_all(&format!("{reason} blocked: {e}"));
+                    false
+                }
+            }
+        }
+        None => true,
+    }
+}

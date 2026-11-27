@@ -278,7 +278,7 @@ impl GuiSettings {
             factory_window_title: resolver
                 .nested_default("GTK.WINDOW_TITLE")
                 .and_then(Value::as_str)
-                .unwrap_or("ASHA Latency Control")
+                .unwrap_or("ASHA Manager")
                 .to_owned(),
         };
         s.validate()?;
