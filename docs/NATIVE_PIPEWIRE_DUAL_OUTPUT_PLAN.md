@@ -820,7 +820,7 @@ conventions):
 5. `systemctl --user restart pipewire wireplumber` while HELD; verify
    reconstruction and no audio until the new barrier completes.
 6. Hardware volume mode: slider moves both outputs; readback matches.
-7. Forced software fallback (`AUDIO.VOLUME_MODE=software` probe override): identical
+7. Forced software fallback (`AUDIO.OUTPUT_VOLUME_MODE=software` probe override): identical
    attenuation on both, no pop/mismatch during mode transition.
 8. Volume changes during playback while a HOLD barrier is in flight — no deadlock,
    applied after.

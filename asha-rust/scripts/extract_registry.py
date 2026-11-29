@@ -58,14 +58,14 @@ def verify(path: Path) -> int:
     options = data["options"]
     keys = [o["key"] for o in options]
     keyset = set(keys)
-    check("options count = 708", len(options) == 708)
+    check("options count = 709", len(options) == 709)
     check("option keys are unique", len(keys) == len(keyset))
-    check("schema count = 708", len(data["schema"]) == 708)
+    check("schema count = 709", len(data["schema"]) == 709)
     check("defaults sections = 37", len(data["defaults"]) == 37)
     leaves = sum(
         len(v) if isinstance(v, dict) else 1 for v in data["defaults"].values()
     )
-    check("defaults leaves = 700", leaves == 700)
+    check("defaults leaves = 701", leaves == 701)
     check("alias_ids = 7", len(data["alias_ids"]) == 7)
     canonical = data["canonical"]
     # The canonical keyset is exactly the registered options.
@@ -74,8 +74,8 @@ def verify(path: Path) -> int:
         set(canonical.keys()) == keyset,
     )
     check(
-        "canonical maps 708 names onto 701 distinct targets",
-        len(canonical) == 708 and len(set(canonical.values())) == 701,
+        "canonical maps 709 names onto 702 distinct targets",
+        len(canonical) == 709 and len(set(canonical.values())) == 702,
     )
     check("schema keyset == options keyset", set(data["schema"].keys()) == keyset)
     check(

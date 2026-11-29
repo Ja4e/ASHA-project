@@ -29,6 +29,14 @@ use asha_bluetooth::manager::{BluetoothManager, ManagerEvent};
 /// `side.rs::uuids::ASHA_READ_ONLY_PROPERTIES`).
 pub const ASHA_READ_ONLY_PROPERTIES_UUID: &str = "6333651e-c481-4a3e-9169-7c902aad37bb";
 
+/// The pseudo-identity prefix of the combiner's routing-target records
+/// (`routing-target-1` / `routing-target-2`, from
+/// [`DeviceLifecycleRegistry::on_routing_report`]). These entries track
+/// the ROUTING sides' outcomes for the logs and the diagnostics — they
+/// are NOT audio-streamer devices: the ASHA streamer's device surface
+/// (the GUI's left/right rows) filters them out.
+pub const ROUTING_TARGET_PREFIX: &str = "routing-target-";
+
 /// The capability bits (the ASHA spec's ReadOnlyProperties byte 1;
 /// Mirrors `asha-sink`'s `side.rs`).
 pub const CAPABILITY_RIGHT_SIDE: u8 = 0x01;
@@ -245,11 +253,13 @@ impl DeviceLifecycleRegistry {
             .find(|id| id.hi_sync_id == hi_sync_id && id.side == side)
     }
 
-    /// Record the combiner's per-side dual report (the routing
-    /// Targets are devices too).
+    /// Record the combiner's per-side dual report. The routing targets
+    /// are tracked as pseudo-devices (`routing-target-N`, see
+    /// [`ROUTING_TARGET_PREFIX`]) for the lifecycle logs and
+    /// diagnostics — the GUI's ASHA device surface filters them out.
     pub fn on_routing_report(&mut self, report: &asha_audio::combiner::DualStartReport) {
         for side in [&report.side1, &report.side2] {
-            let identity = format!("routing-target-{}", side.side);
+            let identity = format!("{ROUTING_TARGET_PREFIX}{}", side.side);
             let generation = self.generation(&identity);
             self.entry(&identity, |entry| match side.outcome {
                 asha_audio::combiner::SideOutcome::Ready => {

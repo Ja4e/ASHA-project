@@ -62,15 +62,19 @@ pub mod connection_health;
 pub mod device_lifecycle;
 pub mod forwarding;
 pub mod manual_pairing;
+pub mod process_control;
 pub mod removal_policy;
 pub mod routing_wiring;
+pub mod sharing_topology;
 pub mod signal_watcher;
 pub mod stream_control;
 pub mod volume_sync;
 
 #[cfg(feature = "gui")]
 mod gui;
-#[cfg(feature = "gui")]
+// The model feed is pure logic over the lifecycle registry (asha-gui
+// without gtk): compiled and tested HEADLESS — the gui feature only
+// gates the widget layer.
 pub mod gui_original;
 
 // APP.EXIT_CODE_* (ApplicationRuntimeSettings, defaults 0/1/2/1):
@@ -170,12 +174,27 @@ pub struct Application {
     ///: the routing targets' identity registry
     /// (`AUDIO.TARGET1_MODE` / `AUDIO.TARGET2_MODE`).
     target_registry: Arc<Mutex<TargetPair>>,
+    /// The monitor pass's LIVE sink list (the GUI dropdowns' source —
+    /// read by the model feed, never built on the GTK thread).
+    sinks_cache: Arc<Mutex<Vec<asha_audio::routing::SinkInfo>>>,
+    /// The target-save result line (the Save button's feedback).
+    /// GUI-only surface (the original window's model feed reads it);
+    /// a headless build never reads it, so only that config allows
+    /// the unused warning.
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    target_save_status: Arc<Mutex<Option<String>>>,
     /// /the per-device lifecycle records (one entry per
     /// Hearing aid MAC + one per routing target) and the ASHA side
     /// Identities read at `DeviceReady`.
     device_lifecycle: Arc<Mutex<DeviceLifecycleRegistry>>,
     packet_loss: Arc<Mutex<PacketLossAdjuster>>,
     sink: Arc<AshaProcessManager>,
+    /// The GUI's process-control state (the Kill All / Restart
+    /// buttons): a GUI kill suspends the supervisor's automatic sink
+    /// respawn — without it the recovery poll would undo the kill
+    /// within one main-loop tick — until the Restart button clears
+    /// it. Headless builds hold the unsuspended ground state.
+    process_control: process_control::ProcessControl,
     /// The one volume choke point : every confirmed volume
     /// Write — the coordinator's post-connect write and the GUI's
     /// Manual write — syncs the running sink, arms the next spawn's
@@ -206,6 +225,24 @@ pub struct Application {
     /// Shutdown sequence.
     signal_watcher: Mutex<Option<Arc<crate::app::signal_watcher::SignalWatcher>>>,
     combiner_enabled: bool,
+    /// The combiner's RUNTIME enabled state — what the GUI's Enabled
+    /// toggle flips (the config field above is only the STARTUP
+    /// intent). Off: the forwarding gates hold and the topology stops
+    /// (the established stop lifecycle, on a worker); on: the
+    /// established start lifecycle runs and the release follows the
+    /// readiness checks. The GUI feed reports THIS value, so the
+    /// toggle never snaps back to the startup configuration.
+    combiner_runtime: Arc<std::sync::atomic::AtomicBool>,
+    /// The sharing-topology RUNTIME state: the CONFIGURED sharing
+    /// count vs the ACTIVE one (the branches the backend actually
+    /// materialized) plus the pending/error reporting the GUI shows.
+    /// The single source of truth for `AUDIO.SHARING_COUNT`'s
+    /// configured value after startup.
+    sharing_topology: Arc<Mutex<crate::app::sharing_topology::SharingTopologyState>>,
+    /// The channel-selection RUNTIME state: the LIVE (backend
+    /// confirmed) and SAVED (config file) `AUDIO.CHAN1`/`CHAN2`
+    /// modes plus the retryable save error.
+    channel_selection: Arc<Mutex<crate::app::sharing_topology::ChannelSelectionState>>,
     /// AUDIO.START_CONCURRENT (, default true): the
     /// Concurrent dual-device start/stop/monitor paths.
     start_concurrent: bool,
@@ -511,9 +548,46 @@ impl Application {
             crate::persistence::VolumePersistenceSettings::from_resolver(&config.resolver),
             Logger::new("VOLUME"),
         );
+        // The sharing-topology and channel-selection runtime state:
+        // the resolver values are the STARTUP truth; afterwards the
+        // GUI's write channels own the configured value (the sharing
+        // count) and the live/saved pair (the channels). Built before
+        // the coordinator because its deps observe through them.
+        let sharing_topology = Arc::new(Mutex::new(
+            crate::app::sharing_topology::SharingTopologyState::from_configured(
+                config
+                    .resolver
+                    .get(
+                        "AUDIO.SHARING_COUNT",
+                        asha_config::TypeHint::Int,
+                        None,
+                        None,
+                        None,
+                    )
+                    .as_i64()
+                    .unwrap_or(2)
+                    .clamp(1, 2) as u32,
+            ),
+        ));
+        let chan_mode = |key: &str| {
+            config
+                .resolver
+                .get(key, asha_config::TypeHint::Str, None, None, None)
+                .as_str()
+                .and_then(asha_core::channel::ChannelMode::parse)
+                .unwrap_or(asha_core::channel::ChannelMode::Both)
+        };
+        let channel_selection = Arc::new(Mutex::new(
+            crate::app::sharing_topology::ChannelSelectionState::new(
+                chan_mode("AUDIO.CHAN1"),
+                chan_mode("AUDIO.CHAN2"),
+            ),
+        ));
         let mut coordinator = Coordinator::new(
             policy,
             Arc::new(AppDeps {
+                sharing_topology: Arc::clone(&sharing_topology),
+                event_bus: Arc::clone(&event_bus),
                 manager: Arc::clone(&manager_slot),
                 sink: Arc::clone(&sink),
                 volume: Arc::clone(&volume_sync),
@@ -736,9 +810,12 @@ impl Application {
             output_volume,
             system_volume,
             target_registry,
+            sinks_cache: Arc::new(Mutex::new(Vec::new())),
+            target_save_status: Arc::new(Mutex::new(None)),
             device_lifecycle,
             packet_loss,
             sink,
+            process_control: process_control::ProcessControl::new(),
             volume_sync,
             saver,
             main_loop_tick,
@@ -748,6 +825,9 @@ impl Application {
             pulse_sub,
             signal_watcher: Mutex::new(None),
             combiner_enabled,
+            combiner_runtime: Arc::new(std::sync::atomic::AtomicBool::new(combiner_enabled)),
+            sharing_topology,
+            channel_selection,
             start_concurrent,
             start_min_sides,
             device_lifecycle_log,
@@ -1012,7 +1092,7 @@ impl Application {
         // The devices were already up. APP.AUDIO_START_MIN_PRIMARY /
         // _SECONDARY (wiring.py, both default 1) are the connected-
         // Count gate.
-        if self.combiner_enabled
+        if self.combiner_runtime_enabled()
             && !self.combiner.lock().unwrap().is_running()
             && self.coordinator.primary_count() >= self.coordinator.policy.audio_start_min_primary
             && self.coordinator.secondary_count()
@@ -1062,8 +1142,14 @@ impl Application {
             }
             // Sink recovery: a dead sink with a connected primary is
             // Restarted by the poll (bounded by the sink manager's own
-            // Policy — no tight loop).
-            if !self.sink.is_running() && self.coordinator.sink_needed() {
+            // Policy — no tight loop). A GUI Kill All holds the
+            // respawn off (the suspension is exactly what separates a
+            // kill from a crash: a crash is recovered, a kill stays
+            // down until the Restart button).
+            if !self.sink.is_running()
+                && self.coordinator.sink_needed()
+                && self.process_control.respawn_allowed()
+            {
                 self.logger
                     .warn("ASHA sink died; restarting (recovery poll)");
                 self.spawn_sink();
@@ -1096,7 +1182,7 @@ impl Application {
             // Monitor thread's periodic contract) and
             // AUDIO.ZOMBIE_RECONCILE_INTERVAL the foreign-module net
             // For state no server event can observe.
-            if self.combiner_enabled {
+            if self.combiner_runtime_enabled() {
                 let running = self.combiner.lock().unwrap().is_running();
                 let mut audio_event = false;
                 let mut server_restarted = false;
@@ -1199,14 +1285,16 @@ impl Application {
             let mut comb = self.combiner.lock().unwrap();
             comb.reset_server_state();
         }
-        self.try_start_combiner();
+        if self.combiner_runtime_enabled() {
+            self.try_start_combiner();
+        }
     }
 
     ///: the foreign-module (zombie) reconciliation —
     /// Modules leaked by a dead manager cannot be observed through
     /// Server events; the slow interval pass reaps them.
     fn zombie_pass(&self) {
-        if !self.combiner_enabled {
+        if !self.combiner_runtime_enabled() {
             return;
         }
         let mut comb = self.combiner.lock().unwrap();
@@ -1238,10 +1326,12 @@ impl Application {
             }
             registry.apply(&mut comb);
         }
-        let visible: std::collections::BTreeSet<String> = backend
-            .list_sinks()
-            .map(|sinks| sinks.iter().map(|s| s.name.clone()).collect())
-            .unwrap_or_default();
+        let sinks = backend.list_sinks().unwrap_or_default();
+        // The GUI dropdowns' source: the full list (names +
+        // descriptions), cached for the model feed.
+        *self.sinks_cache.lock().unwrap() = sinks.clone();
+        let visible: std::collections::BTreeSet<String> =
+            sinks.iter().map(|s| s.name.clone()).collect();
         let decision = comb.monitor_decide(&visible);
         if self.start_concurrent {
             //: the per-side reconcile, concurrently.
@@ -1250,6 +1340,10 @@ impl Application {
         } else {
             comb.monitor_apply(&decision, backend.as_mut());
         }
+        // The reconcile (recovery completion, a routing failure's
+        // repair, a branch loss) changes the materialized topology:
+        // observe the ACTIVE count again.
+        self.observe_sharing_topology(&comb, None);
     }
 
     /// One per-call backend instance (: every combiner path
@@ -1310,6 +1404,45 @@ impl Application {
             self.logger
                 .info(&format!("[SINK-LIFECYCLE] session pid={}", s.pid));
         }
+    }
+
+    /// The GUI's "Kill All Processes": stop the managed ASHA sink
+    /// session — the graceful `ASHA.SHUTDOWN_SIGNAL` (SIGINT) → grace
+    /// → SIGTERM → SIGKILL chain with the full reader reap — and KEEP
+    /// it down: the suspension flag holds the supervisor's recovery
+    /// respawn off until [`Self::gui_restart_processes`] clears it.
+    /// The application (this process, the GUI included) stays up.
+    /// Runs on a WORKER thread (the GUI closure owns it); the
+    /// graceful chain can wait seconds for the sink to exit.
+    pub fn gui_kill_all_processes(self: &Arc<Self>) {
+        let first = self.process_control.suspend();
+        self.logger.info(if first {
+            "[GUI] Kill All Processes: stopping the ASHA sink session (the automatic \
+             respawn is suspended until Restart)"
+        } else {
+            "[GUI] Kill All Processes: the respawn is already suspended (the session was \
+             already killed); ensuring the session is down"
+        });
+        // The graceful chain (stop) — not kill_current_session's
+        // terminate-only path — because a user-initiated stop gives
+        // the sink's PipeWire loop the chance to tear down cleanly.
+        self.sink.stop();
+        self.logger.info(
+            "[GUI] Kill All Processes: the ASHA sink session is down (Restart brings a \
+             fresh one)",
+        );
+    }
+
+    /// The GUI's "Restart": clear the suspension and start a FRESH
+    /// sink session. The spawn path replaces any live session first
+    /// (the old process is terminated and reaped, then the settle
+    /// delay, then the new process) — so the button works from any
+    /// state: suspended, live, or dead.
+    pub fn gui_restart_processes(self: &Arc<Self>) {
+        self.process_control.resume();
+        self.logger
+            .info("[GUI] Restart: respawning the ASHA sink session (a live session is replaced)");
+        self.spawn_sink();
     }
 
     /// `_on_session_timeout` (asha_monitor.py:1772-1789, /// S2-C): TIMEOUT_QS expired after a ready event — kill the stuck
@@ -1405,9 +1538,10 @@ impl Application {
                     .info("AUDIO.RESET_LATENCY_ON_RECONNECT: latencies reloaded from config");
             }
         }
-        if self.combiner_enabled && self.combiner.lock().unwrap().is_running() {
+        if self.combiner.lock().unwrap().is_running() {
             let mut comb = self.combiner.lock().unwrap();
             comb.stop(self.make_backend().as_mut());
+            self.observe_sharing_topology(&comb, None);
         }
         if let Some(m) = self.manager() {
             m.shutdown();
@@ -1452,8 +1586,17 @@ impl Application {
             }
             registry.apply(&mut comb);
         }
+        // The CONFIGURED sharing count arms the topology this start
+        // materializes (the recovery transition owns the change; the
+        // previous topology was stopped by the established lifecycle
+        // before this point, never by the GUI callback).
+        comb.sharing_count = self.sharing_topology.lock().unwrap().configured();
+        // A single-output topology materializes side 1's branch only
+        // (the sequential start path carries that; the concurrent
+        // dual start is the two-side path).
+        let single_output = comb.sharing_count == 1;
         let events = self.event_factory();
-        let outcome = if self.start_concurrent {
+        let outcome = if self.start_concurrent && !single_output {
             //: the CONCURRENT dual-device start — one side
             // Thread each, per-side backends, per-side outcomes; the
             // Event-source factory hands every side its own events.
@@ -1507,6 +1650,116 @@ impl Application {
                 .logger
                 .warn(&format!("Audio combiner start outcome: {other:?}")),
         }
+        // The ACTIVE count is OBSERVED from what the backend just
+        // materialized (never the configured value); a failed start
+        // keeps the previous truthful active count and reports the
+        // outcome as the topology error while a change is pending.
+        let failed = !matches!(
+            outcome,
+            asha_audio::combiner::StartOutcome::Running
+                | asha_audio::combiner::StartOutcome::AlreadyRunning
+        );
+        self.observe_sharing_topology(
+            &comb,
+            failed.then(|| format!("audio combiner start outcome: {outcome:?}")),
+        );
+        // Seed the branches with the CONFIGURED channel selections
+        // (AUDIO.CHAN1/CHAN2 — the persisted values a restart loads):
+        // the same live pathway the GUI uses, on a worker; ASHA
+        // streaming is untouched (the mode applies at the next
+        // buffer).
+        if matches!(outcome, asha_audio::combiner::StartOutcome::Running) {
+            self.seed_channel_selections();
+        }
+    }
+
+    /// The RUNTIME enabled state (the GUI's toggle); the startup
+    /// configuration seeds it.
+    fn combiner_runtime_enabled(&self) -> bool {
+        self.combiner_runtime
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The GUI's Enabled toggle OFF path (after the forwarding gates
+    /// hold): stop the combining topology through the ESTABLISHED
+    /// stop lifecycle — never from the GTK thread. Only a running
+    /// topology stops; the observation records the active count's
+    /// drop and refreshes the GUI. GUI-only (the toggle is the only
+    /// caller); a headless build never flips it.
+    #[cfg(feature = "gui")]
+    fn stop_combiner_for_disable(&self) {
+        let mut comb = self.combiner.lock().unwrap();
+        if !comb.is_running() {
+            return;
+        }
+        let mut backend = self.make_backend();
+        comb.stop(backend.as_mut());
+        self.logger
+            .info("Audio combiner stopped (disabled from the GUI)");
+        self.observe_sharing_topology(&comb, None);
+    }
+
+    /// Observe the sharing topology's ACTIVE count from the
+    /// combiner's materialized branches and refresh the GUI. Runs
+    /// after every combiner start, monitor pass and stop — the
+    /// single source of the active value.
+    fn observe_sharing_topology(
+        &self,
+        comb: &asha_audio::combiner::Combiner,
+        error: Option<String>,
+    ) {
+        if observe_topology_state(&self.sharing_topology, comb, error) {
+            self.event_bus
+                .publish(&asha_core::events::Event::DeviceTelemetry { mac: String::new() });
+        }
+    }
+
+    /// Apply the CONFIGURED channel selections (AUDIO.CHAN1/CHAN2) to
+    /// the freshly started routing branches: the live
+    /// `set_branch_channel` pathway on a short-lived worker — never
+    /// the GTK thread, never a real-time callback, and no ASHA
+    /// restart (the branch applies the mode at its next buffer).
+    fn seed_channel_selections(&self) {
+        let (chan1, chan2) = {
+            let state = self.channel_selection.lock().unwrap();
+            (state.live(true), state.live(false))
+        };
+        let make_backend = Arc::clone(&self.routing.make_backend);
+        // The branch identity: the side's null-sink name (AUDIO.SINK1
+        // / AUDIO.SINK2 — the same names the GUI's channel writes
+        // use).
+        let sink_name = |key: &str, default: &str| {
+            self.config
+                .resolver
+                .get(key, asha_config::TypeHint::Str, None, None, None)
+                .as_str()
+                .unwrap_or(default)
+                .to_owned()
+        };
+        let sink1 = sink_name("AUDIO.SINK1", "asha_null");
+        let sink2 = sink_name("AUDIO.SINK2", "bt_null");
+        let logger = self.logger;
+        let _ = std::thread::Builder::new()
+            .name("asha-channel-seed".to_owned())
+            .spawn(move || {
+                let mut backend = (make_backend)();
+                for (source, mode) in [(sink1, chan1), (sink2, chan2)] {
+                    if mode == asha_core::channel::ChannelMode::Both {
+                        continue; // the branch's own default — nothing to seed
+                    }
+                    match backend.set_branch_channel(&source, mode) {
+                        Ok(()) => logger.info(&format!(
+                            "[COMBINER] {source} channel selection seeded from config: {}",
+                            mode.as_str()
+                        )),
+                        Err(e) => logger.warn(&format!(
+                            "[COMBINER] {source} channel seeding ({}) not applied live ({e}); \
+                             it takes effect at the next routing start",
+                            mode.as_str()
+                        )),
+                    }
+                }
+            });
     }
 
     fn handle_event(self: &Arc<Self>, event: &ManagerEvent) {
@@ -1970,7 +2223,7 @@ impl Application {
                     let (n1, n2) = pl.compute_new(lat1, lat2);
                     if (n1, n2) != (lat1, lat2) {
                         self.runtime.set_latencies(n1, n2);
-                        if self.combiner_enabled {
+                        if self.combiner_runtime_enabled() {
                             if let Err(reject) = self.combiner.lock().unwrap().set_latencies(
                                 n1,
                                 n2,
@@ -2187,10 +2440,17 @@ impl Application {
         } else {
             self.sink.begin_shutdown();
         }
-        if self.combiner_enabled {
+        {
             let mut comb = self.combiner.lock().unwrap();
             comb.begin_shutdown();
-            comb.stop(self.make_backend().as_mut());
+            if comb.is_running() {
+                comb.stop(self.make_backend().as_mut());
+                self.logger.info(
+                    "Audio combiner stopped (shutdown): the modules are unloaded \
+                     and the default sink is restored",
+                );
+            }
+            self.observe_sharing_topology(&comb, None);
         }
         //: stop the long-lived `pactl subscribe`
         // Subscription (kills the child, joins the reader thread).
@@ -2377,6 +2637,8 @@ fn resolver_f64(resolver: &asha_config::ConfigResolver, key: &str, default: f64)
 }
 
 struct AppDeps {
+    sharing_topology: Arc<Mutex<crate::app::sharing_topology::SharingTopologyState>>,
+    event_bus: Arc<EventBus>,
     output_volume: Arc<crate::app::combined_output::OutputVolumeController>,
     /// The system-mode volume authority (see the App field).
     system_volume: Arc<crate::app::combined_output::SystemVolumeAuthority>,
@@ -2425,6 +2687,24 @@ struct AppDeps {
     connect_max_retries: u32,
     /// BT.PAIR_BEFORE_CONNECT (default False): pair before connecting.
     pair_before_connect: bool,
+}
+
+/// The shared observation: the ACTIVE count from the combiner's
+/// materialized branches, the error bookkeeping, and whether the
+/// state changed enough to warrant a GUI refresh.
+fn observe_topology_state(
+    state: &Mutex<crate::app::sharing_topology::SharingTopologyState>,
+    comb: &asha_audio::combiner::Combiner,
+    error: Option<String>,
+) -> bool {
+    let active = comb.active_shared_outputs();
+    let mut state = state.lock().unwrap();
+    state.observe_active(active);
+    let had_error = error.is_some();
+    if let Some(message) = error {
+        state.set_error(message);
+    }
+    state.pending() || had_error
 }
 
 impl CoordinatorDeps for AppDeps {
@@ -2711,6 +2991,13 @@ impl CoordinatorDeps for AppDeps {
                     // last logical percent (the branches start with
                     // the gates closed; the barrier owns the opening).
                     if matches!(report.outcome, asha_audio::combiner::StartOutcome::Running) {
+                        // The VOLUME SURFACE is the application's OWN
+                        // combined sink — NEVER the loopback targets
+                        // (the user's output devices: their volume is
+                        // the desktop's, the application does not
+                        // write it; a >100% slider value must never
+                        // land on a physical device).
+                        let comb_surface = comb.comb.name.clone();
                         let targets = {
                             let reg = volume_target_registry.lock().unwrap();
                             vec![
@@ -2718,7 +3005,7 @@ impl CoordinatorDeps for AppDeps {
                                 reg.target2.effective_name().to_owned(),
                             ]
                         };
-                        output_volume.set_targets(targets.clone());
+                        output_volume.set_targets(vec![comb_surface]);
                         let status = output_volume.apply(output_volume.status().percent);
                         logger.info(&format!(
                             "[OUTPUT-VOLUME] re-applied after routing start: {}% via {:?}",
@@ -2776,6 +3063,13 @@ impl CoordinatorDeps for AppDeps {
         } else {
             comb.stop((self.routing.make_backend)().as_mut());
         }
+        // The topology went away: observe the drop (the device event
+        // that drove the stop refreshes the GUI; the publish only
+        // makes the status immediate).
+        if observe_topology_state(&self.sharing_topology, &comb, None) {
+            self.event_bus
+                .publish(&asha_core::events::Event::DeviceTelemetry { mac: String::new() });
+        }
         true
     }
     fn request_restart(&self, reason: &str) {
@@ -2831,6 +3125,16 @@ fn build_combiner(
         channel_map_left: get_str("AUDIO.CHANNEL_MAP_LEFT", "front-left"),
         channel_map_right: get_str("AUDIO.CHANNEL_MAP_RIGHT", "front-right"),
         loopback_volume: get_str("AUDIO.LOOPBACK_VOLUME", ""),
+        take_default: resolver
+            .get(
+                "AUDIO.COMBINER_TAKE_DEFAULT",
+                asha_config::TypeHint::Bool,
+                None,
+                None,
+                None,
+            )
+            .as_bool()
+            .unwrap_or(true),
     };
     //: apply the audio routing mode to the per-side channel
     // Selection (Legacy keeps the configured chan1/chan2 values).

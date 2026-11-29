@@ -182,6 +182,19 @@ impl ResolvedTarget {
 
     /// Invalidate on removal/restart: the runtime id becomes stale
     /// And the generation bumps.
+    /// The GUI's device dropdown pick: the requested name, the
+    /// selector and the resolution all become the EXACT sink (a pick
+    /// is not a hint — it is the user's choice, live). The generation
+    /// bumps so the next monitor reconcile sees the change.
+    pub fn set_exact(&mut self, name: &str) {
+        self.selector = TargetSelector::Name;
+        self.requested = name.to_owned();
+        self.resolved_name = Some(name.to_owned());
+        self.generation += 1;
+        self.last_change = Some(Instant::now());
+        self.invalidated_reason = None;
+    }
+
     pub fn invalidate(&mut self, reason: &str) {
         if self.resolved_name.is_some() {
             self.resolved_name = None;
@@ -251,6 +264,19 @@ mod tests {
                 description: Some("Right Hearing Aid".into()),
             },
         ]
+    }
+
+    #[test]
+    fn set_exact_takes_the_users_pick_immediately() {
+        // The GUI dropdown's pick: the selector becomes Name, the
+        // requested AND resolved values are the pick, and the
+        // generation bumps so the reconcile sees the change.
+        let mut t = ResolvedTarget::new(TargetSelector::Auto, "asha_sink");
+        t.set_exact("bluez_output.2C_53");
+        assert!(matches!(t.selector, TargetSelector::Name));
+        assert_eq!(t.requested, "bluez_output.2C_53");
+        assert_eq!(t.effective_name(), "bluez_output.2C_53");
+        assert!(t.invalidated_reason.is_none());
     }
 
     #[test]

@@ -87,9 +87,6 @@ thread_local! {
     /// `set_volume` automation path (rebuilt with every window; see
     /// `build_grid`).
     static SLIDERS: RefCell<Vec<(VolumeSide, gtk::Scale, gtk::Scale)>> = const { RefCell::new(Vec::new()) };
-    /// The combined-output volume scales (not per-side): the
-    /// automation path drives them like the device sliders.
-    static OUTPUT_SLIDERS: RefCell<Vec<gtk::Scale>> = const { RefCell::new(Vec::new()) };
     /// The combiner section's latency spins (for Apply/Reset and the
     /// live-value restore).
     static SPIN1: RefCell<Option<gtk::SpinButton>> = const { RefCell::new(None) };
@@ -101,6 +98,14 @@ thread_local! {
     static RSSI_SLIDERS: RefCell<Vec<gtk::Scale>> = const { RefCell::new(Vec::new()) };
     static DEVICES_LABEL: RefCell<Option<gtk::Label>> = const { RefCell::new(None) };
     static COMBINER_WIDGETS: RefCell<Option<CombinerLive>> = const { RefCell::new(None) };
+    /// The combiner section's per-side OUTPUT DEVICE dropdowns, for
+    /// the in-place refresh (items + selection).
+    static DROPDOWN1: RefCell<Option<gtk::DropDown>> = const { RefCell::new(None) };
+    static DROPDOWN2: RefCell<Option<gtk::DropDown>> = const { RefCell::new(None) };
+    /// The CURRENT (name, label) sink list behind the dropdowns —
+    /// the pick handler resolves the selected position against THIS
+    /// list, never a stale build-time snapshot.
+    static TARGET_LIST: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
     /// The live window's STRUCTURAL fingerprint (combiner section
     /// present, volume actions present, latency block present): a
     /// refresh rebuilds the grid ONLY when this changes; every other
@@ -157,8 +162,8 @@ pub struct DeviceWidgetState {
 }
 
 /// The live window's widget state (the inspection snapshot): the
-/// sink-name row, both device widgets, the output slider, and the
-/// combiner section's channel selections.
+/// sink-name row, both device widgets, and the combiner section's
+/// channel selections.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SliderSnapshot {
     /// The window's title row (the device name line).
@@ -167,16 +172,35 @@ pub struct SliderSnapshot {
     pub left: DeviceWidgetState,
     /// The right column's device widget.
     pub right: DeviceWidgetState,
-    /// The output slider's current value (0..100).
-    pub output: i64,
-    /// Whether the output slider draws its numerical value.
-    pub output_draws_value: bool,
     /// Side 1's active channel mode (None: no combiner section).
     pub chan1: Option<asha_core::channel::ChannelMode>,
     /// Side 2's active channel mode (None: no combiner section).
     pub chan2: Option<asha_core::channel::ChannelMode>,
-    /// Whether the output slider accepts input (false in system mode).
-    pub output_sensitive: bool,
+    /// The combiner section's enable toggle (None: no combiner
+    /// section — no combiner actions were configured).
+    pub combiner_enabled: Option<bool>,
+    /// The combiner section's topology status text (None: no
+    /// section). The verification path for the active/configured
+    /// counts, the pending marker and the activation error.
+    pub combiner_status: Option<String>,
+    /// The combiner section's channel-persistence status text.
+    pub channel_status: Option<String>,
+    /// Whether the latency settings + status lines are VISIBLE (the
+    /// disabled combiner hides them — the verification path for the
+    /// in-place visibility flip).
+    pub latency_visible: Option<bool>,
+    /// The dropdowns' current sink list (the raw names; None: no
+    /// combiner section).
+    pub target_items: Option<Vec<String>>,
+    /// The dropdowns' current selections: (side 1, side 2) — None per
+    /// side when the target is not in the list.
+    pub target_selected: Option<(Option<String>, Option<String>)>,
+    /// The target-save result line's text.
+    pub target_save_status: Option<String>,
+    /// How many times the grid was BUILT (the rebuild counter): an
+    /// ordinary status update must not increment it (the in-place
+    /// path), while a structural change must.
+    pub rebuild_count: u64,
 }
 
 /// The side's ACTIVE channel mode from the tracked toggle pack
@@ -237,9 +261,22 @@ pub struct VolumeActions {
     pub set_stream_volume: Arc<dyn Fn(VolumeSide, i64) + Send + Sync>,
     /// Microphone volume: `value` in 0..255.
     pub set_microphone_volume: Arc<dyn Fn(VolumeSide, i64) + Send + Sync>,
-    /// The combined PHYSICAL output volume: `value` in 0..100 (the
-    /// pactl percent level; the GATT domains above stay untouched).
-    pub set_output_volume: Arc<dyn Fn(i64) + Send + Sync>,
+}
+
+/// The process-control buttons' write channels (the Kill All /
+/// Restart row), provided by the application. Called ON the GUI
+/// thread; the implementation only forwards the intent onto a worker
+/// thread — it must not block the GUI thread (the kill chain's
+/// graceful phase can wait seconds for the sink to exit).
+pub struct SessionActions {
+    /// "Kill All Processes": stop the managed ASHA sink session (the
+    /// graceful SIGINT → grace → SIGTERM → SIGKILL chain) and KEEP it
+    /// down — the supervisor's automatic respawn stays suspended
+    /// until the Restart button clears it.
+    pub kill_all: Arc<dyn Fn() + Send + Sync>,
+    /// "Restart": clear the suspension and start a FRESH sink session
+    /// (the spawn path replaces any live session first).
+    pub restart: Arc<dyn Fn() + Send + Sync>,
 }
 
 /// The C++ `DeviceWidget::PendingEvent` port: rapid slider bursts
@@ -337,7 +374,7 @@ impl LatencyBlock {
         LatencyBlock {
             heading: get("GTK.LATENCY_HEADING", TypeHint::Str)
                 .as_str()
-                .unwrap_or("Latency Settings (ms)")
+                .unwrap_or("Audio Combiner")
                 .to_owned(),
             min: get("GTK.LATENCY_MIN", TypeHint::Int).as_i64().unwrap_or(0),
             max: get("GTK.LATENCY_MAX", TypeHint::Int)
@@ -384,25 +421,44 @@ pub struct CombinerActions {
     /// A side's channel selection (LEFT / RIGHT / BOTH — the
     /// duplication happens at the branch's capture stage).
     pub set_channel: Arc<dyn Fn(VolumeSide, asha_core::channel::ChannelMode) + Send + Sync>,
-    /// Sharing enable/disable while running.
-    pub set_sharing: Arc<dyn Fn(bool) + Send + Sync>,
-    /// The shared-device count (validated by the application: only
-    /// counts the architecture actually supports are accepted).
-    pub set_sharing_count: Arc<dyn Fn(u32) + Send + Sync>,
     /// The combiner section itself on/off (hides the section, stops
     /// the combining safely).
     pub set_enabled: Arc<dyn Fn(bool) + Send + Sync>,
     /// Automatic latency adjustment on/off (the PL engine).
     pub set_auto_latency: Arc<dyn Fn(bool) + Send + Sync>,
+    /// A side's OUTPUT DEVICE pick (the dropdown): retargets that
+    /// side's loopback at the chosen sink — live, through the
+    /// established monitor reconcile.
+    pub set_target: Arc<dyn Fn(VolumeSide, String) + Send + Sync>,
+    /// Save the current per-side device picks to the CONFIG FILE —
+    /// unconditionally, whatever the persistence settings say.
+    pub save_targets: Arc<dyn Fn() + Send + Sync>,
 }
 
 /// The combiner section's interactive widgets (for the in-place
 /// refresh; their handlers are guarded by `UPDATE_LOCK`).
 struct CombinerLive {
     enable: gtk::CheckButton,
-    sharing: gtk::CheckButton,
-    count: gtk::SpinButton,
     auto: gtk::CheckButton,
+    /// Per-side OUTPUT DEVICE dropdowns (the live sink list; the
+    /// selection retargets that side's loopback). Items and selection
+    /// update IN PLACE — the list is rebuilt only when the sink set
+    /// actually changes.
+    dropdown1: gtk::DropDown,
+    dropdown2: gtk::DropDown,
+    /// The save result line ("Saved to config" / the failure).
+    save_status: gtk::Label,
+    /// The sharing-topology status line (active vs configured counts,
+    /// the pending marker, the activation error) — updated IN PLACE.
+    status: gtk::Label,
+    /// The channel-selection persistence status (saved / save failed
+    /// / save pending) — updated IN PLACE.
+    channel_status: gtk::Label,
+    /// The LATENCY settings + the status lines — the widgets that
+    /// belong to a RUNNING combiner (it needs those latency
+    /// settings). They hide when the combiner is disabled (an
+    /// in-place visibility flip, never a rebuild).
+    latency_widgets: Vec<gtk::Widget>,
 }
 
 struct Shared {
@@ -420,6 +476,9 @@ struct Shared {
     volume: Option<VolumeActions>,
     /// The slider-burst coalescing window (ms).
     volume_throttle_ms: u64,
+    /// The process-control buttons' write channels (Kill All /
+    /// Restart); `None` keeps the row out of the window.
+    session: Option<SessionActions>,
     /// Set when the window has actually mapped (the map signal), so
     /// `open` reports an honest success. Set again when the GUI
     /// thread ends, so waiters never hang.
@@ -453,6 +512,10 @@ pub struct OriginalHostConfig {
     /// The slider-burst coalescing window (ms) — the app resolves
     /// `GTK.ORIGINAL_VOLUME_THROTTLE_MS` (500 by default).
     pub volume_throttle_ms: u64,
+    /// The process-control buttons (Kill All Processes / Restart);
+    /// `None` (the default) keeps the row out of the window (a host
+    /// without process control).
+    pub session: Option<SessionActions>,
 }
 
 /// The original-design window host. `Clone`-cheap; every method is
@@ -471,6 +534,7 @@ impl Default for OriginalHost {
             latency: None,
             volume: None,
             volume_throttle_ms: 500,
+            session: None,
         })
     }
 }
@@ -487,6 +551,7 @@ impl OriginalHost {
                 latency: config.latency,
                 volume: config.volume,
                 volume_throttle_ms: config.volume_throttle_ms,
+                session: config.session,
                 mapped: EventFlag::new(),
                 visible: AtomicBool::new(false),
                 running: AtomicBool::new(false),
@@ -521,24 +586,6 @@ impl OriginalHost {
                         VolumeControl::Stream => stream.set_value(value.clamp(-128, 0) as f64),
                         VolumeControl::Microphone => mic.set_value(value.clamp(0, 255) as f64),
                     }
-                }
-            });
-        });
-    }
-
-    /// Set the combined OUTPUT volume programmatically — the
-    /// automation path (and the tests): routes through the SAME
-    /// value-changed signal a user drag takes, so the write
-    /// throttling applies too. A no-op when the GUI thread is not
-    /// running.
-    pub fn set_output_volume(&self, value: i64) {
-        if !self.shared.running.load(Ordering::SeqCst) {
-            return;
-        }
-        glib::idle_add_once(move || {
-            OUTPUT_SLIDERS.with(|sliders| {
-                for scale in sliders.borrow().iter() {
-                    scale.set_value(value.clamp(0, 100) as f64);
                 }
             });
         });
@@ -585,7 +632,7 @@ impl OriginalHost {
         if !spawned {
             // The window already exists: refresh its content on the
             // GUI thread and present it (the reopen path).
-            post(&self.shared, model);
+            post(&self.shared, model, true);
         }
         // Wait (without holding the thread lock) for the window to be
         // up: the map flag on first open, the visible flag on reopens.
@@ -619,7 +666,7 @@ impl OriginalHost {
     /// through a glib idle).
     pub fn refresh(&self, model: OriginalWindowModel) {
         if self.shared.running.load(Ordering::SeqCst) {
-            post(&self.shared, model);
+            post(&self.shared, model, false);
         }
     }
 
@@ -640,17 +687,49 @@ impl OriginalHost {
                     .unwrap_or_default(),
                 left: device_widget_state(VolumeSide::Left),
                 right: device_widget_state(VolumeSide::Right),
-                output: OUTPUT_SLIDERS
-                    .with(|s| s.borrow().first().map(|scale| scale.value() as i64))
-                    .unwrap_or(0),
-                output_draws_value: OUTPUT_SLIDERS
-                    .with(|s| s.borrow().first().map(|scale| scale.draws_value()))
-                    .unwrap_or(false),
                 chan1: channel_button_state(VolumeSide::Left),
                 chan2: channel_button_state(VolumeSide::Right),
-                output_sensitive: OUTPUT_SLIDERS
-                    .with(|s| s.borrow().first().map(|scale| scale.is_sensitive()))
-                    .unwrap_or(false),
+                combiner_enabled: COMBINER_WIDGETS
+                    .with(|w| w.borrow().as_ref().map(|live| live.enable.is_active())),
+                combiner_status: COMBINER_WIDGETS.with(|w| {
+                    w.borrow()
+                        .as_ref()
+                        .map(|live| live.status.label().to_string())
+                }),
+                channel_status: COMBINER_WIDGETS.with(|w| {
+                    w.borrow()
+                        .as_ref()
+                        .map(|live| live.channel_status.label().to_string())
+                }),
+                latency_visible: COMBINER_WIDGETS.with(|w| {
+                    w.borrow().as_ref().map(|live| {
+                        live.latency_widgets
+                            .first()
+                            .is_some_and(|widget| widget.is_visible())
+                    })
+                }),
+                target_items: if COMBINER_WIDGETS.with(|w| w.borrow().is_some()) {
+                    Some(
+                        TARGET_LIST.with(|tl| tl.borrow().iter().map(|(n, _)| n.clone()).collect()),
+                    )
+                } else {
+                    None
+                },
+                target_selected: COMBINER_WIDGETS.with(|w| {
+                    w.borrow().as_ref().map(|live| {
+                        let pick = |dd: &gtk::DropDown| {
+                            let pos = dd.selected() as usize;
+                            TARGET_LIST.with(|tl| tl.borrow().get(pos).map(|(n, _)| n.clone()))
+                        };
+                        (pick(&live.dropdown1), pick(&live.dropdown2))
+                    })
+                }),
+                target_save_status: COMBINER_WIDGETS.with(|w| {
+                    w.borrow()
+                        .as_ref()
+                        .map(|live| live.save_status.label().to_string())
+                }),
+                rebuild_count: BUILD_COUNT.load(Ordering::SeqCst),
             };
             let _ = tx.send(snapshot);
         });
@@ -659,12 +738,11 @@ impl OriginalHost {
 
     /// Push a freshly FED model into the live window: the application's
     /// device-event refresh path — the feeder re-reads the registry
-    /// (and the output controller's applied percent) on the CALLING
-    /// thread, then the build happens on the GUI thread.
+    /// on the CALLING thread, then the build happens on the GUI thread.
     pub fn refresh_from_feed(&self) {
         if self.shared.running.load(Ordering::SeqCst) {
             let model = (self.shared.feed)();
-            post(&self.shared, model);
+            post(&self.shared, model, false);
         }
     }
 
@@ -743,11 +821,13 @@ fn destroy_tracked_window() {
         }
     });
     SLIDERS.with(|sliders| sliders.borrow_mut().clear());
-    OUTPUT_SLIDERS.with(|sliders| sliders.borrow_mut().clear());
     SPIN1.with(|s| *s.borrow_mut() = None);
     SPIN2.with(|s| *s.borrow_mut() = None);
     CHANNEL_BUTTONS.with(|buttons| buttons.borrow_mut().clear());
     COMBINER_WIDGETS.with(|w| *w.borrow_mut() = None);
+    DROPDOWN1.with(|d| *d.borrow_mut() = None);
+    DROPDOWN2.with(|d| *d.borrow_mut() = None);
+    TARGET_LIST.with(|tl| tl.borrow_mut().clear());
     DEVICES_LABEL.with(|l| *l.borrow_mut() = None);
     HISYNC_LABEL.with(|l| *l.borrow_mut() = None);
     RSSI_SLIDERS.with(|sliders| sliders.borrow_mut().clear());
@@ -766,6 +846,7 @@ fn present_new_window(shared: &Arc<Shared>, model: &OriginalWindowModel) {
         shared.latency.as_ref(),
         shared.volume.as_ref(),
         shared.volume_throttle_ms,
+        shared.session.as_ref(),
     );
     {
         let shared = Arc::clone(shared);
@@ -796,7 +877,11 @@ fn present_new_window(shared: &Arc<Shared>, model: &OriginalWindowModel) {
 /// gesture does). This is the path that keeps the horizontal sliders
 /// draggable across the telemetry refreshes a volume write itself
 /// triggers.
-fn update_window_in_place(model: &OriginalWindowModel, volume: Option<&VolumeActions>) {
+/// The grid-build counter (the rebuild detector for the tests and the
+/// in-place path's proof: ordinary status updates never bump it).
+static BUILD_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn update_window_in_place(model: &OriginalWindowModel) {
     UPDATE_LOCK.store(true, Ordering::Relaxed);
     // The sink-name row (the C++ three states).
     SINK_NAME_LABEL.with(|l| {
@@ -828,6 +913,11 @@ fn update_window_in_place(model: &OriginalWindowModel, volume: Option<&VolumeAct
             scale.set_value(model.reconnect_rssi.unwrap_or(0) as f64);
         }
     });
+    // The combiner section's per-side output-device dropdowns: the
+    // items rebuild only when the sink SET changed; the selection
+    // follows the side's EFFECTIVE target (the unresolved target
+    // clears the selection).
+    refresh_dropdowns(model);
     // The device columns (name/battery/rssi, per side).
     DEVICE_LABELS.with(|labels| {
         for (side, [name, battery, rssi]) in labels.borrow().iter() {
@@ -865,16 +955,6 @@ fn update_window_in_place(model: &OriginalWindowModel, volume: Option<&VolumeAct
             }
         }
     });
-    // The combined OUTPUT slider (read-only in system mode: it only
-    // displays the observed level).
-    OUTPUT_SLIDERS.with(|sliders| {
-        if let Some(scale) = sliders.borrow().first() {
-            if let Some(p) = model.output_volume_percent {
-                scale.set_value(p.clamp(0, 100) as f64);
-            }
-            scale.set_sensitive(volume.is_some() && !model.output_read_only);
-        }
-    });
     // The combiner section's spins, packs, toggles and device row.
     SPIN1.with(|s| {
         if let Some(sp) = s.borrow().as_ref() {
@@ -906,14 +986,26 @@ fn update_window_in_place(model: &OriginalWindowModel, volume: Option<&VolumeAct
     });
     COMBINER_WIDGETS.with(|w| {
         if let Some(live) = w.borrow().as_ref() {
-            live.enable.set_active(true);
-            if live.sharing.is_active() != model.sharing_enabled {
-                live.sharing.set_active(model.sharing_enabled);
+            if live.enable.is_active() != model.combiner_enabled {
+                live.enable.set_active(model.combiner_enabled);
             }
-            live.count
-                .set_value(f64::from(model.sharing_count.clamp(1, 2)));
             if live.auto.is_active() != model.auto_latency_enabled {
                 live.auto.set_active(model.auto_latency_enabled);
+            }
+            // The target-save result line.
+            live.save_status
+                .set_text(model.target_save_status.as_deref().unwrap_or(""));
+            // The status lines: a label text swap, never a rebuild —
+            // the sliders stay draggable mid-refresh.
+            live.status.set_text(&topology_status_text(model));
+            live.channel_status.set_text(&channel_status_text(model));
+            // The latency settings + status lines belong to a RUNNING
+            // combiner: an in-place visibility flip follows the
+            // runtime enabled state (the channel packs, the sharing
+            // controls and the devices row stay reachable — the user
+            // turns the combiner back on without a restart).
+            for widget in &live.latency_widgets {
+                widget.set_visible(model.combiner_enabled);
             }
         }
     });
@@ -935,7 +1027,7 @@ fn update_window_in_place(model: &OriginalWindowModel, volume: Option<&VolumeAct
 /// structural change rebuilds the grid; a CLOSED window is BUILT
 /// FRESH (the reopen path). Dropped when the GUI thread is not
 /// running.
-fn post(shared: &Arc<Shared>, model: OriginalWindowModel) {
+fn post(shared: &Arc<Shared>, model: OriginalWindowModel, reopen: bool) {
     if !shared.running.load(Ordering::SeqCst) {
         return;
     }
@@ -943,7 +1035,7 @@ fn post(shared: &Arc<Shared>, model: OriginalWindowModel) {
     // The structural fingerprint of THIS refresh: an unchanged
     // fingerprint updates in place; a change rebuilds.
     let fingerprint = (
-        model.combiner_enabled,
+        shared.combiner.is_some(),
         shared.volume.is_some(),
         shared.latency.is_some(),
     );
@@ -954,7 +1046,7 @@ fn post(shared: &Arc<Shared>, model: OriginalWindowModel) {
                 let same_structure =
                     STRUCTURE.with(|s| s.borrow().map(|cur| cur == fingerprint).unwrap_or(false));
                 if same_structure {
-                    update_window_in_place(&model, shared.volume.as_ref());
+                    update_window_in_place(&model);
                 } else {
                     w.set_child(Some(&build_grid(
                         &model,
@@ -962,10 +1054,18 @@ fn post(shared: &Arc<Shared>, model: OriginalWindowModel) {
                         shared.latency.as_ref(),
                         shared.volume.as_ref(),
                         shared.volume_throttle_ms,
+                        shared.session.as_ref(),
                     )));
                 }
-                w.present();
+                // No present() here: a visible window repaints on its
+                // own, and presenting on every refresh races a user
+                // close (the destroy's idle may re-map after the
+                // window is gone). present() belongs to open().
             }
+            // A refresh against a DESTROYED window is dropped: the
+            // user's close must stick (a telemetry refresh must never
+            // resurrect the window — the reopen belongs to open()).
+            None if !reopen => {}
             None => present_new_window(&shared, &model),
         }
     });
@@ -979,6 +1079,120 @@ fn post(shared: &Arc<Shared>, model: OriginalWindowModel) {
 /// per-device LEFT / RIGHT / BOTH channel selection and the automatic
 /// latency toggle. Everything here is LIVE: the write channels run
 /// off the GTK thread, and no operation restarts the application.
+/// The combiner section's per-side row label: the DEVICE'S own alias
+/// (the model's left/right name — "Left Aid", not a generic "Device
+/// 1"), falling back to the side's name while no device is there.
+/// The sharing-topology status text: the ACTIVE count (what the
+/// backend materialized) vs the CONFIGURED one, the pending marker
+/// while they differ, and the last activation error. Ordinary status
+/// changes update this label in place — never a grid rebuild.
+fn topology_status_text(model: &OriginalWindowModel) -> String {
+    let mut text = format!(
+        "Active sharing count: {}\nConfigured sharing count: {}",
+        model.active_sharing_count, model.sharing_count
+    );
+    // The pending marker shows whenever the counts differ — derived
+    // from the displayed values themselves (the field is the
+    // application's explicit in-flight marker on top).
+    if model.sharing_topology_pending || model.active_sharing_count != model.sharing_count {
+        text.push_str("\nRestart/recovery required to apply");
+    }
+    if let Some(error) = &model.topology_error {
+        text.push('\n');
+        text.push_str(error);
+    }
+    text
+}
+
+/// The channel-selection persistence status: an error when the
+/// runtime change applied but the save failed (Apply retries), the
+/// pending marker while a save is owed, and the quiet "saved" state
+/// only once the pair genuinely is in the file.
+fn channel_status_text(model: &OriginalWindowModel) -> String {
+    if let Some(error) = &model.channel_save_error {
+        return format!("Channel change applied but not saved: {error} (Apply retries the save)");
+    }
+    if model.channel_saved {
+        "Channel selections saved".to_owned()
+    } else {
+        "Channel save pending".to_owned()
+    }
+}
+
+/// Refresh BOTH output-device dropdowns IN PLACE: the item list is
+/// rebuilt (on BOTH dropdowns — they share the list, so the change
+/// decision must not be consumed by the first) only when the sink set
+/// changed; then each side's selection follows its effective target
+/// (an unresolvable target clears the selection).
+fn refresh_dropdowns(model: &OriginalWindowModel) {
+    let changed = TARGET_LIST.with(|tl| {
+        let mut list = tl.borrow_mut();
+        if *list != model.output_devices {
+            *list = model.output_devices.clone();
+            true
+        } else {
+            false
+        }
+    });
+    if changed {
+        let strings = device_display(&model.output_devices);
+        let refs: Vec<&str> = strings.iter().map(|s| s.as_str()).collect();
+        let list = gtk::StringList::new(&refs);
+        DROPDOWN1.with(|d| {
+            if let Some(dd) = d.borrow().as_ref() {
+                dd.set_model(Some(&list));
+            }
+        });
+        DROPDOWN2.with(|d| {
+            if let Some(dd) = d.borrow().as_ref() {
+                dd.set_model(Some(&list));
+            }
+        });
+    }
+    set_dropdown_selection(&DROPDOWN1, model.target1.as_deref(), &model.output_devices);
+    set_dropdown_selection(&DROPDOWN2, model.target2.as_deref(), &model.output_devices);
+}
+
+/// One side's selection: the effective target's position, or the
+/// cleared selection when it is not in the live list.
+fn set_dropdown_selection(
+    dropdown: &'static std::thread::LocalKey<RefCell<Option<gtk::DropDown>>>,
+    want: Option<&str>,
+    items: &[(String, String)],
+) {
+    dropdown.with(|d| {
+        if let Some(dd) = d.borrow().as_ref() {
+            // Only a target that IS in the live list drives the
+            // display. GTK's DropDown cannot DESELECT on a non-empty
+            // list (set_selected(INVALID) is refused), so an
+            // unresolvable target keeps the last shown selection —
+            // the topology status line carries the unresolved truth.
+            if let Some(p) = want.and_then(|w| items.iter().position(|(n, _)| n == w)) {
+                let sel = p as u32;
+                if dd.selected() != sel {
+                    dd.set_selected(sel);
+                }
+            }
+        }
+    });
+}
+
+/// The dropdown's item text for a sink: the description with the
+/// raw name in tow (the pick resolves the NAME; the label is for the
+/// human).
+fn device_display(items: &[(String, String)]) -> Vec<String> {
+    items
+        .iter()
+        .map(|(name, label)| {
+            if label.is_empty() || label == name {
+                name.clone()
+            } else {
+                format!("{label} — {name}")
+            }
+        })
+        .collect()
+}
+
 fn combiner_section(
     model: &OriginalWindowModel,
     combiner: Option<&CombinerActions>,
@@ -988,9 +1202,15 @@ fn combiner_section(
 
     let spacing = 6;
     let box_ = gtk::Box::new(gtk::Orientation::Vertical, spacing);
+    // The section sizes like the latency block: every row and the
+    // section itself expand to the window's full width (spanning both
+    // grid columns), so the controls line up with the rows below
+    // instead of huddling at the left.
+    box_.set_hexpand(true);
 
     // --- heading + the combiner enable toggle ------------------
     let header = gtk::Box::new(gtk::Orientation::Horizontal, spacing);
+    header.set_hexpand(true);
     let heading = gtk::Label::new(Some(
         latency
             .map(|(block, _)| block.heading.as_str())
@@ -1001,7 +1221,10 @@ fn combiner_section(
     header.append(&heading);
     let enable = gtk::CheckButton::new();
     enable.set_label(Some("Enabled"));
-    enable.set_active(true);
+    // The toggle reflects the LIVE combiner state (the model): a
+    // disabled combiner keeps the section reachable — the user can
+    // turn it back on without a restart.
+    enable.set_active(model.combiner_enabled);
     if let Some(actions) = combiner {
         let set_enabled = Arc::clone(&actions.set_enabled);
         enable.connect_toggled(move |btn| {
@@ -1017,36 +1240,35 @@ fn combiner_section(
     header.append(&enable);
     box_.append(&header);
 
-    // --- shared-device controls --------------------------------
-    let sharing_row = gtk::Box::new(gtk::Orientation::Horizontal, spacing);
-    let sharing = gtk::CheckButton::new();
-    sharing.set_label(Some("Share audio across devices"));
-    sharing.set_active(model.sharing_enabled);
+    TARGET_LIST.with(|tl| *tl.borrow_mut() = model.output_devices.clone());
+
+    // --- save the picked devices to the configuration -------------
+    // The write is UNCONDITIONAL: whatever the persistence settings
+    // say, an explicit Save lands in the config file.
+    let save_row = gtk::Box::new(gtk::Orientation::Horizontal, spacing);
+    save_row.set_hexpand(true);
+    let save = gtk::Button::new();
+    save.set_label("Save output devices");
+    save.set_tooltip_text(Some(
+        "writes this side's device picks to the configuration file \
+         (AUDIO.TARGET1 / AUDIO.TARGET2), regardless of the persistence settings",
+    ));
     if let Some(actions) = combiner {
-        let set_sharing = Arc::clone(&actions.set_sharing);
-        sharing.connect_toggled(move |btn| {
+        let save_targets = Arc::clone(&actions.save_targets);
+        save.connect_clicked(move |_| {
             if UPDATE_LOCK.load(Ordering::Relaxed) {
                 return;
             }
-            set_sharing(btn.is_active());
+            save_targets();
         });
     }
-    sharing_row.append(&sharing);
-    let count_label = gtk::Label::new(Some("Devices:"));
-    sharing_row.append(&count_label);
-    let count = gtk::SpinButton::with_range(1.0, 2.0, 1.0);
-    count.set_value(f64::from(model.sharing_count.clamp(1, 2)));
-    if let Some(actions) = combiner {
-        let set_count = Arc::clone(&actions.set_sharing_count);
-        count.connect_value_changed(move |spin| {
-            if UPDATE_LOCK.load(Ordering::Relaxed) {
-                return;
-            }
-            set_count(spin.value() as u32);
-        });
-    }
-    sharing_row.append(&count);
-    box_.append(&sharing_row);
+    save_row.append(&save);
+    let save_status = gtk::Label::new(None);
+    save_status.set_hexpand(true);
+    save_status.set_halign(gtk::Align::Start);
+    save_status.set_text(model.target_save_status.as_deref().unwrap_or(""));
+    save_row.append(&save_status);
+    box_.append(&save_row);
 
     // --- per-side channel selection + latency -------------------
     // "three buttons next to each of two lat button": each side's
@@ -1057,11 +1279,53 @@ fn combiner_section(
         (VolumeSide::Right, (model.chan2, model.lat2)),
     ] {
         let row_ = gtk::Box::new(gtk::Orientation::Horizontal, spacing);
-        let side_label = gtk::Label::new(Some(match side {
-            VolumeSide::Left => "Device 1:",
-            VolumeSide::Right => "Device 2:",
-        }));
-        row_.append(&side_label);
+        row_.set_hexpand(true);
+        // The side's OUTPUT DEVICE pick: a dropdown over the live sink
+        // list (the user chooses what this side's loopback feeds). The
+        // old fixed alias label is gone — the choice is the user's,
+        // and it retargets the side live.
+        let strings = device_display(&model.output_devices);
+        let refs: Vec<&str> = strings.iter().map(|s| s.as_str()).collect();
+        let list = gtk::StringList::new(&refs);
+        let dropdown = gtk::DropDown::new(Some(list), None::<gtk::Expression>);
+        dropdown.set_hexpand(true);
+        dropdown.set_tooltip_text(Some(
+            "the output device this side's loopback feeds (a pick retargets it live)",
+        ));
+        let current = match side {
+            VolumeSide::Left => model.target1.as_deref(),
+            VolumeSide::Right => model.target2.as_deref(),
+        };
+        if let Some(want) = current {
+            if let Some(pos) = model
+                .output_devices
+                .iter()
+                .position(|(name, _)| name == want)
+            {
+                dropdown.set_selected(pos as u32);
+            }
+        }
+        if let Some(actions) = combiner {
+            let set_target = Arc::clone(&actions.set_target);
+            dropdown.connect_selected_notify(move |dd| {
+                // A programmatic refresh never writes (UPDATE_LOCK);
+                // a user pick retargets the side's loopback.
+                if UPDATE_LOCK.load(Ordering::Relaxed) {
+                    return;
+                }
+                let pos = dd.selected() as usize;
+                TARGET_LIST.with(|tl| {
+                    if let Some((name, _)) = tl.borrow().get(pos) {
+                        set_target(side, name.clone());
+                    }
+                });
+            });
+        }
+        row_.append(&dropdown);
+        match side {
+            VolumeSide::Left => DROPDOWN1.with(|d| *d.borrow_mut() = Some(dropdown.clone())),
+            VolumeSide::Right => DROPDOWN2.with(|d| *d.borrow_mut() = Some(dropdown.clone())),
+        }
 
         let group = gtk::ToggleButton::new();
         let buttons: Vec<(gtk::ToggleButton, ChannelMode)> = [
@@ -1117,6 +1381,7 @@ fn combiner_section(
             .unwrap_or((0.0, 500.0, 1.0));
         let spin = gtk::SpinButton::with_range(min, max, step);
         spin.set_value(lat as f64);
+        spin.set_hexpand(true);
         row_.append(&spin);
         // The current value, live (the spin shows its own value; keep
         // the side's spin tracked for Apply).
@@ -1128,53 +1393,137 @@ fn combiner_section(
     }
 
     // --- Apply / Reset (the PYTHON design's buttons) ------------
-    if let Some((block, actions)) = latency {
+    // ALWAYS present in the combiner section (the section is the
+    // combined-output + audio-delay UI; without an Apply row the
+    // latency spins would be display-only). When no latency actions
+    // are configured the buttons stay visible but insensitive.
+    // Enter (and KP_Enter) applies from anywhere in the section.
+    // The latency settings hide when the combiner is disabled (the
+    // combiner needs them; without it they are meaningless).
+    let mut latency_widgets: Vec<gtk::Widget> = Vec::new();
+    SPIN1.with(|s| {
+        if let Some(sp) = s.borrow().as_ref() {
+            sp.set_visible(model.combiner_enabled);
+            latency_widgets.push(sp.clone().upcast());
+        }
+    });
+    SPIN2.with(|s| {
+        if let Some(sp) = s.borrow().as_ref() {
+            sp.set_visible(model.combiner_enabled);
+            latency_widgets.push(sp.clone().upcast());
+        }
+    });
+    {
         let apply_row = gtk::Box::new(gtk::Orientation::Horizontal, spacing);
+        apply_row.set_hexpand(true);
         let apply = gtk::Button::new();
-        apply.set_label(block.apply_label.as_str());
-        let get = Arc::clone(&actions.get);
-        let apply_fn = Arc::clone(&actions.apply);
-        apply.connect_clicked(move |_| {
-            let (lat1, lat2) = current_spin_values();
-            if !apply_fn(lat1, lat2) {
-                // The consumer refused: restore the LIVE values (the
-                // Python's "Latency controls not applied" path).
-                let (live1, live2) = get();
-                set_spin_values(live1, live2);
-            }
-        });
+        apply.set_label(
+            latency
+                .map(|(block, _)| block.apply_label.as_str())
+                .unwrap_or("Apply"),
+        );
         let reset = gtk::Button::new();
-        reset.set_label(block.reset_label.as_str());
-        reset.set_tooltip_text(Some(block.reset_tooltip.as_str()));
-        let get = Arc::clone(&actions.get);
-        let apply_fn = Arc::clone(&actions.apply);
-        let defaults = Arc::clone(&actions.defaults);
-        reset.connect_clicked(move |_| {
-            let (d1, d2) = defaults();
-            set_spin_values(d1, d2);
-            if !apply_fn(d1, d2) {
-                let (live1, live2) = get();
-                set_spin_values(live1, live2);
-            }
-        });
+        reset.set_label(
+            latency
+                .map(|(block, _)| block.reset_label.as_str())
+                .unwrap_or("Reset"),
+        );
+        if let Some((block, actions)) = latency {
+            reset.set_tooltip_text(Some(block.reset_tooltip.as_str()));
+            let get = Arc::clone(&actions.get);
+            let apply_fn = Arc::clone(&actions.apply);
+            // ONE apply closure shared by the button, the key
+            // controller below and Enter: read the live spins, apply,
+            // and restore the LIVE values on refusal (the Python's
+            // "Latency controls not applied" path).
+            let apply_from_spins = Arc::new(move || {
+                let (lat1, lat2) = current_spin_values();
+                if !apply_fn(lat1, lat2) {
+                    let (live1, live2) = get();
+                    set_spin_values(live1, live2);
+                }
+            });
+            let on_apply = Arc::clone(&apply_from_spins);
+            apply.connect_clicked(move |_| on_apply());
+            // Enter ( keypad too) applies — the same handler the
+            // button takes, so the two paths cannot diverge.
+            let on_enter = Arc::clone(&apply_from_spins);
+            let keys = gtk::EventControllerKey::new();
+            keys.connect_key_pressed(move |_, key, _, modifier| {
+                if (key == gtk::gdk::Key::Return || key == gtk::gdk::Key::KP_Enter)
+                    && modifier.is_empty()
+                {
+                    on_enter();
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            });
+            box_.add_controller(keys);
+            let get = Arc::clone(&actions.get);
+            let apply_fn = Arc::clone(&actions.apply);
+            let defaults = Arc::clone(&actions.defaults);
+            reset.connect_clicked(move |_| {
+                let (d1, d2) = defaults();
+                set_spin_values(d1, d2);
+                if !apply_fn(d1, d2) {
+                    let (live1, live2) = get();
+                    set_spin_values(live1, live2);
+                }
+            });
+        } else {
+            apply.set_sensitive(false);
+            reset.set_sensitive(false);
+            apply.set_tooltip_text(Some("no latency actions configured"));
+        }
         apply_row.append(&apply);
         apply_row.append(&reset);
+        apply_row.set_visible(model.combiner_enabled);
+        latency_widgets.push(apply_row.clone().upcast());
         box_.append(&apply_row);
     }
+
+    // --- the status lines (in-place updated; never a rebuild) ----
+    // The sharing topology: the ACTIVE count the backend actually
+    // materialized vs the CONFIGURED one, the pending marker while
+    // they differ, and the activation error.
+    let topology_status = gtk::Label::new(Some(&topology_status_text(model)));
+    topology_status.set_visible(model.combiner_enabled);
+    latency_widgets.push(topology_status.clone().upcast());
+    topology_status.set_hexpand(true);
+    topology_status.set_halign(gtk::Align::Start);
+    topology_status.set_valign(gtk::Align::Start);
+    topology_status.set_xalign(0.0);
+    topology_status.set_wrap(true);
+    // The channel selections' persistence state (saved / save
+    // failed / save pending).
+    let channel_status = gtk::Label::new(Some(&channel_status_text(model)));
+    channel_status.set_visible(model.combiner_enabled);
+    latency_widgets.push(channel_status.clone().upcast());
+    channel_status.set_hexpand(true);
+    channel_status.set_halign(gtk::Align::Start);
+    channel_status.set_xalign(0.0);
+    channel_status.set_wrap(true);
 
     // --- automatic latency + the device list --------------------
     let auto_row = gtk::Box::new(gtk::Orientation::Horizontal, spacing);
     let auto = gtk::CheckButton::new();
     auto.set_label(Some("Automatic latency adjustment"));
     auto.set_active(model.auto_latency_enabled);
+    auto_row.set_visible(model.combiner_enabled);
+    latency_widgets.push(auto_row.clone().upcast());
     // (tracked for the in-place refresh; the handlers are
     // UPDATE_LOCK-guarded so a refresh never writes)
     COMBINER_WIDGETS.with(|w| {
         *w.borrow_mut() = Some(CombinerLive {
             enable: enable.clone(),
-            sharing: sharing.clone(),
-            count: count.clone(),
             auto: auto.clone(),
+            dropdown1: DROPDOWN1.with(|d| d.borrow().clone().expect("side-1 dropdown")),
+            dropdown2: DROPDOWN2.with(|d| d.borrow().clone().expect("side-2 dropdown")),
+            save_status: save_status.clone(),
+            status: topology_status.clone(),
+            channel_status: channel_status.clone(),
+            latency_widgets,
         })
     });
     if let Some(actions) = combiner {
@@ -1188,6 +1537,8 @@ fn combiner_section(
     }
     auto_row.append(&auto);
     box_.append(&auto_row);
+    box_.append(&topology_status);
+    box_.append(&channel_status);
 
     let devices = gtk::Label::new(Some(&if model.devices.is_empty() {
         "No devices connected".to_owned()
@@ -1231,12 +1582,16 @@ fn build_window(
     latency: Option<&(LatencyBlock, LatencyActions)>,
     volume: Option<&VolumeActions>,
     volume_throttle_ms: u64,
+    session: Option<&SessionActions>,
 ) -> gtk::Window {
     let window = gtk::Window::new();
     window.set_title(Some(title));
     // The C++ sets a 320 width request; the height follows the
-    // content (the combiner section and latency block add rows).
-    let rows: i32 = i32::from(model.combiner_enabled) * 7 + i32::from(latency.is_some()) * 3;
+    // content (the combiner section, the latency block and the
+    // process-control row add rows).
+    let rows: i32 = i32::from(combiner.is_some()) * 7
+        + i32::from(combiner.is_none() && latency.is_some()) * 3
+        + i32::from(session.is_some()) * 2;
     window.set_default_size(320, 330 + rows * 34);
     window.set_child(Some(&build_grid(
         model,
@@ -1244,6 +1599,7 @@ fn build_window(
         latency,
         volume,
         volume_throttle_ms,
+        session,
     )));
     window
 }
@@ -1252,18 +1608,21 @@ fn build_window(
 /// columns), the "Id:" + HiSync line, the "Reconnect Rssi" scale,
 /// the FIXED left/right device grids — and, when the latency block
 /// is configured, the Python design's latency rows below them
-/// (volume and latency in ONE window).
+/// (volume and latency in ONE window). The process-control row (Kill
+/// All Processes / Restart) closes the window when its actions are
+/// provided.
 fn build_grid(
     model: &OriginalWindowModel,
     combiner: Option<&CombinerActions>,
     latency: Option<&(LatencyBlock, LatencyActions)>,
     volume: Option<&VolumeActions>,
     volume_throttle_ms: u64,
+    session: Option<&SessionActions>,
 ) -> gtk::Grid {
+    BUILD_COUNT.fetch_add(1, Ordering::SeqCst);
     // A fresh build replaces the tracked sliders (the automation
     // path must never touch a destroyed window's scales).
     SLIDERS.with(|sliders| sliders.borrow_mut().clear());
-    OUTPUT_SLIDERS.with(|sliders| sliders.borrow_mut().clear());
     CHANNEL_BUTTONS.with(|buttons| buttons.borrow_mut().clear());
     SPIN1.with(|s| *s.borrow_mut() = None);
     SPIN2.with(|s| *s.borrow_mut() = None);
@@ -1273,10 +1632,12 @@ fn build_grid(
     let mut row = 0;
 
     // Rows 0..n: the AUDIO COMBINER + AUDIO DELAY section (the
-    // restored PYTHON design) ABOVE every volume control, whenever
-    // the combiner is enabled in the model. A live enable/disable
-    // rebuilds the grid through the model refresh — no restart.
-    if model.combiner_enabled {
+    // restored PYTHON design) ABOVE every volume control — present
+    // whenever the combiner actions exist, INCLUDING while the
+    // combiner is disabled: the "Enabled" toggle stays reachable so
+    // the user can turn the combined output on/off on the go (a live
+    // toggle, no restart, no section disappearance).
+    if combiner.is_some() {
         let section = combiner_section(model, combiner, latency);
         layout.attach(&section, 0, row, 2, 1);
         row += 1;
@@ -1339,50 +1700,52 @@ fn build_grid(
     layout.attach(&right, 1, row, 1, 1);
     row += 1;
 
-    // Row 4: the COMBINED OUTPUT volume — one slider for both
-    // physical outputs (the third volume domain: neither the GATT
-    // stream nor the GATT microphone sliders above). Throttled with
-    // the same PendingEvent coalescing the device sliders use; the
-    // application's write runs off the GUI thread.
-    let output_label = right_aligned("Output:");
-    layout.attach(&output_label, 0, row, 1, 1);
-    let output_scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 1.0);
-    output_scale.set_round_digits(0);
-    output_scale.set_draw_value(true);
-    output_scale.set_value_pos(gtk::PositionType::Right);
-    output_scale.set_value(model.output_volume_percent.unwrap_or(100) as f64);
-    // system mode: the desktop owns the volume — the slider is a READ-ONLY
-    // display of the observed level (it cannot issue competing
-    // writes).
-    output_scale.set_sensitive(volume.is_some() && !model.output_read_only);
-    output_scale.set_hexpand(true);
-    if let Some(actions) = volume {
-        let throttle = Rc::new(PendingEvent::new());
-        let write = Arc::clone(&actions.set_output_volume);
-        let scale = output_scale.clone();
-        output_scale.connect_value_changed(move |_| {
-            // A programmatic refresh never writes (see UPDATE_LOCK):
-            // only a user drag reaches the write channel.
-            if UPDATE_LOCK.load(Ordering::Relaxed) {
-                return;
-            }
-            let value = scale.value() as i64;
-            let write = Arc::clone(&write);
-            PendingEvent::post(
-                &throttle,
-                volume_throttle_ms,
-                Box::new(move || write(value)),
-            );
-        });
-    }
-    OUTPUT_SLIDERS.with(|sliders| sliders.borrow_mut().push(output_scale.clone()));
-    layout.attach(&output_scale, 1, row, 1, 1);
-    row += 1;
+    // (The former Row 4 — the combined "Output:" slider — is GONE:
+    // the slider had no observable effect on the audio path, and the
+    // real volume controls the window offers — the per-device GATT
+    // stream/microphone sliders — remain above. The physical output
+    // level stays where it always was: the desktop's own volume
+    // control.)
 
-    // The latency block (the Python design's), BELOW the devices in
-    // the SAME window — only when configured.
-    if let Some((block, actions)) = latency {
-        layout.attach(&latency_widget(block, actions), 0, row, 2, 1);
+    // The standalone latency block (the Python design's) below the
+    // devices — only when NO combiner section carries the latency
+    // controls (the two would duplicate each other) and the block is
+    // configured.
+    if combiner.is_none() {
+        if let Some((block, actions)) = latency {
+            layout.attach(&latency_widget(block, actions), 0, row, 2, 1);
+        }
+    }
+    // The process-control row: the power switch the desktop user
+    // otherwise reaches for with a terminal. Kill All stops the
+    // managed ASHA sink session and keeps it down (the supervisor's
+    // automatic respawn is suspended — a plain kill would be undone
+    // within one main-loop tick); Restart clears the suspension and
+    // spawns a fresh session. The actions run OFF the GUI thread (the
+    // app's closures own their worker); the buttons stay usable while
+    // the kill chain waits for the process to exit.
+    if let Some(actions) = session {
+        let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
+        separator.set_hexpand(true);
+        layout.attach(&separator, 0, row, 2, 1);
+        row += 1;
+        let kill = gtk::Button::with_label("Kill All Processes");
+        {
+            let write = Arc::clone(&actions.kill_all);
+            kill.connect_clicked(move |_| write());
+        }
+        let restart = gtk::Button::with_label("Restart");
+        {
+            let write = Arc::clone(&actions.restart);
+            restart.connect_clicked(move |_| write());
+        }
+        kill.set_hexpand(true);
+        restart.set_hexpand(true);
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        buttons.set_hexpand(true);
+        buttons.append(&kill);
+        buttons.append(&restart);
+        layout.attach(&buttons, 0, row, 2, 1);
     }
     // The structural fingerprint: a later refresh with the SAME
     // fingerprint updates the tracked widgets IN PLACE (a rebuild
@@ -1390,7 +1753,7 @@ fn build_grid(
     // (the combiner section toggling, the volume actions appearing)
     // rebuilds.
     STRUCTURE.with(|s| {
-        *s.borrow_mut() = Some((model.combiner_enabled, volume.is_some(), latency.is_some()))
+        *s.borrow_mut() = Some((combiner.is_some(), volume.is_some(), latency.is_some()))
     });
     layout
 }

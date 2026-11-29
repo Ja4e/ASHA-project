@@ -220,12 +220,14 @@ impl CombinedOutputBarrier {
                 BarrierMode::Strict
             });
         if mode == BarrierMode::Independent {
+            // The logger's tag is the section (DUAL-BARRIER); the
+            // message text never repeats it (no doubled prefix).
             logger.warn(
-                "[DUAL-BARRIER] independent mode: the strict two-device invariant is NOT enforced (a branch may forward while its twin is held)",
+                "independent mode: the strict two-device invariant is NOT enforced (a branch may forward while its twin is held)",
             );
         } else if mode == BarrierMode::Off {
             logger.warn(
-                "[DUAL-BARRIER] off mode: the branch gates are never engaged (legacy routing semantics — whatever is linked, plays)",
+                "off mode: the branch gates are never engaged (legacy routing semantics — whatever is linked, plays)",
             );
         }
         Arc::new(CombinedOutputBarrier {
@@ -292,7 +294,7 @@ impl CombinedOutputBarrier {
                 st.generation = generation;
                 st.last_verdict = format!("held ({reason}, generation {generation})");
                 self.logger.info(&format!(
-                    "[DUAL-BARRIER] routing gates held ({reason}, generation {generation})"
+                    "routing gates held ({reason}, generation {generation})"
                 ));
                 true
             }
@@ -300,7 +302,7 @@ impl CombinedOutputBarrier {
                 if !st.refusal_logged {
                     st.refusal_logged = true;
                     self.logger.warn(&format!(
-                        "[DUAL-BARRIER] routing branch gates unavailable on this backend ({e}); the sink-side gate remains the only forwarding gate"
+                        "routing branch gates unavailable on this backend ({e}); the sink-side gate remains the only forwarding gate"
                     ));
                 }
                 st.last_verdict = format!("hold refused ({e})");
@@ -342,21 +344,20 @@ impl CombinedOutputBarrier {
                     st.generation = generation;
                     st.last_verdict = format!("released ({reason}, generation {generation})");
                     self.logger.info(&format!(
-                        "[DUAL-BARRIER] routing gates released ({reason}, generation {generation})"
+                        "routing gates released ({reason}, generation {generation})"
                     ));
                     true
                 }
                 Err(e) => {
                     st.last_verdict = format!("release refused ({e})");
-                    self.logger
-                        .warn(&format!("[DUAL-BARRIER] release refused: {e}"));
+                    self.logger.warn(&format!("release refused: {e}"));
                     false
                 }
             },
             Err(e) => {
                 st.last_verdict = format!("verification failed ({e})");
                 self.logger.warn(&format!(
-                    "[DUAL-BARRIER] release denied ({reason}): {e} — the gates stay closed"
+                    "release denied ({reason}): {e} — the gates stay closed"
                 ));
                 false
             }
@@ -399,7 +400,7 @@ impl CombinedOutputBarrier {
         if !st.refusal_logged {
             st.refusal_logged = true;
             self.logger.warn(&format!(
-                "[DUAL-BARRIER] branch state unavailable on this backend ({why}); the sink-side gate remains the only forwarding gate"
+                "branch state unavailable on this backend ({why}); the sink-side gate remains the only forwarding gate"
             ));
         }
     }
@@ -576,7 +577,7 @@ impl SystemVolumeAuthority {
                     // Reported explicitly; NOT a software-attenuation
                     // fallback.
                     self.logger.warn(&format!(
-                        "[system-VOLUME] mirror to {target} failed: {e} — the output is                          reported unsupported for hardware volume mirroring"
+                        "[system-VOLUME] mirror to {target} failed: {e} — the output is reported unsupported for hardware volume mirroring"
                     ));
                 }
                 mirrors.push((target.clone(), combined));
@@ -699,7 +700,7 @@ impl OutputVolumeController {
             return OutputVolumeStatus {
                 percent: st.percent,
                 mechanism: VolumeMechanism::Failed(
-                    "the desktop owns the output volume (AUDIO.OUTPUT_VOLUME_MODE=system); the                      application does not write it"
+                    "the desktop owns the output volume (AUDIO.OUTPUT_VOLUME_MODE=system); the application does not write it"
                         .into(),
                 ),
                 read_only: true,
@@ -779,7 +780,7 @@ impl OutputVolumeController {
         if matches!(mechanism, VolumeMechanism::Failed(_)) {
             let rollback = self.apply_with(self.mode(), previous_percent, &targets);
             self.logger.warn(&format!(
-                "[OUTPUT-VOLUME] mode transition to {new_mode:?} failed ({mechanism:?}); \
+                "mode transition to {new_mode:?} failed ({mechanism:?}); \
                  rolled back to {:?} ({rollback:?})",
                 self.mode()
             ));
@@ -797,9 +798,8 @@ impl OutputVolumeController {
             st.probe = None;
         }
         self.mode.store(new_mode as u8, Ordering::Relaxed);
-        self.logger.info(&format!(
-            "[OUTPUT-VOLUME] volume-control mode transitioned to {new_mode:?}"
-        ));
+        self.logger
+            .info(&format!("volume-control mode transitioned to {new_mode:?}"));
         Ok(OutputVolumeStatus {
             percent: previous_percent,
             mechanism,
@@ -881,7 +881,7 @@ impl OutputVolumeController {
             // The legacy backend has no branch gain — its sink-volume
             // path IS the surface; nothing to neutralise.
             self.logger.debug(&format!(
-                "[OUTPUT-VOLUME] branch unity not enforceable on this backend ({e})"
+                "branch unity not enforceable on this backend ({e})"
             ));
         }
         let mut failures = Vec::new();
@@ -892,7 +892,7 @@ impl OutputVolumeController {
         }
         if failures.is_empty() {
             self.logger.info(&format!(
-                "[OUTPUT-VOLUME] {percent}% applied as verified hardware volume on both outputs (linear {linear:.3})"
+                "{percent}% applied as verified hardware volume on both outputs (linear {linear:.3})"
             ));
             return VolumeMechanism::HardwareBoth;
         }
@@ -902,7 +902,7 @@ impl OutputVolumeController {
         // audible level on both branches; dropping the node volume
         // would only attenuate further, never amplify).
         self.logger.warn(&format!(
-            "[OUTPUT-VOLUME] hardware volume failed ({}) — transitioning BOTH outputs to software",
+            "hardware volume failed ({}) — transitioning BOTH outputs to software",
             failures.join("; ")
         ));
         self.apply_software(backend, targets, linear)
@@ -926,23 +926,32 @@ impl OutputVolumeController {
                 // GAIN FIRST, then the node maximum: raising a node
                 // volume before the new gain lands could only make the
                 // output louder than either the old or the new level.
-                // Failures are REPORTED (never silently ignored), but
-                // the active stage (the gain) already governs the
-                // audible level, so the apply still succeeds.
+                // The write happens ONLY when the observed level is not
+                // already the maximum — an unconditional pactl write on
+                // every slider move makes the combine module rebalance
+                // its slave routes (an audible artifact); a no-op write
+                // is never issued.
                 let mut max_failures = Vec::new();
                 for target in targets {
+                    // Skip ONLY on a CONFIRMED maximum: an unknown or
+                    // failed read still writes (the enforcement never
+                    // assumes the level).
+                    let already_max = matches!(backend.sink_volume_percent(target), Ok(Some(100)));
+                    if already_max {
+                        continue;
+                    }
                     if let Err(e) = backend.set_sink_volume_percent(target, 100) {
                         max_failures.push(format!("{target}: {e}"));
                     }
                 }
                 if !max_failures.is_empty() {
                     self.logger.warn(&format!(
-                        "[OUTPUT-VOLUME] hardware-stage maximum enforcement failed ({}) —                          the software gain governs, but a leftover hardware level may                          double-attenuate",
+                        "hardware-stage maximum enforcement failed ({}) — the software gain governs, but a leftover hardware level may double-attenuate",
                         max_failures.join("; ")
                     ));
                 }
                 self.logger.info(&format!(
-                    "[OUTPUT-VOLUME] software gain {linear:.3} applied identically to both branches"
+                    "software gain {linear:.3} applied identically to both branches"
                 ));
                 VolumeMechanism::SoftwareBoth
             }
@@ -953,7 +962,7 @@ impl OutputVolumeController {
                     if !*noted {
                         *noted = true;
                         self.logger.info(&format!(
-                            "[OUTPUT-VOLUME] branch gain unavailable ({e}); using the pactl sink-volume path on both targets"
+                            "branch gain unavailable ({e}); using the pactl sink-volume path on both targets"
                         ));
                     }
                 }

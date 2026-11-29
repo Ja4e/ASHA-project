@@ -108,9 +108,6 @@ pub struct OriginalWindowModel {
     pub reconnect_rssi: Option<i64>,
     pub left: OriginalDeviceModel,
     pub right: OriginalDeviceModel,
-    /// The combined output volume (0..100) shown by the Output
-    /// slider; `None` keeps the 100% default.
-    pub output_volume_percent: Option<u32>,
     /// Whether a device has EVER been seen (the C++ distinguished the
     /// initial "No device found" search state from the REMOVED
     /// device's cleared row; the feeder carries that distinction).
@@ -119,10 +116,31 @@ pub struct OriginalWindowModel {
     /// design) — the section is built ABOVE the volume controls when
     /// true, and hidden when false (no restart).
     pub combiner_enabled: bool,
-    /// Device sharing enabled (the live toggle).
-    pub sharing_enabled: bool,
-    /// The number of devices sharing the output (default 2).
+    /// The output devices offered per side (the dropdowns): (sink
+    /// name, display label) from the routing snapshot's live sink
+    /// list.
+    pub output_devices: Vec<(String, String)>,
+    /// Side 1's EFFECTIVE loopback target (the dropdown's selection).
+    pub target1: Option<String>,
+    /// Side 2's EFFECTIVE loopback target.
+    pub target2: Option<String>,
+    /// The target-save result line ("Saved to config" / the failure).
+    pub target_save_status: Option<String>,
+    /// The number of devices sharing the output (default 2) — the
+    /// CONFIGURED count (`AUDIO.SHARING_COUNT`).
     pub sharing_count: u32,
+    /// The count the routing backend ACTUALLY materialized (the
+    /// established loopback branches). Reported from the application's
+    /// observed runtime state — never derived from the configuration
+    /// or the spinner.
+    pub active_sharing_count: u32,
+    /// A topology change is owed: the configured and active counts
+    /// differ (the recovery lifecycle materializes the change at the
+    /// next combiner start).
+    pub sharing_topology_pending: bool,
+    /// The last topology activation/monitor failure (reported to the
+    /// user; cleared when the configured topology materializes).
+    pub topology_error: Option<String>,
     /// Side 1's channel selection (the LEFT / RIGHT / BOTH buttons).
     pub chan1: asha_core::channel::ChannelMode,
     /// Side 2's channel selection.
@@ -134,11 +152,13 @@ pub struct OriginalWindowModel {
     pub auto_latency_enabled: bool,
     /// The connected-device list (the Python design's device row).
     pub devices: Vec<String>,
-    /// True when the desktop owns the output volume: the Output slider is a
-    /// READ-ONLY display of the observed level.
-    pub output_read_only: bool,
-    /// The observed mute state (system mode; None = not observed).
-    pub output_muted: Option<bool>,
+    /// The channel selections' persistence state: `None` — in sync
+    /// (the live pair is saved); `Some(reason)` — the runtime change
+    /// applied but the save failed (Apply retries).
+    pub channel_save_error: Option<String>,
+    /// Whether the LIVE channel pair is fully saved in the
+    /// configuration (shown as the channel status' positive state).
+    pub channel_saved: bool,
 }
 
 impl Default for OriginalWindowModel {
@@ -147,19 +167,24 @@ impl Default for OriginalWindowModel {
             sink_name: String::new(),
             hisync: None,
             reconnect_rssi: None,
-            output_volume_percent: None,
             device_seen: false,
             combiner_enabled: false,
-            sharing_enabled: true,
+            output_devices: Vec::new(),
+            target1: None,
+            target2: None,
+            target_save_status: None,
             sharing_count: 2,
+            active_sharing_count: 0,
+            sharing_topology_pending: false,
+            topology_error: None,
             chan1: asha_core::channel::ChannelMode::Both,
             chan2: asha_core::channel::ChannelMode::Both,
             lat1: 0,
             lat2: 0,
             auto_latency_enabled: false,
             devices: Vec::new(),
-            output_read_only: false,
-            output_muted: None,
+            channel_save_error: None,
+            channel_saved: true,
             left: OriginalDeviceModel::blank(),
             right: OriginalDeviceModel::blank(),
         }
@@ -258,7 +283,7 @@ pub mod host_original;
 #[cfg(feature = "gtk")]
 pub use host_original::{
     CombinerActions, DeviceWidgetState, LatencyActions, LatencyBlock, OriginalHost,
-    OriginalHostConfig, SliderSnapshot, VolumeActions, VolumeControl, VolumeSide,
+    OriginalHostConfig, SessionActions, SliderSnapshot, VolumeActions, VolumeControl, VolumeSide,
 };
 
 #[cfg(test)]

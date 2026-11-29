@@ -37,6 +37,9 @@ struct FakeSharedState {
     set_volume_ok: AtomicBool,
     branch_volume_ok: AtomicBool,
     probe: Mutex<Option<VolumeProbeReport>>,
+    /// The last WRITTEN percent per sink (the stateful read model: a
+    /// read answers unknown until a write happened).
+    read_percent: Mutex<std::collections::HashMap<String, u32>>,
 }
 
 impl Default for FakeSharedState {
@@ -53,6 +56,7 @@ impl Default for FakeSharedState {
             set_volume_ok: AtomicBool::new(true),
             branch_volume_ok: AtomicBool::new(true),
             probe: Mutex::new(None),
+            read_percent: Mutex::new(std::collections::HashMap::new()),
         }
     }
 }
@@ -92,8 +96,11 @@ impl RoutingBackend for FakeView {
     fn set_default_sink(&mut self, _sink: &str) -> Result<(), String> {
         Ok(())
     }
-    fn sink_volume_percent(&mut self, _sink: &str) -> Result<Option<u32>, String> {
-        Ok(Some(100))
+    fn sink_volume_percent(&mut self, sink: &str) -> Result<Option<u32>, String> {
+        // Stateful like the real server: a read reflects the last
+        // write this stub recorded for THAT sink (unknown before the
+        // first write).
+        Ok(self.state.read_percent.lock().unwrap().get(sink).copied())
     }
     fn set_sink_volume_percent(&mut self, sink: &str, percent: u32) -> Result<(), String> {
         self.state
@@ -101,6 +108,11 @@ impl RoutingBackend for FakeView {
             .lock()
             .unwrap()
             .push(format!("set_volume({sink}={percent}%)"));
+        self.state
+            .read_percent
+            .lock()
+            .unwrap()
+            .insert(sink.to_owned(), percent);
         if self.state.set_volume_ok.load(Ordering::SeqCst) {
             Ok(())
         } else {
@@ -352,6 +364,28 @@ fn software_mode_enforces_the_hardware_stage_maximum_and_gain() {
         .iter()
         .filter(|c| c.starts_with("set_volume"))
         .all(|c| c == "set_volume(tgt_a=100%)" || c == "set_volume(tgt_b=100%)"));
+    // The NO-OP WRITE guard: a level already observed at the maximum
+    // is never re-written — an unconditional pactl write on every
+    // slider move makes the combine module rebalance its slave routes
+    // (an audible artifact); a no-op write is never issued.
+    let writes_before = state
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|c| c.starts_with("set_volume"))
+        .count();
+    controller.apply(45);
+    let calls_after = state.calls.lock().unwrap().clone();
+    let writes_after = calls_after
+        .iter()
+        .filter(|c| c.starts_with("set_volume"))
+        .count();
+    assert_eq!(
+        writes_after, writes_before,
+        "the maximum stage is not rewritten once observed at 100%"
+    );
+    assert!(calls_after.iter().any(|c| c == "branch_volume(0.450)"));
 }
 
 #[test]

@@ -252,6 +252,7 @@ fn poll_until(ms: u64, what: &str, ok: impl Fn() -> bool) {
 /// audio service — keeps the SAME pid and is never duplicated.
 #[test]
 fn gui_close_reopen_never_touches_the_sink_process() {
+    let _x_serial = common::XSerial::acquire();
     if !have_display() {
         eprintln!("SKIPPED: no display (run under xvfb-run)");
         return;

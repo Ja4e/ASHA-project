@@ -563,3 +563,110 @@ fn dual_start_rides_event_driven_waits_per_side() {
     assert_eq!(report.side2.outcome, SideOutcome::Ready);
     assert!(report.combined_created);
 }
+
+// ------------------------------------------- the sharing-count topology
+
+/// A single-output topology (sharing_count = 1) materializes side 1's
+/// branch ONLY: no side-2 null, no side-2 loopback, and the combined
+/// sink's slave list is side 1 alone. The ACTIVE count is exactly the
+/// materialized branches — one.
+#[test]
+fn sharing_count_1_materializes_one_branch_only() {
+    let script = SharedScript::with_sinks(&["asha_sink", "bt_sink"]);
+    let mut comb = Combiner::new(Topology::default(), PactlProtocol::default(), 34, 0);
+    comb.sharing_count = 1;
+    let mut backend = script.backend();
+    let outcome = comb.start(&mut backend, 1.0, 0.01, |_| {});
+    assert_eq!(outcome, StartOutcome::Running);
+    assert_eq!(comb.active_shared_outputs(), 1, "the ACTIVE count is 1");
+    assert!(comb.sink1.loopback_id.is_some(), "side 1's branch is up");
+    assert_eq!(
+        comb.sink2.loopback_id, None,
+        "side 2's branch was never created"
+    );
+    let cmds = script.commands();
+    assert!(
+        cmds.iter().any(|c| c.contains("sink_name=asha_null")),
+        "side 1's null exists"
+    );
+    assert!(
+        !cmds.iter().any(|c| c.contains("sink_name=bt_null")),
+        "side 2's null was never loaded"
+    );
+    assert!(
+        !cmds.iter().any(|c| c.contains("source=bt_null.monitor")),
+        "side 2's loopback was never created"
+    );
+    // The combined sink slaves list references the created branch only.
+    assert_eq!(comb.comb.slaves, vec!["asha_null".to_owned()]);
+}
+
+/// The default (dual) topology is byte-identical to the historical
+/// behavior: both branches, both slaves, ACTIVE count 2.
+#[test]
+fn sharing_count_default_materializes_both_branches() {
+    let (comb, _script) = start_with_topology(Topology::default());
+    assert_eq!(comb.active_shared_outputs(), 2);
+    assert!(comb.sink1.loopback_id.is_some() && comb.sink2.loopback_id.is_some());
+    assert_eq!(
+        comb.comb.slaves,
+        vec!["asha_null".to_owned(), "bt_null".to_owned()]
+    );
+}
+
+/// A side-2 branch loss under a single-output topology is NOT
+/// re-created by the monitor (the configured count is honored at
+/// every materialization), while side 1 is.
+#[test]
+fn sharing_count_1_monitor_never_recreates_side_2() {
+    let script = SharedScript::with_sinks(&["asha_sink", "bt_sink"]);
+    let mut comb = Combiner::new(Topology::default(), PactlProtocol::default(), 34, 0);
+    comb.sharing_count = 1;
+    let mut backend = script.backend();
+    assert_eq!(
+        comb.start(&mut backend, 1.0, 0.01, |_| {}),
+        StartOutcome::Running
+    );
+    // Side 1's loopback disappears (a target loss teardown); the
+    // monitor reconciles it back — side 2 stays absent.
+    comb.sink1.loopback_id = None;
+    let visible: std::collections::BTreeSet<String> =
+        ["asha_sink".to_owned(), "bt_sink".to_owned()]
+            .into_iter()
+            .collect();
+    let decision = comb.monitor_decide(&visible);
+    assert!(decision.create_sink1_loopback, "side 1 reconciles");
+    assert!(
+        !decision.create_sink2_loopback,
+        "side 2 is never re-created"
+    );
+    let mut backend = script.backend();
+    comb.monitor_apply(&decision, &mut backend);
+    assert_eq!(comb.active_shared_outputs(), 1);
+}
+
+/// A failed start leaves the ACTIVE count at what actually
+/// materialized (nothing): the target never appeared, no branch was
+/// created — never a false count.
+#[test]
+fn failed_start_reports_no_materialized_topology() {
+    let script = SharedScript::with_sinks(&[]);
+    let mut comb = Combiner::new(Topology::default(), PactlProtocol::default(), 34, 0);
+    comb.sharing_count = 1;
+    let mut backend = script.backend();
+    let outcome = comb.start(&mut backend, 0.2, 0.01, |_| {});
+    assert_eq!(outcome, StartOutcome::TargetMissing);
+    assert_eq!(comb.active_shared_outputs(), 0, "nothing was materialized");
+    assert!(!comb.is_running());
+}
+
+/// Stopping clears both branches: the ACTIVE count drops to zero (the
+/// observation the app records when the topology goes away).
+#[test]
+fn stop_clears_the_active_count() {
+    let (mut comb, script) = start_with_topology(Topology::default());
+    assert_eq!(comb.active_shared_outputs(), 2);
+    let mut backend = script.backend();
+    comb.stop(&mut backend);
+    assert_eq!(comb.active_shared_outputs(), 0);
+}

@@ -91,19 +91,57 @@ impl RoutingWiring {
                 RoutingMode::Legacy
             });
 
+        // The legacy backend's SHARED branch table: every instance the
+        // session's factory constructs sees the same branches, so the
+        // combiner's loopback creations, the barrier's routing gates
+        // and the volume controller's branch gain all meet in one
+        // place (a per-instance table would leave the gates blind).
+        let branch_table = Arc::new(Mutex::new(asha_audio::routing::LegacyBranchTable::default()));
+        // The channel maps a live channel-selection apply recreates a
+        // loopback with — the same AUDIO.CHANNEL_MAP_* strings the
+        // combiner's topology seeds.
+        let channel_map_left = resolver
+            .get(
+                "AUDIO.CHANNEL_MAP_LEFT",
+                asha_config::TypeHint::Str,
+                None,
+                None,
+                None,
+            )
+            .as_str()
+            .unwrap_or("front-left,front-left")
+            .to_owned();
+        let channel_map_right = resolver
+            .get(
+                "AUDIO.CHANNEL_MAP_RIGHT",
+                asha_config::TypeHint::Str,
+                None,
+                None,
+                None,
+            )
+            .as_str()
+            .unwrap_or("front-right,front-right")
+            .to_owned();
+
         let make_legacy = {
             let cmd = pactl_cmd.clone();
             let protocol = protocol.clone();
+            let branch_table = Arc::clone(&branch_table);
+            let map_left = channel_map_left.clone();
+            let map_right = channel_map_right.clone();
             move || {
-                Box::new(PactlBackend::new(
+                Box::new(PactlBackend::with_branches(
                     SubprocessRunner::new(cmd.clone()),
                     protocol.clone(),
+                    &map_left,
+                    &map_right,
+                    Arc::clone(&branch_table),
                 )) as Box<dyn RoutingBackend>
             }
         };
         // The native attempt: without the `pipewire` feature the
-        // Selection layer receives the explicit "not compiled in"
-        // Error and applies the fallback policy to it.
+        // selection layer receives the explicit "not compiled in"
+        // error and applies the fallback policy to it.
         #[cfg(feature = "pipewire")]
         let attempt_native = || {
             asha_audio::pw::NativeBackend::connect()
@@ -121,10 +159,15 @@ impl RoutingWiring {
         let legacy_factory = {
             let cmd = pactl_cmd.clone();
             let protocol = protocol.clone();
+            let map_left = channel_map_left;
+            let map_right = channel_map_right;
             Box::new(move || {
-                Box::new(PactlBackend::new(
+                Box::new(PactlBackend::with_branches(
                     SubprocessRunner::new(cmd.clone()),
                     protocol.clone(),
+                    &map_left,
+                    &map_right,
+                    Arc::clone(&branch_table),
                 )) as Box<dyn RoutingBackend>
             }) as Factory
         };

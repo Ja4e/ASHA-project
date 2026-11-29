@@ -290,6 +290,120 @@ without evidence. Default values remain unchanged.
 | `PROCESS.REAP_MAX_ITER` | No corresponding iteration-based reap loop established |
 | `PROCESS.REAP_SLEEP` | No corresponding reap sleep consumer established |
 
+## The main-audio routing and the volume policy
+
+- **`AUDIO.COMBINER_TAKE_DEFAULT`** (default **true**): when the
+  combiner finishes a start ("all sorted"), the session's DEFAULT SINK
+  moves to the combined sink — every application playing to the
+  default now flows through the combiner's branches to the hearing
+  devices. The PRIOR default is remembered first and RESTORED when the
+  topology stops (including the process exit), so the session never
+  points at an unloaded sink. A server restart invalidates the
+  remembered prior; the next start re-observes it. Set it to `false`
+  to keep the session's own default sink untouched.
+- **The volume policy**: the loopback TARGET — the user's output
+  device (e.g. `bluez_output.…`) — is NEVER volume-written by this
+  application. Its level belongs to the desktop. The loopback's SOURCE
+  (the combiner's own null sink) is created at **0%** (silent while
+  the topology is still sorting) and opens to **100%** exactly when
+  its side is routed — the last side's attach is the "all sorted"
+  moment. The GUI's output-volume control applies to the application's
+  OWN combined sink (or the in-process branch gain on the native
+  backend), never to a physical device.
+
+## The combiner's Enabled toggle
+
+The GUI's **Enabled** toggle is the combiner's RUNTIME on/off — it
+works whatever `AUDIO.COMBINER_ENABLED` said at startup (the
+configuration only seeds the initial state; a disabled-by-default
+combiner is exactly the one a user turns on here):
+
+- **Off** holds the forwarding gates immediately (the acknowledged
+  HOLD — no audio leaves, the ASHA session is untouched), then stops
+  the combining topology through the established stop lifecycle on a
+  worker thread (the loopback/null/combine modules are unloaded).
+  The latency settings, the Apply/Reset row, the automatic-latency
+  toggle and the status lines HIDE — the combiner needs those latency
+  settings, so without it they are meaningless. The channel packs,
+  the sharing controls and the devices row stay reachable: the
+  section never disappears, so the user can turn the combiner back
+  on without a restart.
+- **On** runs the established start lifecycle on a worker (targets
+  refresh, the configured sharing count, the branches, the channel
+  seeding) and only then releases the forwarding gates — the release
+  follows the readiness and generation checks, never precedes them,
+  and never runs on the GTK thread.
+- A runtime-disabled combiner is not resurrected by a reconnect or an
+  audio-server restart (the auto-start paths respect the runtime
+  state); the startup configuration alone auto-starts it.
+
+### The per-side output-device dropdowns
+
+Each side's row in the combiner section carries a **dropdown over the
+live sink list** (the routing snapshot's names and descriptions). A
+pick retargets that side's loopback at the chosen output device LIVE
+(one monitor reconcile re-points it — no restart, no teardown). The
+**Save output devices** button writes the current picks to the
+configuration file (`AUDIO.ROUTING.TARGET1` / `AUDIO.TARGET2` as
+exact-name selectors) — unconditionally, whatever the persistence
+settings say; the result line next to the button reports the save.
+
+The old "Share audio across devices" toggle and the "Devices" count
+spinner are REMOVED (they reported the startup configuration, so the
+GUI kept overriding whatever the user set). The sharing topology
+itself is unchanged: `AUDIO.SHARING_ENABLED` and
+`AUDIO.SHARING_COUNT` (plus the active-vs-configured counts in the
+section's status line) still govern it.
+
+## The sharing count: configured vs active
+
+`AUDIO.SHARING_COUNT` (default 2, validated 1..=2 — larger requests
+are rejected explicitly, never silently truncated) is the number of
+shared output branches the routing topology materializes. It is a
+**configured** intent, not a live switch:
+
+- Changing it (the GUI spinner or a config edit) is recorded
+  immediately. The **active** count — the branches the routing
+  backend actually established — stays on the old topology.
+- The new topology materializes at the **next combiner start**
+  through the established recovery lifecycle (a device reconnect, an
+  audio-server restart, an application restart). A spinner change
+  never tears down branches mid-stream and never interrupts ASHA
+  streaming.
+- The GUI's combiner section shows both values
+  (`Active sharing count` / `Configured sharing count`), a
+  `Restart/recovery required to apply` marker while they differ, and
+  the activation error when a start fails (the previous topology
+  stands; the counts stay truthful — a topology is never reported
+  active before the backend confirms it).
+- A count of 1 arms the single-output topology: side 1's branch only
+  (no side-2 null sink or loopback; the combined sink's slave list is
+  side 1 alone). A count of 2 is the dual topology.
+
+## Channel selection persistence
+
+`AUDIO.CHAN1` / `AUDIO.CHAN2` (canonical `AUDIO.ROUTING.CHAN1` /
+`AUDIO.ROUTING.CHAN2`; values `both`, `left`, `right`) select each
+side's channel. A GUI change applies **live** through the routing
+backend (the branch applies it at its next buffer — no restart, no
+ASHA interruption) and, once the backend accepts it, is **persisted**
+to the configuration file in one atomic write (both keys together —
+a torn pair can never appear):
+
+- The write goes to a temporary file in the same directory, is
+  fsynced, inherits the original's permissions, and is renamed over
+  the original; the directory is fsynced afterwards. Unrelated keys
+  and sections are preserved. The legacy flat spellings and the
+  historical hierarchical channel location are removed in the same
+  write so neither can shadow the canonical values.
+- If the backend refuses the change, nothing changes and nothing is
+  saved; the GUI restores the live selection.
+- If the backend accepted the change but the save fails, the runtime
+  change stands, the GUI reports the failure, and **Apply** retries
+  the save alone (never reapplying the channel mode).
+- On startup the configured selections seed the freshly started
+  routing branches (the same live pathway).
+
 ## Source precedence
 
 **ENV > CLI > JSON config file > DEFAULTS** for initial configuration.
@@ -1485,7 +1599,7 @@ Default-namespace ENV: `ASHA_APP_FILTER_DFU`, `ASHA_REGEX_DFU_PATTERN`.
 
 ## Complete registered catalog
 
-702 registered settings. ENV names below show the default namespace; see ENV.PREFIX exceptions above.
+709 registered settings. ENV names below show the default namespace; see ENV.PREFIX exceptions above.
 
 | Setting | Canonical name | Default-namespace ENV | Registered-name CLI | Default |
 |---|---|---|---|---|

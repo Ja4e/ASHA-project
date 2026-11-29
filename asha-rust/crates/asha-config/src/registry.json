@@ -244,7 +244,8 @@
       "DUAL_BARRIER": "strict",
       "OUTPUT_VOLUME_MODE": "software",
       "OUTPUT_VOLUME_DEFAULT": 100,
-      "COMBINER_ENABLED": true,
+      "COMBINER_ENABLED": false,
+      "COMBINER_TAKE_DEFAULT": true,
       "SHARING_ENABLED": true,
       "SHARING_COUNT": 2
     },
@@ -446,7 +447,7 @@
       "APPLY_BUTTON_LABEL": "Apply",
       "RESET_BUTTON_LABEL": "Reset to startup",
       "RESET_BUTTON_TOOLTIP": "Restore resolved startup configuration (ENV/CLI/file), not factory defaults",
-      "LATENCY_HEADING": "Latency Settings (ms)",
+      "LATENCY_HEADING": "Audio Combiner",
       "GATT_VOLUME_HEADING": "GATT Volume (hex)",
       "GATT_TRIGGER_LABEL": "Trigger GATT",
       "GATT_INVALID_PLACEHOLDER": "Invalid configured volume",
@@ -1697,7 +1698,8 @@
     "AUDIO.OUTPUT_VOLUME_DEFAULT": "AUDIO.OUTPUT_VOLUME_DEFAULT",
     "AUDIO.COMBINER_ENABLED": "AUDIO.COMBINER_ENABLED",
     "AUDIO.SHARING_ENABLED": "AUDIO.SHARING_ENABLED",
-    "AUDIO.SHARING_COUNT": "AUDIO.SHARING_COUNT"
+    "AUDIO.SHARING_COUNT": "AUDIO.SHARING_COUNT",
+    "AUDIO.COMBINER_TAKE_DEFAULT": "AUDIO.COMBINER_TAKE_DEFAULT"
   },
   "pinned_change_class": {
     "APP.ALLOW_MAC_REPLACEMENT": "session_restart",
@@ -2407,7 +2409,8 @@
     "AUDIO.OUTPUT_VOLUME_DEFAULT": "live",
     "AUDIO.COMBINER_ENABLED": "live",
     "AUDIO.SHARING_ENABLED": "live",
-    "AUDIO.SHARING_COUNT": "live"
+    "AUDIO.SHARING_COUNT": "live",
+    "AUDIO.COMBINER_TAKE_DEFAULT": "live"
   },
   "status": {
     "APP.DEFAULT_RETRY_INTERVAL": "reserved",
@@ -7914,7 +7917,7 @@
     },
     {
       "key": "GTK.LATENCY_HEADING",
-      "default": "Latency Settings (ms)",
+      "default": "Audio Combiner",
       "source_keys": [
         "UI.GTK.LATENCY_HEADING",
         "GTK.LATENCY_HEADING"
@@ -7925,7 +7928,8 @@
       "canonical_key": "UI.GTK.LATENCY_HEADING",
       "canonical_cli_dest": "ui_gtk_latency_heading",
       "canonical_cli_flag": "--ui-gtk-latency-heading",
-      "canonical_env_name": "ASHA_UI_GTK_LATENCY_HEADING"
+      "canonical_env_name": "ASHA_UI_GTK_LATENCY_HEADING",
+      "doc": "The combiner section heading"
     },
     {
       "key": "GTK.GATT_VOLUME_HEADING",
@@ -13412,7 +13416,7 @@
     },
     {
       "key": "AUDIO.COMBINER_ENABLED",
-      "default": true,
+      "default": false,
       "source_keys": [
         "AUDIO.COMBINER_ENABLED"
       ],
@@ -13422,7 +13426,23 @@
       "canonical_key": "AUDIO.COMBINER_ENABLED",
       "canonical_cli_dest": "audio_combiner_enabled",
       "canonical_cli_flag": "--audio-combiner-enabled",
-      "canonical_env_name": "ASHA_AUDIO_COMBINER_ENABLED"
+      "canonical_env_name": "ASHA_AUDIO_COMBINER_ENABLED",
+      "doc": "Whether the combined-output engine runs at startup. Default OFF: the manager starts with per-device routing and the GUI's \"Audio Combiner and Audio Delay\" section stays visible with its Enabled toggle, so the combined output can be turned on and off live (no restart). When off, the forwarding gates are held closed."
+    },
+    {
+      "key": "AUDIO.COMBINER_TAKE_DEFAULT",
+      "default": true,
+      "source_keys": [
+        "AUDIO.COMBINER_TAKE_DEFAULT"
+      ],
+      "cli_dest": "audio_combiner_take_default",
+      "cli_flag": "--audio-combiner-take-default",
+      "env_name": "ASHA_AUDIO_COMBINER_TAKE_DEFAULT",
+      "canonical_key": "AUDIO.COMBINER_TAKE_DEFAULT",
+      "canonical_cli_dest": "audio_combiner_take_default",
+      "canonical_cli_flag": "--audio-combiner-take-default",
+      "canonical_env_name": "ASHA_AUDIO_COMBINER_TAKE_DEFAULT",
+      "doc": "Route the main audio through the combiner: a successful start moves the default sink to the combined sink (the prior default is remembered and restored on stop/exit). The loopback targets' own volumes are never written."
     },
     {
       "key": "AUDIO.SHARING_ENABLED",
@@ -16418,6 +16438,9 @@
       "min": 1,
       "max": 2,
       "numeric_value": true
+    },
+    "AUDIO.COMBINER_TAKE_DEFAULT": {
+      "type": "bool"
     }
   },
   "int_strict_keys": [

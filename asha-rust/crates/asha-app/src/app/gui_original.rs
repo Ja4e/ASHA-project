@@ -7,7 +7,7 @@
 
 use std::sync::Mutex;
 
-use crate::app::device_lifecycle::{DeviceLifecycleRegistry, Side};
+use crate::app::device_lifecycle::{DeviceLifecycleRegistry, Side, ROUTING_TARGET_PREFIX};
 use asha_gui::original::OriginalDeviceModel;
 use asha_gui::GtkDesign;
 
@@ -26,25 +26,29 @@ pub fn resolve_design(resolver: &asha_config::ConfigResolver) -> GtkDesign {
 /// Says so (the fixed-grid port of the C++ `Left`/`Right` lookups);
 /// Devices without a resolved identity keep side-agnostic placement
 /// (first seen = left slot).
+///
+/// The combiner's routing-target records (`routing-target-N`) are NOT
+/// audio-streamer devices: they never reach the left/right rows (the
+/// audio streamer ASHA and the audio combiner are separate surfaces —
+/// a routing branch must not occupy a hearing aid's device slot).
 pub fn feed_model(
     registry: &Mutex<DeviceLifecycleRegistry>,
-    output_volume_percent: u32,
     applied_stream_volume: Option<i8>,
 ) -> asha_gui::original::OriginalWindowModel {
     let reg = registry.lock().unwrap();
-    // The output controller's last APPLIED percent — the honest
-    // initial value for the Output slider (the controller seeds it
-    // from AUDIO.OUTPUT_VOLUME_DEFAULT before the first apply, so it
-    // is never an uninitialised zero).
+    // "No device found" only while NO device was ever seen; a
+    // later empty state is a REMOVAL (the cleared row).
     let mut model = asha_gui::original::OriginalWindowModel {
-        output_volume_percent: Some(output_volume_percent),
-        // "No device found" only while NO device was ever seen; a
-        // later empty state is a REMOVAL (the cleared row).
         device_seen: reg.ever_had_devices(),
         ..asha_gui::original::OriginalWindowModel::default()
     };
     let mut left_taken = false;
     for snap in reg.snapshot() {
+        // The routing-target pseudo-devices are combiner bookkeeping —
+        // the ASHA streamer's device surface filters them out.
+        if snap.identity.starts_with(ROUTING_TARGET_PREFIX) {
+            continue;
+        }
         // The live telemetry the registry keeps per device (the
         // BlueZ alias/RSSI/Battery1 and the volumes the application
         // confirmed): the fields the port left hard-coded to None —
@@ -152,7 +156,7 @@ mod feed_tests {
         let mut reg = registry_with_device("AA:AA:AA:AA:AA:01", Side::Left);
         reg.set_stream_volume("AA:AA:AA:AA:AA:01", -40);
         reg.set_mic_volume("AA:AA:AA:AA:AA:01", 120);
-        let model = feed_model(&locked(reg), 75, None);
+        let model = feed_model(&locked(reg), None);
         assert_eq!(
             model.sink_name, "Left Aid",
             "the title row is the device's name"
@@ -163,7 +167,6 @@ mod feed_tests {
         assert_eq!(model.left.battery, Some(87));
         assert_eq!(model.left.stream_volume, Some(-40));
         assert_eq!(model.left.mic_volume, Some(120));
-        assert_eq!(model.output_volume_percent, Some(75));
         assert!(model.device_seen, "a seen device");
     }
 
@@ -172,13 +175,12 @@ mod feed_tests {
         // Never seen a device: the searching state (empty name, blank
         // widgets — the C++ null-device state, NOT a zero volume).
         let empty = DeviceLifecycleRegistry::default();
-        let model = feed_model(&locked(empty), 100, Some(-24));
+        let model = feed_model(&locked(empty), Some(-24));
         assert_eq!(
             model.sink_name, "",
             "never seen: the model carries an empty name (the host shows the searching state)"
         );
         assert!(!model.device_seen);
-        assert_eq!(model.output_volume_percent, Some(100));
         assert_eq!(
             model.left.stream_volume, None,
             "no device: the blank state, not the shared seed"
@@ -189,7 +191,7 @@ mod feed_tests {
         // coordinator's shared byte seeds the slider (never an
         // unexplained zero).
         let reg = registry_with_device("AA:AA:AA:AA:AA:01", Side::Left);
-        let model = feed_model(&locked(reg), 100, Some(-24));
+        let model = feed_model(&locked(reg), Some(-24));
         assert_eq!(model.left.stream_volume, Some(-24));
         assert_eq!(
             model.left.mic_volume, None,
@@ -201,7 +203,7 @@ mod feed_tests {
     fn a_per_device_confirmed_volume_wins_over_the_shared_seed() {
         let mut reg = registry_with_device("AA:AA:AA:AA:AA:01", Side::Left);
         reg.set_stream_volume("AA:AA:AA:AA:AA:01", -10);
-        let model = feed_model(&locked(reg), 100, Some(-24));
+        let model = feed_model(&locked(reg), Some(-24));
         assert_eq!(model.left.stream_volume, Some(-10));
     }
 
@@ -213,7 +215,7 @@ mod feed_tests {
             mac: "AA:AA:AA:AA:AA:01".to_owned(),
         });
         assert!(reg.snapshot().is_empty(), "the lifecycle entry is gone");
-        let model = feed_model(&locked(reg), 100, None);
+        let model = feed_model(&locked(reg), None);
         assert!(model.device_seen, "a device WAS seen before the removal");
         // An RSSI of 0 is BlueZ's "not observed": None, not Some(0).
         let mut reg2 = DeviceLifecycleRegistry::default();
@@ -224,7 +226,7 @@ mod feed_tests {
             rssi: 0,
             battery: None,
         });
-        let model2 = feed_model(&locked(reg2), 100, None);
+        let model2 = feed_model(&locked(reg2), None);
         assert_eq!(model2.left.rssi, None, "RSSI 0 means not observed");
     }
 }

@@ -32,6 +32,8 @@
 //! Audio; codec selection is the ASHA sink application's concern and
 //! Stays independent of output routing.
 
+use std::sync::{Arc, Mutex};
+
 use crate::combiner::{
     description_property, extract_volume_percent, parse_module_id, PactlProtocol, PactlRunner,
 };
@@ -311,20 +313,111 @@ pub struct SinkObservation {
 
 // ----------------------------------------------------------- legacy backend
 
+/// One LIVE branch the legacy backend created (a loopback route the
+/// branch table tracks so the per-branch operations — the gate, the
+/// software gain, the channel selection — can reach it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegacyBranch {
+    /// The branch's null-sink name (the loopback source, the monitor
+    /// suffix stripped).
+    pub source: String,
+    /// The resolved target sink name.
+    pub target: String,
+    /// The loopback's `latency_msec` (a recreation carries it).
+    pub latency_msec: i64,
+    /// The raw `AUDIO.LOOPBACK_VOLUME` argument, when one was given.
+    pub volume: Option<String>,
+    /// The channel-map restriction, when one was given.
+    pub channel_map: Option<String>,
+    /// The loopback's module id.
+    pub loopback_id: String,
+}
+
+/// The shared branch table + gate generation: every `PactlBackend`
+/// the session's factory constructs sees the SAME table (the combiner
+/// creates loopbacks through one instance, the barrier gates through
+/// another). The gate generation and the held flag live here so
+/// hold/release pairs agree across instances.
+#[derive(Debug, Default)]
+pub struct LegacyBranchTable {
+    branches: Vec<LegacyBranch>,
+    generation: u64,
+    /// Whether the routing gate is currently held — the INTENDED
+    /// state the hold/release calls set; [`RoutingBackend::routing_gate_state`]
+    /// reports the OBSERVED per-branch mute state from the server.
+    held: bool,
+}
+
+impl LegacyBranchTable {
+    /// The registered branches, in creation order.
+    pub fn branches(&self) -> &[LegacyBranch] {
+        &self.branches
+    }
+
+    /// The current gate generation.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Whether the gate is held.
+    pub fn held(&self) -> bool {
+        self.held
+    }
+}
+
 /// The legacy `pactl` backend: wraps any [`PactlRunner`] and maps each
 /// [`RoutingBackend`] operation onto the SAME argv the combiner issued
 /// Before (wire-compatible — the scripted-runner tests keep
 /// Asserting the exact command strings). Generic over the runner so
 /// Tests can wrap `&mut ScriptedRunner` while production owns a
 /// `SubprocessRunner` (or creates one per dual-side thread).
+///
+/// Every instance carries a [`LegacyBranchTable`]: `new` gives it a
+/// PRIVATE one (single-instance usage), while
+/// [`PactlBackend::with_branches`] shares one across the session's
+/// factory so the combiner's loopbacks and the barrier's gates meet in
+/// the same table. The per-branch operations touch the backend's OWN
+/// objects only — the branch's null sink (the loopback source) —
+/// never the loopback targets (the user's devices).
 pub struct PactlBackend<R: PactlRunner> {
     runner: R,
     protocol: PactlProtocol,
+    branches: Arc<Mutex<LegacyBranchTable>>,
+    /// The channel maps a live channel-selection apply recreates the
+    /// loopback with (`left` / `right`; `both` omits the argument) —
+    /// the same `AUDIO.CHANNEL_MAP_*` strings the combiner seeds.
+    channel_maps: (String, String),
 }
 
 impl<R: PactlRunner> PactlBackend<R> {
     pub fn new(runner: R, protocol: PactlProtocol) -> Self {
-        PactlBackend { runner, protocol }
+        PactlBackend {
+            runner,
+            protocol,
+            branches: Arc::new(Mutex::new(LegacyBranchTable::default())),
+            channel_maps: (
+                "front-left,front-left".to_owned(),
+                "front-right,front-right".to_owned(),
+            ),
+        }
+    }
+
+    /// The branch-aware constructor: one SHARED table (every instance
+    /// the session's factory hands out sees the same branches) and
+    /// the topology's channel maps.
+    pub fn with_branches(
+        runner: R,
+        protocol: PactlProtocol,
+        channel_map_left: &str,
+        channel_map_right: &str,
+        branches: Arc<Mutex<LegacyBranchTable>>,
+    ) -> Self {
+        PactlBackend {
+            runner,
+            protocol,
+            branches,
+            channel_maps: (channel_map_left.to_owned(), channel_map_right.to_owned()),
+        }
     }
 
     /// Recover the wrapped runner (test assertions).
@@ -337,6 +430,55 @@ impl<R: PactlRunner> PactlBackend<R> {
         argv.extend(prefix.iter().cloned());
         argv.extend(rest.iter().cloned());
         argv
+    }
+
+    /// The full (non-short) `pactl list sinks` argv — the observation
+    /// path (name + mute) for [`RoutingBackend::routing_gate_state`]
+    /// and [`RoutingBackend::observe_sink`].
+    fn list_sinks_full_argv(&self) -> Vec<String> {
+        let mut full = self.protocol.list_short_sinks.clone();
+        full.retain(|arg| arg != "short");
+        full
+    }
+
+    /// `set-sink-mute name 1|0` through the configured protocol.
+    fn mute_sink(&mut self, name: &str, muted: bool) -> Result<(), String> {
+        if self.protocol.set_sink_mute.is_empty() {
+            return Err("the protocol carries no set-sink-mute verb".into());
+        }
+        self.runner.run(&self.argv(
+            &self.protocol.set_sink_mute,
+            &[
+                name.to_owned(),
+                if muted { "1".into() } else { "0".to_owned() },
+            ],
+        ));
+        Ok(())
+    }
+
+    /// One sink's OBSERVED state from the full listing: `Some((present,
+    /// muted))` for a listed sink, `None` when it is not in the graph.
+    /// The parse walks `Name:`/`Mute:` lines the same way
+    /// [`RoutingBackend::describe_sinks`] walks `Name:`/`Description:`.
+    fn observed_mute(&mut self, name: &str) -> Result<Option<bool>, String> {
+        let out = self.runner.run(&self.list_sinks_full_argv());
+        if out.is_empty() {
+            return Ok(None);
+        }
+        let mut current: Option<String> = None;
+        let mut found: Option<bool> = None;
+        for line in out.lines() {
+            let line = line.trim();
+            if let Some(rest) = line.strip_prefix("Name:") {
+                current = Some(rest.trim().to_owned());
+            } else if let Some(rest) = line.strip_prefix("Mute:") {
+                let muted = rest.trim().eq_ignore_ascii_case("yes");
+                if current.as_deref() == Some(name) {
+                    found = Some(muted);
+                }
+            }
+        }
+        Ok(found)
     }
 }
 
@@ -461,8 +603,25 @@ impl<R: PactlRunner> RoutingBackend for PactlBackend<R> {
         }
         let argv = self.argv(&self.protocol.load_module, &rest);
         let out = self.runner.run(&argv);
-        parse_module_id(&out)
-            .ok_or_else(|| "pactl load-module module-loopback returned no module id".to_owned())
+        match parse_module_id(&out) {
+            Some(lid) => {
+                // The branch registration: every per-branch operation
+                // (the gate's mute, the software gain, the channel
+                // selection) resolves the branch through the table.
+                let mut table = self.branches.lock().unwrap();
+                table.branches.retain(|b| b.loopback_id != lid);
+                table.branches.push(LegacyBranch {
+                    source: spec.source.clone(),
+                    target: spec.sink.clone(),
+                    latency_msec: spec.latency_msec,
+                    volume: spec.volume.clone(),
+                    channel_map: spec.channel_map.clone(),
+                    loopback_id: lid.clone(),
+                });
+                Ok(lid)
+            }
+            None => Err("pactl load-module module-loopback returned no module id".to_owned()),
+        }
     }
 
     fn create_combined(&mut self, spec: &CombineSpec) -> Result<String, String> {
@@ -507,7 +666,228 @@ impl<R: PactlRunner> RoutingBackend for PactlBackend<R> {
     fn unload(&mut self, id: &str) -> Result<(), String> {
         self.runner
             .run(&self.argv(&self.protocol.unload_module, &[id.to_owned()]));
+        // The route is gone: the branch leaves the table (a stale
+        // entry would keep the gate muting a dead sink and the
+        // channel apply recreating a dead route).
+        self.branches
+            .lock()
+            .unwrap()
+            .branches
+            .retain(|b| b.loopback_id != id);
         Ok(())
+    }
+
+    // -- the per-branch surface (the legacy implementations) ---------
+
+    /// HOLD: mute every branch's null sink (the loopback source) — the
+    /// monitor then delivers silence while the route stays up, the
+    /// legacy equivalent of the native frame gate. MUTE, not volume
+    /// 0: the flag composes with the branch software gain (a release
+    /// never stomps a user attenuation).
+    fn routing_gate_hold(&mut self) -> Result<u64, String> {
+        let branches: Vec<LegacyBranch> = self.branches.lock().unwrap().branches.clone();
+        for branch in &branches {
+            self.mute_sink(&branch.source, true)?;
+        }
+        let mut table = self.branches.lock().unwrap();
+        table.generation += 1;
+        table.held = true;
+        Ok(table.generation)
+    }
+
+    /// RELEASE: unmute every branch's null sink — the route's gain is
+    /// whatever the software volume last left it at.
+    fn routing_gate_release(&mut self) -> Result<u64, String> {
+        let branches: Vec<LegacyBranch> = self.branches.lock().unwrap().branches.clone();
+        for branch in &branches {
+            self.mute_sink(&branch.source, false)?;
+        }
+        let mut table = self.branches.lock().unwrap();
+        table.generation += 1;
+        table.held = false;
+        Ok(table.generation)
+    }
+
+    /// The observed branch state: `present` = the null sink is in the
+    /// server graph, `streaming` = the route is registered (the
+    /// loopback exists — the legacy stream), `gated` = the null
+    /// sink's OBSERVED mute flag. The frame counters stay 0 — pactl
+    /// has no per-route counters.
+    fn routing_gate_state(&mut self) -> Result<RoutingGateSnapshot, String> {
+        let branches: Vec<LegacyBranch> = self.branches.lock().unwrap().branches.clone();
+        let generation = self.branches.lock().unwrap().generation;
+        let mut reports = Vec::with_capacity(branches.len());
+        for branch in &branches {
+            // One listing read answers both: None = the null sink is
+            // gone (not present), Some(muted) = present + the gate's
+            // observed state.
+            let observed = self.observed_mute(&branch.source)?;
+            reports.push(BranchReport {
+                id: branch.loopback_id.clone(),
+                source: branch.source.clone(),
+                target: branch.target.clone(),
+                present: observed.is_some(),
+                streaming: observed.is_some(),
+                frames_in: 0,
+                frames_out: 0,
+                frames_gated: 0,
+                frames_starved: 0,
+                frames_dropped: 0,
+                gated: observed.unwrap_or(false),
+                generation,
+            });
+        }
+        Ok(RoutingGateSnapshot {
+            generation,
+            branches: reports,
+        })
+    }
+
+    /// The branch software gain: ONE linear amplitude applied to every
+    /// branch's null sink (the loopback source). The pulse CLI percent
+    /// is the CUBIC display scale, so the linear converts through the
+    /// cube root before it is written (`0.6` linear ≈ `84%` pulse).
+    /// The loopback targets (the user's devices) are never touched —
+    /// the legacy fallback that wrote them was the audible-artifact
+    /// source (the Python original only ever saves/restores their
+    /// original percent around the session).
+    fn set_branch_volume(&mut self, linear: f32) -> Result<(), String> {
+        let percent = linear_to_cubic_percent(linear.clamp(0.0, 1.0));
+        let branches: Vec<LegacyBranch> = self.branches.lock().unwrap().branches.clone();
+        if branches.is_empty() {
+            // No live branches: no audible path carries the gain — a
+            // no-op, NOT a refusal (a refusal would send the caller
+            // down the legacy sink-volume fallback, which writes the
+            // combined sink on every slider move: the combine-module
+            // rebalance is the audible artifact). The routing start
+            // re-applies the percent once branches exist.
+            return Ok(());
+        }
+        for branch in &branches {
+            self.set_sink_volume_percent(&branch.source, percent)?;
+        }
+        Ok(())
+    }
+
+    /// The LIVE channel selection: recreate the branch's loopback with
+    /// the new channel map (unload + load — the same shape a latency
+    /// change takes; one brief quiet transition, no ASHA restart).
+    fn set_branch_channel(&mut self, source: &str, mode: ChannelMode) -> Result<(), String> {
+        let branch = {
+            let table = self.branches.lock().unwrap();
+            table
+                .branches
+                .iter()
+                .find(|b| b.source == source)
+                .cloned()
+                .ok_or_else(|| format!("no live branch routes from {source}"))?
+        };
+        let channel_map = match mode {
+            ChannelMode::LeftOnly => Some(self.channel_maps.0.clone()),
+            ChannelMode::RightOnly => Some(self.channel_maps.1.clone()),
+            ChannelMode::Both => None,
+        };
+        let spec = LoopbackSpec {
+            source: branch.source.clone(),
+            sink: branch.target.clone(),
+            latency_msec: branch.latency_msec,
+            volume: branch.volume.clone(),
+            channel_map,
+        };
+        // unload() deregisters the old route; create_loopback()
+        // re-registers the recreated one with the new map.
+        self.unload(&branch.loopback_id)?;
+        self.create_loopback(&spec).map(|_| ())
+    }
+
+    /// Observe one sink's effective volume state from the full
+    /// listing: the pulse percent (cubic scale) converted to the
+    /// linear amplitude, the mute flag, and `hardware: false` — pactl
+    /// cannot see the device-route hardware marker, so the claim is
+    /// never made through it. The parse collects whole sink blocks
+    /// first (`Sink #N` headers flush), then matches the name.
+    fn observe_sink(&mut self, name: &str) -> Result<Option<SinkObservation>, String> {
+        let out = self.runner.run(&self.list_sinks_full_argv());
+        if out.is_empty() {
+            return Ok(None);
+        }
+        // (name, muted, percent, channels) per sink block.
+        let mut blocks: Vec<(String, bool, Option<u32>, usize)> = Vec::new();
+        let mut current: Option<(String, bool, Option<u32>, usize)> = None;
+        for line in out.lines() {
+            let line = line.trim();
+            if line.starts_with("Sink #") {
+                if let Some(block) = current.take() {
+                    blocks.push(block);
+                }
+            } else if let Some(rest) = line.strip_prefix("Name:") {
+                if current.is_none() {
+                    current = Some((rest.trim().to_owned(), false, None, 0));
+                }
+            } else if let Some(block) = current.as_mut() {
+                if let Some(rest) = line.strip_prefix("Mute:") {
+                    block.1 = rest.trim().eq_ignore_ascii_case("yes");
+                } else if let Some(rest) = line.strip_prefix("Volume:") {
+                    // "Volume: front-left: 65536 / 100% / -0.00 dB, ..."
+                    block.3 = rest.matches("front-").count().max(1);
+                    if let Some(percent) = extract_volume_percent(rest) {
+                        block.2 = percent.parse().ok();
+                    }
+                }
+            }
+        }
+        if let Some(block) = current.take() {
+            blocks.push(block);
+        }
+        Ok(blocks.into_iter().find(|(sink, _, _, _)| sink == name).map(
+            |(_, muted, percent, channels)| SinkObservation {
+                linear: cubic_percent_to_linear(percent.unwrap_or(100)),
+                channels,
+                muted,
+                hardware: false,
+            },
+        ))
+    }
+
+    /// `set-sink-mute name 1|0` (the mirroring path's mute
+    /// propagation).
+    fn set_sink_mute(&mut self, name: &str, muted: bool) -> Result<(), String> {
+        self.mute_sink(name, muted)
+    }
+
+    /// The LINEAR amplitude through the pulse CLI: the cubic display
+    /// percent is the wire format, so the linear converts through the
+    /// cube root first — the observed linear and the written linear
+    /// stay the same number across the boundary.
+    fn set_sink_volume_linear(&mut self, name: &str, linear: f32) -> Result<(), String> {
+        let percent = linear_to_cubic_percent(linear.clamp(0.0, 1.0));
+        self.set_sink_volume_percent(name, percent)
+    }
+
+    /// The legacy volume probe: `node_verified` = the sink is in the
+    /// server graph (the full listing); `hardware` = false — pactl
+    /// cannot verify a hardware-flagged device route, so the probe
+    /// never claims it and Auto mode falls to the (now working)
+    /// branch software gain.
+    fn probe_output_volume(&mut self, targets: &[String]) -> Result<VolumeProbeReport, String> {
+        let out = self.runner.run(&self.list_sinks_full_argv());
+        let listed: Vec<String> = out
+            .lines()
+            .filter_map(|line| {
+                line.trim()
+                    .strip_prefix("Name:")
+                    .map(|n| n.trim().to_owned())
+            })
+            .collect();
+        let caps = targets
+            .iter()
+            .map(|target| TargetVolumeCaps {
+                target: target.clone(),
+                node_verified: listed.iter().any(|name| name == target),
+                hardware: false,
+            })
+            .collect();
+        Ok(VolumeProbeReport { targets: caps })
     }
 }
 
@@ -710,6 +1090,290 @@ mod tests {
             SubprocessRunner::new("pactl"),
             PactlProtocol::default(),
         ))
+    }
+
+    // ---- the legacy branch surface (gates / gain / channels) ------
+
+    /// A scripted pactl runner for the branch surface: records every
+    /// command, keeps a STATEFUL sink table (name, muted) rendered as
+    /// the full `pactl list sinks` listing, and hands out incrementing
+    /// module ids (a fresh runner starts at 1).
+    struct BranchRunner {
+        commands: Vec<String>,
+        sinks: Vec<(String, bool)>,
+        next_id: u32,
+    }
+
+    impl BranchRunner {
+        fn new() -> Self {
+            BranchRunner {
+                commands: Vec::new(),
+                sinks: vec![
+                    ("asha_null".to_owned(), false),
+                    ("bt_null".to_owned(), false),
+                ],
+                next_id: 1,
+            }
+        }
+    }
+
+    impl PactlRunner for BranchRunner {
+        fn run(&mut self, args: &[String]) -> String {
+            let line = args.join(" ");
+            self.commands.push(line.clone());
+            if line == "list sinks" {
+                let mut out = String::new();
+                for (index, (name, muted)) in self.sinks.iter().enumerate() {
+                    out.push_str(&format!(
+                        "Sink #{index}\n\tState: RUNNING\n\tName: {name}\n\t\
+                         Description: {name} desc\n\tMute: {}\n\t\
+                         Volume: front-left: 65536 / 100% / -0.00 dB, \
+                         front-right: 65536 / 100% / -0.00 dB\n",
+                        if *muted { "yes" } else { "no" }
+                    ));
+                }
+                return out;
+            }
+            if line.starts_with("set-sink-mute") {
+                let name = args.get(1).cloned().unwrap_or_default();
+                let muted = args.get(2).is_some_and(|v| v == "1");
+                if let Some(entry) = self.sinks.iter_mut().find(|(n, _)| *n == name) {
+                    entry.1 = muted;
+                }
+                return String::new();
+            }
+            if line.starts_with("load-module") {
+                let id = self.next_id;
+                self.next_id += 1;
+                return format!("Module \"{id}\" loaded.");
+            }
+            if line.starts_with("get-sink-volume") {
+                return "Volume: front-left: 65536 / 100% / -0.00 dB".into();
+            }
+            String::new()
+        }
+    }
+
+    /// One branch-aware backend over the given shared table.
+    fn branch_backend<'a>(
+        runner: &'a mut BranchRunner,
+        table: &Arc<Mutex<LegacyBranchTable>>,
+    ) -> PactlBackend<&'a mut BranchRunner> {
+        PactlBackend::with_branches(
+            runner,
+            PactlProtocol::default(),
+            "front-left,front-left",
+            "front-right,front-right",
+            Arc::clone(table),
+        )
+    }
+
+    fn spec(source: &str, sink: &str, latency: i64, channel_map: Option<String>) -> LoopbackSpec {
+        LoopbackSpec {
+            source: source.to_owned(),
+            sink: sink.to_owned(),
+            latency_msec: latency,
+            volume: None,
+            channel_map,
+        }
+    }
+
+    #[test]
+    fn legacy_gate_holds_and_releases_every_branch_through_the_shared_table() {
+        let mut runner = BranchRunner::new();
+        let table = Arc::new(Mutex::new(LegacyBranchTable::default()));
+        // Instance A (the combiner's) creates the routes.
+        {
+            let mut a = branch_backend(&mut runner, &table);
+            a.create_loopback(&spec("asha_null", "sink_asha", 34, None))
+                .unwrap();
+            a.create_loopback(&spec("bt_null", "sink_bt", 20, None))
+                .unwrap();
+        }
+        assert_eq!(table.lock().unwrap().branches().len(), 2);
+        let after_create = runner.commands.len();
+        // Instance B (the barrier's) holds and releases — the SAME
+        // table, the way the session's factory hands out backends.
+        let snapshots = {
+            let mut b = branch_backend(&mut runner, &table);
+            assert_eq!(b.routing_gate_hold().unwrap(), 1);
+            // The state OBSERVES the mute flags from the listing.
+            let held = b.routing_gate_state().unwrap();
+            assert_eq!(b.routing_gate_release().unwrap(), 2);
+            let released = b.routing_gate_state().unwrap();
+            assert!(!table.lock().unwrap().held());
+            (held, released)
+        };
+        // The hold muted both branches' null sinks; the release
+        // unmuted them (one mute write per branch per transition).
+        let gate_writes: Vec<String> = runner.commands[after_create..]
+            .iter()
+            .filter(|c| c.starts_with("set-sink-mute"))
+            .cloned()
+            .collect();
+        assert_eq!(
+            gate_writes,
+            vec![
+                "set-sink-mute asha_null 1".to_owned(),
+                "set-sink-mute bt_null 1".to_owned(),
+                "set-sink-mute asha_null 0".to_owned(),
+                "set-sink-mute bt_null 0".to_owned(),
+            ],
+            "hold mutes every branch source, release unmutes them: {gate_writes:?}"
+        );
+        // Held: present + streaming + gated; released: not gated.
+        assert_eq!(snapshots.0.generation, 1);
+        assert_eq!(snapshots.0.branches.len(), 2);
+        assert!(snapshots
+            .0
+            .branches
+            .iter()
+            .all(|br| br.present && br.streaming && br.gated));
+        assert!(snapshots.1.branches.iter().all(|br| !br.gated));
+        // No write ever touched the user's devices: every volume/mute
+        // write names a branch null sink.
+        let writes: Vec<&String> = runner
+            .commands
+            .iter()
+            .filter(|c| c.starts_with("set-sink-volume") || c.starts_with("set-sink-mute"))
+            .collect();
+        assert!(
+            writes
+                .iter()
+                .all(|c| c.contains("asha_null") || c.contains("bt_null")),
+            "the gate writes the backend's own null sinks only: {writes:?}"
+        );
+    }
+
+    #[test]
+    fn legacy_branch_volume_writes_only_the_nulls_on_the_cubic_scale() {
+        let mut runner = BranchRunner::new();
+        let table = Arc::new(Mutex::new(LegacyBranchTable::default()));
+        {
+            let mut b = branch_backend(&mut runner, &table);
+            b.create_loopback(&spec("asha_null", "sink_asha", 34, None))
+                .unwrap();
+            b.set_branch_volume(0.5).unwrap();
+        }
+        // 0.5 linear ≈ 0.7937 → 79% on the pulse cubic scale.
+        assert!(runner
+            .commands
+            .iter()
+            .any(|c| c == "set-sink-volume asha_null 79%"));
+        // No live branches: a NO-OP, never a refusal (a refusal would
+        // send the controller down the legacy sink-volume fallback,
+        // which writes the combined sink on every slider move).
+        let empty = Arc::new(Mutex::new(LegacyBranchTable::default()));
+        let before = runner.commands.len();
+        {
+            let mut b = branch_backend(&mut runner, &empty);
+            b.set_branch_volume(0.8).unwrap();
+        }
+        assert_eq!(
+            runner.commands.len(),
+            before,
+            "an empty branch set issues no writes"
+        );
+    }
+
+    #[test]
+    fn legacy_channel_selection_recreates_the_loopback_with_the_new_map() {
+        let mut runner = BranchRunner::new();
+        let table = Arc::new(Mutex::new(LegacyBranchTable::default()));
+        let left_map = "front-left,front-left".to_owned();
+        // The whole live-apply sequence, then the assertions (the
+        // backend borrows the runner while it lives).
+        let unknown_refused = {
+            let mut b = branch_backend(&mut runner, &table);
+            b.create_loopback(&spec("asha_null", "sink_asha", 34, None))
+                .unwrap();
+            // Left: the recreation carries the LEFT channel map and
+            // the branch's latency.
+            b.set_branch_channel("asha_null", ChannelMode::LeftOnly)
+                .unwrap();
+            let after_left = table.lock().unwrap().branches().to_vec();
+            // Both: the channel_map argument disappears.
+            b.set_branch_channel("asha_null", ChannelMode::Both)
+                .unwrap();
+            let after_both = table.lock().unwrap().branches().to_vec();
+            // An unknown source refuses (nothing to recreate).
+            let refused = b
+                .set_branch_channel("nope_null", ChannelMode::Both)
+                .is_err();
+            (after_left, after_both, refused)
+        };
+        // Left: the old route unloaded; the recreation carries the
+        // left map and the branch's latency.
+        assert!(runner.commands.iter().any(|c| c == "unload-module 1"));
+        assert!(runner.commands.iter().any(|c| c.contains(
+            "source=asha_null.monitor sink=sink_asha latency_msec=34 channel_map=front-left,front-left"
+        )));
+        // The table re-registered the recreated route (the new module
+        // id, the new map recorded).
+        assert_eq!(unknown_refused.0.len(), 1);
+        assert_eq!(unknown_refused.0[0].loopback_id, "2");
+        assert_eq!(
+            unknown_refused.0[0].channel_map.as_deref(),
+            Some(left_map.as_str())
+        );
+        // Both: the map argument disappears from the last load.
+        let last_load = runner
+            .commands
+            .iter()
+            .rev()
+            .find(|c| c.starts_with("load-module"))
+            .cloned()
+            .unwrap();
+        assert!(last_load.contains("latency_msec=34"));
+        assert!(!last_load.contains("channel_map"));
+        assert_eq!(unknown_refused.1[0].channel_map, None);
+        assert!(unknown_refused.2, "an unknown source refuses");
+    }
+
+    #[test]
+    fn legacy_unload_deregisters_and_an_empty_gate_stays_trivial() {
+        let mut runner = BranchRunner::new();
+        let table = Arc::new(Mutex::new(LegacyBranchTable::default()));
+        {
+            let mut b = branch_backend(&mut runner, &table);
+            b.create_loopback(&spec("asha_null", "sink_asha", 34, None))
+                .unwrap();
+            b.unload("1").unwrap();
+        }
+        assert!(table.lock().unwrap().branches().is_empty());
+        // The gate on an empty branch set still answers (a trivially
+        // held barrier — the single-output session) without any mute
+        // write.
+        let before = runner.commands.len();
+        {
+            let mut b = branch_backend(&mut runner, &table);
+            assert_eq!(b.routing_gate_hold().unwrap(), 1);
+            assert_eq!(b.routing_gate_release().unwrap(), 2);
+        }
+        assert!(!runner.commands[before..]
+            .iter()
+            .any(|c| c.starts_with("set-sink-mute")));
+    }
+
+    #[test]
+    fn legacy_probe_and_observe_report_pactl_visible_state_only() {
+        let mut runner = BranchRunner::new();
+        let table = Arc::new(Mutex::new(LegacyBranchTable::default()));
+        let mut b = branch_backend(&mut runner, &table);
+        let observed = b.observe_sink("asha_null").unwrap().unwrap();
+        // The canned listing's 100% (cubic) is linear 1.0; pactl never
+        // claims the hardware route marker.
+        assert!((observed.linear - 1.0).abs() < f32::EPSILON);
+        assert_eq!(observed.channels, 2);
+        assert!(!observed.muted);
+        assert!(!observed.hardware);
+        let probe = b
+            .probe_output_volume(&["asha_null".to_owned(), "missing".to_owned()])
+            .unwrap();
+        assert!(probe.targets[0].node_verified);
+        assert!(!probe.targets[0].hardware);
+        assert!(!probe.targets[1].node_verified);
+        assert!(!probe.targets[1].hardware);
     }
 
     #[test]

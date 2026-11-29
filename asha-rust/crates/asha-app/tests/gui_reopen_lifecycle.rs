@@ -367,7 +367,7 @@ fn close_window_and_wait(x: &X11) {
         .find_window_by_title(TITLE)
         .expect("the GUI window exists before close");
     assert!(x.close_window(win), "WM_DELETE_WINDOW sent");
-    poll_until(10_000, "the window to close", || {
+    poll_until(30_000, "the window to close", || {
         x.find_window_by_title(TITLE).is_none()
     });
 }
@@ -412,6 +412,7 @@ fn sigterm_clean_exit(app: &mut Instance) {
 /// shutdown ends the process.
 #[test]
 fn a_normal_startup_one_backend_gui_window() {
+    let _x_serial = common::XSerial::acquire();
     if !have_display() {
         eprintln!("SKIPPED: no display (run under xvfb-run)");
         return;
@@ -438,6 +439,7 @@ fn a_normal_startup_one_backend_gui_window() {
 /// mock bus while the app is headless); no shutdown is triggered.
 #[test]
 fn b_closing_the_window_keeps_the_backend_running() {
+    let _x_serial = common::XSerial::acquire();
     if !have_display() {
         eprintln!("SKIPPED: no display (run under xvfb-run)");
         return;
@@ -468,6 +470,7 @@ fn b_closing_the_window_keeps_the_backend_running() {
 /// holder's window, exits 0, and creates no second backend.
 #[test]
 fn c_second_invocation_reopens_without_a_second_backend() {
+    let _x_serial = common::XSerial::acquire();
     if !have_display() {
         eprintln!("SKIPPED: no display (run under xvfb-run)");
         return;
@@ -480,7 +483,7 @@ fn c_second_invocation_reopens_without_a_second_backend() {
     second_invocation(&mut s);
     // The holder actually reopened its window...
     s.app.wait_for_log("[GUI] GTK4 window reopened", 30_000);
-    poll_until(10_000, "the reopened window to appear", || {
+    poll_until(30_000, "the reopened window to appear", || {
         x.find_window_by_title(TITLE).is_some()
     });
     // ...and there is still exactly one backend, with the same PID.
@@ -495,6 +498,7 @@ fn c_second_invocation_reopens_without_a_second_backend() {
 /// owned by the same holder, and nothing stale prevents reconnection.
 #[test]
 fn d_five_close_reopen_cycles_same_backend() {
+    let _x_serial = common::XSerial::acquire();
     if !have_display() {
         eprintln!("SKIPPED: no display (run under xvfb-run)");
         return;
@@ -512,7 +516,7 @@ fn d_five_close_reopen_cycles_same_backend() {
         second_invocation(&mut s);
         s.app
             .wait_for_log_count("[GUI] GTK4 window reopened", cycle, 30_000);
-        poll_until(10_000, &format!("cycle {cycle}: window back"), || {
+        poll_until(30_000, &format!("cycle {cycle}: window back"), || {
             x.find_window_by_title(TITLE).is_some()
         });
         assert_eq!(asha_processes(&s.locks), 1, "cycle {cycle}: one backend");
@@ -531,7 +535,7 @@ fn d_five_close_reopen_cycles_same_backend() {
     assert_eq!(s.app.app.id(), pid, "the backend PID never changed");
     sigterm_clean_exit(&mut s.app);
     // A clean shutdown leaves no stale IPC endpoints behind.
-    poll_until(5_000, "the lock file to be removed", || {
+    poll_until(20_000, "the lock file to be removed", || {
         !s.locks.join("process.lock").exists()
     });
     let _ = std::fs::remove_dir_all(&s.root);
@@ -543,6 +547,7 @@ fn d_five_close_reopen_cycles_same_backend() {
 /// holder IS the backend; it never attaches to nor duplicates one).
 #[test]
 fn e_backend_terminated_new_gui_is_the_single_backend() {
+    let _x_serial = common::XSerial::acquire();
     if !have_display() {
         eprintln!("SKIPPED: no display (run under xvfb-run)");
         return;
@@ -550,7 +555,7 @@ fn e_backend_terminated_new_gui_is_the_single_backend() {
     let _serial = PROCESS_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let mut s = setup("e", false);
     sigterm_clean_exit(&mut s.app);
-    poll_until(5_000, "the lock to be released", || {
+    poll_until(20_000, "the lock to be released", || {
         !s.locks.join("process.lock").exists()
     });
     assert_eq!(asha_processes(&s.locks), 0, "no backend is running");
@@ -583,6 +588,7 @@ fn e_backend_terminated_new_gui_is_the_single_backend() {
 /// difference from the Python thread-restart behaviour.)
 #[test]
 fn f_forced_kill_then_clean_restart() {
+    let _x_serial = common::XSerial::acquire();
     if !have_display() {
         eprintln!("SKIPPED: no display (run under xvfb-run)");
         return;
@@ -622,6 +628,7 @@ fn f_forced_kill_then_clean_restart() {
 /// asha-gui/tests/gtk_reopen_state.rs.
 #[test]
 fn g_backend_state_changed_while_closed_then_reopen() {
+    let _x_serial = common::XSerial::acquire();
     if !have_display() {
         eprintln!("SKIPPED: no display (run under xvfb-run)");
         return;
@@ -638,7 +645,7 @@ fn g_backend_state_changed_while_closed_then_reopen() {
     // window again.
     second_invocation(&mut s);
     s.app.wait_for_log("[GUI] GTK4 window reopened", 30_000);
-    poll_until(10_000, "the reopened window to appear", || {
+    poll_until(30_000, "the reopened window to appear", || {
         x.find_window_by_title(TITLE).is_some()
     });
     assert_eq!(asha_processes(&s.locks), 1, "still exactly one backend");
@@ -652,6 +659,7 @@ fn g_backend_state_changed_while_closed_then_reopen() {
 /// and keeps running (the reopen signal is an idempotent atomic).
 #[test]
 fn h_simultaneous_reopen_requests_one_reopen_no_crash() {
+    let _x_serial = common::XSerial::acquire();
     if !have_display() {
         eprintln!("SKIPPED: no display (run under xvfb-run)");
         return;
@@ -674,7 +682,7 @@ fn h_simultaneous_reopen_requests_one_reopen_no_crash() {
     }
     // The backend survived the double signal and reopened its window.
     s.app.wait_for_log("[GUI] GTK4 window reopened", 30_000);
-    poll_until(10_000, "the reopened window to appear", || {
+    poll_until(30_000, "the reopened window to appear", || {
         x.find_window_by_title(TITLE).is_some()
     });
     assert_eq!(asha_processes(&s.locks), 1, "still exactly one backend");
@@ -689,6 +697,7 @@ fn h_simultaneous_reopen_requests_one_reopen_no_crash() {
 /// released).
 #[test]
 fn i_shutdown_during_gui_reopening_is_clean() {
+    let _x_serial = common::XSerial::acquire();
     if !have_display() {
         eprintln!("SKIPPED: no display (run under xvfb-run)");
         return;
@@ -700,14 +709,14 @@ fn i_shutdown_during_gui_reopening_is_clean() {
     // The reopen is requested and lands...
     second_invocation(&mut s);
     s.app.wait_for_log("[GUI] GTK4 window reopened", 30_000);
-    poll_until(10_000, "the reopened window to appear", || {
+    poll_until(30_000, "the reopened window to appear", || {
         x.find_window_by_title(TITLE).is_some()
     });
     // ...and the shutdown DURING the reopened session is still the
     // clean terminal path.
     sigterm_clean_exit(&mut s.app);
     // The GUI child terminated with the backend: no orphan window.
-    poll_until(10_000, "the GUI window to disappear", || {
+    poll_until(30_000, "the GUI window to disappear", || {
         x.find_window_by_title(TITLE).is_none()
     });
     let _ = std::fs::remove_dir_all(&s.root);

@@ -6,6 +6,8 @@
 //! (`xvfb-run -a cargo test -p asha-app --test gui_lifecycle`); without a
 //! display the tests report themselves skipped.
 
+mod common;
+
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -126,6 +128,7 @@ fn mock_bus() -> (Child, String) {
 
 #[test]
 fn gui_starts_reopens_on_second_instance_and_shuts_down_cleanly() {
+    let _x_serial = common::XSerial::acquire();
     if !have_display() {
         eprintln!("SKIPPED: no display (run under xvfb-run)");
         return;
@@ -191,6 +194,7 @@ fn gui_starts_reopens_on_second_instance_and_shuts_down_cleanly() {
 
 #[test]
 fn a_gui_that_cannot_start_never_stops_the_session() {
+    let _x_serial = common::XSerial::acquire();
     // No display: --gtk-ui must degrade to headless, not abort the app.
     let _serial = PROCESS_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let root = std::env::temp_dir().join(format!("gui_nodisp_{}", std::process::id()));

@@ -2,7 +2,7 @@
 
 [Documentation index](../README.md) · [Configuration index](README.md)
 
-This guide explains **what to change first, what to leave alone, and where to find the details**. The individual section pages document all 702 registered settings. These recommendations do not alter any defaults or promise improved radio/audio performance.
+This guide explains **what to change first, what to leave alone, and where to find the details**. The individual section pages document all 709 registered settings. These recommendations do not alter any defaults or promise improved radio/audio performance.
 
 ## Recommended starting point
 

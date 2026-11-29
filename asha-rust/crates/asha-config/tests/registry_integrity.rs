@@ -18,17 +18,18 @@ use asha_config::registry::REGISTRY;
 
 #[test]
 fn options_count_is_pinned() {
-    // 708 = 705 + the combiner/sharing keys (AUDIO.COMBINER_ENABLED,
+    // 709 = 705 + the combiner/sharing keys (AUDIO.COMBINER_ENABLED,
     // AUDIO.SHARING_ENABLED, AUDIO.SHARING_COUNT — the restored Python
-    // design's live controls).
+    // design's live controls) + AUDIO.COMBINER_TAKE_DEFAULT (the
+    // main-audio routing gate).
     // 705 = 699 (689 + the ten dual-device/routing/GUI keys) + the
     // three phase-80 recovery keys (ASHA.RESTART_SINK_ON_STREAMING_TRANSITION,
     // ASHA.RESTART_SINK_MIN_PAUSE_SECONDS, AUDIO.ROUTING_RECONCILE_INTERVAL)
     // + the three dual-output keys (AUDIO.DUAL_BARRIER,
     // AUDIO.OUTPUT_VOLUME_MODE, AUDIO.OUTPUT_VOLUME_DEFAULT). The
     // earlier 699 pins predated the phase-80 additions.
-    assert_eq!(REGISTRY.options.len(), 708);
-    assert_eq!(REGISTRY.schema.len(), 708);
+    assert_eq!(REGISTRY.options.len(), 709);
+    assert_eq!(REGISTRY.schema.len(), 709);
 }
 
 #[test]
@@ -60,33 +61,35 @@ fn schema_and_pinned_change_class_cover_exactly_the_options() {
 }
 
 #[test]
-fn defaults_tree_is_37_sections_and_681_leaves() {
+fn defaults_tree_is_37_sections_and_701_leaves() {
     let sections = REGISTRY
         .defaults
         .as_object()
         .expect("defaults is a JSON object");
     // 37 sections: 36 + DELAYS (the delay master's own
-    // Section). 700 leaves: 691 + the three phase-80 recovery keys
-    // + the three dual-output keys (AUDIO +3).
+    // Section). 701 leaves: 691 + the three phase-80 recovery keys
+    // + the three dual-output keys (AUDIO +3) + AUDIO.COMBINER_
+    // TAKE_DEFAULT (the main-audio routing gate).
     assert_eq!(sections.len(), 37, "defaults section count");
     let leaves: usize = sections
         .values()
         .map(|v| v.as_object().map_or(1, |m| m.len()))
         .sum();
     assert_eq!(
-        leaves, 700,
-        "defaults leaf count (shallow: one per section entry) — APP.BLACKLIST gained its Python default; DELAYS.OFF, APP.FIRST_ATTMEPT and MONITOR.ENABLED were later additions; the ten routing/GUI keys came last"
+        leaves, 701,
+        "defaults leaf count (shallow: one per section entry) — APP.BLACKLIST gained its Python default; DELAYS.OFF, APP.FIRST_ATTMEPT and MONITOR.ENABLED were later additions; the routing/GUI keys and the main-audio routing gate came last"
     );
 }
 
 #[test]
 fn canonical_maps_689_registered_names_onto_685_targets() {
     // The 7 alias_ids collapse onto their targets: not a bijection.
-    // 705/698: 699/692 + the three phase-80 recovery keys and the
-    // three dual-output keys (each its own canonical target).
-    assert_eq!(REGISTRY.canonical.len(), 708);
+    // 709/702: 699/692 + the three phase-80 recovery keys, the three
+    // dual-output keys and the main-audio routing gate (each its own
+    // canonical target).
+    assert_eq!(REGISTRY.canonical.len(), 709);
     let targets: HashSet<&str> = REGISTRY.canonical.values().map(|v| v.as_str()).collect();
-    assert_eq!(targets.len(), 701);
+    assert_eq!(targets.len(), 702);
     assert_eq!(REGISTRY.alias_ids.len(), 7);
     // The canonical keyset is exactly the registered options.
     let keys: HashSet<&str> = REGISTRY.options.iter().map(|o| o.key.as_str()).collect();
