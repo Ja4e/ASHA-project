@@ -50,7 +50,6 @@ fn sliders_write_per_side_and_control_and_coalesce() {
         return;
     }
     let stream = recorder();
-    let output: Arc<Mutex<Vec<(String, i64)>>> = Arc::new(Mutex::new(Vec::new()));
     let mic = recorder();
     // A short window so the coalescing check is quick; the discipline
     // is the same as the production 500 ms.
@@ -81,15 +80,10 @@ fn sliders_write_per_side_and_control_and_coalesce() {
                     mic.lock().unwrap().push((tag.to_owned(), value));
                 })
             },
-            set_output_volume: {
-                let output = Arc::clone(&output);
-                Arc::new(move |value| {
-                    output.lock().unwrap().push(("output".to_owned(), value));
-                })
-            },
         }),
         combiner: None,
         volume_throttle_ms: THROTTLE_MS,
+        session: None,
     });
 
     assert!(host.open(), "the window opened");
@@ -162,42 +156,10 @@ fn sliders_write_per_side_and_control_and_coalesce() {
         "a microphone value clamps to 255"
     );
 
-    // The combined OUTPUT slider: the third volume domain — its
-    // writes carry the percent (0..100) and never touch the stream or
-    // microphone channels above.
-    let stream_len = stream.lock().unwrap().len();
-    let mic_len = mic.lock().unwrap().len();
-    host.set_output_volume(50);
-    assert!(
-        wait_for(2_000, || output.lock().unwrap().len() == 1),
-        "the output slider writes through the same throttle"
-    );
-    assert_eq!(
-        output.lock().unwrap().last().cloned(),
-        Some(("output".to_owned(), 50))
-    );
-    assert_eq!(
-        stream.lock().unwrap().len(),
-        stream_len,
-        "an output write never becomes a stream-volume write"
-    );
-    assert_eq!(
-        mic.lock().unwrap().len(),
-        mic_len,
-        "an output write never becomes a microphone write"
-    );
-    // A burst coalesces like the device sliders (the LAST value wins).
-    host.set_output_volume(60);
-    host.set_output_volume(70);
-    std::thread::sleep(Duration::from_millis(THROTTLE_MS * 2));
-    assert!(
-        wait_for(2_000, || output.lock().unwrap().len() == 2),
-        "the coalesced output write lands"
-    );
-    assert_eq!(
-        output.lock().unwrap().last().cloned(),
-        Some(("output".to_owned(), 70))
-    );
+    // (The combined OUTPUT slider's domain — percent writes that
+    // never touch the stream/microphone channels — went with the
+    // slider; the remaining domains are the per-device GATT ones
+    // above.)
 
     // Closing the window stops the writes (the automation path finds
     // no sliders; a rebuild on reopen resets the throttles).

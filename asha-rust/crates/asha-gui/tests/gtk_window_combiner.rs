@@ -49,25 +49,33 @@ fn combiner_section_sits_on_top_and_every_control_is_live() {
         return;
     }
     let channel_log = log();
-    let sharing_log = log();
-    let count_log = log();
     let enable_log = log();
     let auto_log = log();
     let latencies = Arc::new(Mutex::new((34i64, 0i64)));
 
     let channel_rec = Arc::clone(&channel_log);
-    let sharing_rec = Arc::clone(&sharing_log);
-    let count_rec = Arc::clone(&count_log);
     let enable_rec = Arc::clone(&enable_log);
     let auto_rec = Arc::clone(&auto_log);
     let lat_for_get = Arc::clone(&latencies);
     let lat_for_apply = Arc::clone(&latencies);
-    let output_log = log();
-    let output_rec = Arc::clone(&output_log);
 
+    // The combiner section's per-side rows must show the devices'
+    // OWN aliases ("Left Aid" / "Right Aid"), never a generic
+    // "Device 1/2" — and the model feed is the live source.
+    let alias_feed = Arc::new(|| OriginalWindowModel {
+        left: asha_gui::OriginalDeviceModel {
+            alias: "Left Aid".to_owned(),
+            ..asha_gui::OriginalDeviceModel::default()
+        },
+        right: asha_gui::OriginalDeviceModel {
+            alias: "Right Aid".to_owned(),
+            ..asha_gui::OriginalDeviceModel::default()
+        },
+        ..OriginalWindowModel::default()
+    });
     let host = OriginalHost::new(OriginalHostConfig {
         title: "ASHA Manager".to_owned(),
-        model_feed: Arc::new(OriginalWindowModel::default),
+        model_feed: alias_feed,
         combiner: Some(CombinerActions {
             set_channel: Arc::new(move |side, mode| {
                 channel_rec.lock().unwrap().push(format!(
@@ -79,12 +87,8 @@ fn combiner_section_sits_on_top_and_every_control_is_live() {
                     mode.as_str()
                 ));
             }),
-            set_sharing: Arc::new(move |on| {
-                sharing_rec.lock().unwrap().push(format!("sharing({on})"));
-            }),
-            set_sharing_count: Arc::new(move |n| {
-                count_rec.lock().unwrap().push(format!("count({n})"));
-            }),
+            set_target: Arc::new(|_, _| {}),
+            save_targets: Arc::new(|| {}),
             set_enabled: Arc::new(move |on| {
                 enable_rec.lock().unwrap().push(format!("enabled({on})"));
             }),
@@ -114,19 +118,21 @@ fn combiner_section_sits_on_top_and_every_control_is_live() {
         volume: Some(VolumeActions {
             set_stream_volume: Arc::new(|_, _| {}),
             set_microphone_volume: Arc::new(|_, _| {}),
-            set_output_volume: Arc::new(move |v| {
-                output_rec.lock().unwrap().push(format!("output({v})"));
-            }),
         }),
         volume_throttle_ms: 500,
+        session: None,
     });
 
     assert!(host.open(), "the window opened");
-    // No combiner in the default model: no channel packs, the output
-    // slider stays writable.
+    // The section is present even while the combiner is DISABLED (the
+    // toggle stays reachable); the default model's channel selection
+    // is the section's default pack.
     let snap = host.snapshot_sliders().expect("the widget state");
-    assert_eq!(snap.chan1, None, "no section without combiner_enabled");
-    assert!(snap.output_sensitive, "the output slider is writable");
+    assert_eq!(
+        snap.combiner_enabled,
+        Some(false),
+        "the section is present with the toggle unchecked"
+    );
 
     // ---- The section appears ABOVE the volume controls with the
     // configured selections; every button is live.
@@ -134,7 +140,6 @@ fn combiner_section_sits_on_top_and_every_control_is_live() {
         combiner_enabled: true,
         chan1: ChannelMode::LeftOnly,
         chan2: ChannelMode::RightOnly,
-        output_read_only: true,
         ..OriginalWindowModel::default()
     });
     assert!(
@@ -146,51 +151,21 @@ fn combiner_section_sits_on_top_and_every_control_is_live() {
     let snap = host.snapshot_sliders().expect("the section state");
     assert_eq!(snap.chan1, Some(ChannelMode::LeftOnly));
     assert_eq!(snap.chan2, Some(ChannelMode::RightOnly));
-    // system mode: the slider is a read-only display.
-    assert!(!snap.output_sensitive, "the output slider is read-only");
     // (The channel buttons' WRITE channel is proven by the recorder
     // wiring below — the pack's exclusive group semantics are the
     // snapshot's `chan1`/`chan2`, verified above.)
 
-    // ---- The slider stays draggable across refreshes: a
-    // non-structural refresh updates the LIVE scale in place (no
-    // widget is destroyed mid-drag) and NEVER fires the write
-    // channel itself (a programmatic set is guarded); the automation
-    // path — the same value-changed route a real drag takes — still
-    // writes through the LIVE scale afterwards.
-    host.refresh(OriginalWindowModel {
-        combiner_enabled: true,
-        output_volume_percent: Some(40),
-        output_read_only: false,
-        ..OriginalWindowModel::default()
-    });
-    assert!(
-        wait_for(2_000, || host
-            .snapshot_sliders()
-            .is_some_and(|s| s.output == 40)),
-        "the in-place refresh updated the slider's value"
-    );
-    assert!(
-        output_log.lock().unwrap().is_empty(),
-        "a programmatic refresh never writes: {:?}",
-        output_log.lock().unwrap()
-    );
-    // The synthetic drag (the automation path = the value-changed
-    // signal a pointer drag emits): the LIVE scale must still be
-    // wired — this is exactly what a full rebuild broke.
-    host.set_output_volume(60);
-    assert!(
-        wait_for(2_000, || output_log
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|c| c == "output(60)")),
-        "the LIVE slider still writes after a refresh: {:?}",
-        output_log.lock().unwrap()
-    );
+    // ---- (The former output-slider draggability block — the
+    // in-place refresh, the no-write guard, the synthetic drag
+    // through the LIVE scale — went with the slider; the DEVICE
+    // sliders' equivalent contract lives in
+    // gtk_window_original_volume.rs.)
 
-    // ---- Disabling the combiner removes the section (a LIVE toggle;
-    // the volume controls remain).
+    // ---- Disabling the combiner KEEPS the section: the Enabled
+    // toggle stays reachable (the user turns the combined output
+    // back on without a restart); the channel packs remain (only
+    // the toggle's checked state flips) and the volume controls
+    // stay available.
     host.refresh(OriginalWindowModel {
         combiner_enabled: false,
         ..OriginalWindowModel::default()
@@ -198,12 +173,21 @@ fn combiner_section_sits_on_top_and_every_control_is_live() {
     assert!(
         wait_for(2_000, || host
             .snapshot_sliders()
-            .is_some_and(|s| s.chan1.is_none())),
-        "the section disappeared"
+            .is_some_and(
+                |s| s.chan1.is_some() && s.combiner_enabled == Some(false)
+            )),
+        "the section stayed and the enable toggle unchecked"
     );
+    // Re-enabling flips the toggle back (a live on/off cycle).
+    host.refresh(OriginalWindowModel {
+        combiner_enabled: true,
+        ..OriginalWindowModel::default()
+    });
     assert!(
-        host.snapshot_sliders().is_some_and(|s| s.output_sensitive),
-        "the volume controls remain available"
+        wait_for(2_000, || host
+            .snapshot_sliders()
+            .is_some_and(|s| s.combiner_enabled == Some(true))),
+        "the enable toggle re-checked"
     );
 
     let _ = channel_log; // the write channel recorder (wired above)

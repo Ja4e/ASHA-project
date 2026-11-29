@@ -248,6 +248,9 @@ struct ScriptedRunner {
     visible_sinks: Vec<String>,
     /// Module names whose load-module must fail.
     fail_module: Option<String>,
+    /// The reply to get-default-sink (None = empty output: no prior
+    /// default is remembered, no restore is attempted).
+    default_sink: Option<String>,
 }
 
 impl ScriptedRunner {
@@ -280,6 +283,9 @@ impl PactlRunner for ScriptedRunner {
         }
         if line.starts_with("get-sink-volume") {
             return "Volume: front-left: 65536 / 100% / -0.00 dB".into();
+        }
+        if line.starts_with("get-default-sink") {
+            return self.default_sink.clone().unwrap_or_default();
         }
         String::new()
     }
@@ -321,6 +327,109 @@ fn a_full_start_creates_the_documented_topology() {
     assert_eq!(comb.bookkeeping.module_ids.len(), 3);
     assert_eq!(comb.bookkeeping.loopback_ids.len(), 2);
     assert!(comb.health().combined_sink_loaded);
+}
+
+#[test]
+fn main_audio_routes_through_the_combiner_and_the_exit_restores_it() {
+    // The MAIN AUDIO routing: a successful start remembers the PRIOR
+    // default (get-default-sink), moves the default to the combined
+    // sink, and stop RESTORES the remembered prior — the session's
+    // default never points at an unloaded sink after the combiner
+    // goes away. The loopback's source (the null sink) opens at 0%
+    // (the attach state) and reaches 100% when the side routes; the
+    // loopback TARGET (the user's device) is never volume-written.
+    let mut runner = ScriptedRunner {
+        default_sink: Some("alsa_output.pci-0000_00_1f.3".into()),
+        ..ScriptedRunner::with_targets(&["asha_sink", "bt_sink"])
+    };
+    let mut comb = combiner();
+    assert_eq!(
+        comb.start(&mut backend(&mut runner), 1.0, 0.01, |_| {}),
+        StartOutcome::Running
+    );
+    // The loopback source policy: 0 at the null's creation, 100 once
+    // the loopback exists (the side is routed).
+    let volumes: Vec<&String> = runner
+        .commands
+        .iter()
+        .filter(|c| c.starts_with("set-sink-volume"))
+        .collect();
+    assert_eq!(
+        volumes,
+        vec![
+            &"set-sink-volume asha_null 0%".to_string(),
+            &"set-sink-volume bt_null 0%".to_string(),
+            &"set-sink-volume asha_null 100%".to_string(),
+            &"set-sink-volume bt_null 100%".to_string(),
+        ],
+        "the loopback source: silent while attaching, open when routed: {volumes:?}"
+    );
+    // The take: the prior default is READ once, then the combined
+    // sink becomes the default.
+    let defaults: Vec<&String> = runner
+        .commands
+        .iter()
+        .filter(|c| c.starts_with("set-default-sink"))
+        .collect();
+    assert_eq!(
+        defaults,
+        vec![&"set-default-sink combined_asha".to_string()]
+    );
+
+    comb.stop(&mut backend(&mut runner));
+    // The restore: the LAST set-default-sink returns the session's
+    // own sink (BEFORE the modules unload).
+    let defaults: Vec<&String> = runner
+        .commands
+        .iter()
+        .filter(|c| c.starts_with("set-default-sink"))
+        .collect();
+    assert_eq!(
+        defaults.last().copied(),
+        Some(&"set-default-sink alsa_output.pci-0000_00_1f.3".to_string()),
+        "stop restores the remembered prior default: {defaults:?}"
+    );
+    // And the last routing action is an unload.
+    let routing: Vec<&String> = runner
+        .commands
+        .iter()
+        .filter(|c| c.starts_with("load-module") || c.starts_with("unload-module"))
+        .collect();
+    assert!(
+        routing
+            .last()
+            .is_some_and(|c| c.starts_with("unload-module")),
+        "the modules unloaded after the restore: {routing:?}"
+    );
+    // The DEVICE sinks (the loopback targets) were never written.
+    assert!(
+        !runner
+            .commands
+            .iter()
+            .any(|c| c.starts_with("set-sink-volume asha_sink")
+                || c.starts_with("set-sink-volume bt_sink")),
+        "the user's output devices were never volume-written"
+    );
+}
+
+#[test]
+fn take_default_can_be_disabled_by_the_topology() {
+    // AUDIO.COMBINER_TAKE_DEFAULT=false: the combiner runs WITHOUT
+    // touching the session's default sink at all.
+    let mut runner = ScriptedRunner::with_targets(&["asha_sink", "bt_sink"]);
+    let mut comb = combiner();
+    comb.set_take_default(false);
+    assert_eq!(
+        comb.start(&mut backend(&mut runner), 1.0, 0.01, |_| {}),
+        StartOutcome::Running
+    );
+    assert!(
+        !runner
+            .commands
+            .iter()
+            .any(|c| c.starts_with("set-default-sink")),
+        "the default sink was never taken"
+    );
 }
 
 #[test]

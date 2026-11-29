@@ -67,6 +67,306 @@ impl LatencyPersistenceSettings {
     }
 }
 
+/// The channel-selection persistence settings: where the file lives
+/// and whether the advisory lock beside it is taken
+/// (`APP.CONFIG_PATH` / `PERSIST.CONFIG_LOCK`).
+#[derive(Clone)]
+pub struct ChannelPersistenceSettings {
+    pub config_path: String,
+    pub config_lock: bool,
+}
+
+impl ChannelPersistenceSettings {
+    pub fn from_resolver(resolver: &asha_config::ConfigResolver) -> Self {
+        let get = |key: &str, hint| resolver.get(key, hint, None, None, None);
+        ChannelPersistenceSettings {
+            config_path: crate::config::expanduser(
+                get("APP.CONFIG_PATH", asha_config::TypeHint::Str)
+                    .as_str()
+                    .unwrap_or("~/.config/asha_manager/config.json"),
+            ),
+            config_lock: get("PERSIST.CONFIG_LOCK", asha_config::TypeHint::Bool)
+                .as_bool()
+                .unwrap_or(true),
+        }
+    }
+}
+
+/// Persist `AUDIO.CHAN1`/`AUDIO.CHAN2` (the `both`/`left`/`right`
+/// spellings) in ONE atomic write, so a torn pair can never appear.
+/// Follows `save_latencies_to_config` byte for byte: the exclusive
+/// advisory lock beside the real file, the fresh-or-untouched file
+/// contract, the canonical write, the same-directory temp file with
+/// the original's permissions, fsync, the atomic rename and the
+/// directory fsync. Returns `Ok(true)` when written.
+/// The target-persistence twin of [`ChannelPersistenceSettings`]: the
+/// config file location + the advisory lock beside it.
+pub struct TargetPersistenceSettings {
+    pub config_path: String,
+    pub config_lock: bool,
+}
+
+impl TargetPersistenceSettings {
+    pub fn from_resolver(resolver: &asha_config::ConfigResolver) -> Self {
+        let get = |key: &str, hint| resolver.get(key, hint, None, None, None);
+        TargetPersistenceSettings {
+            config_path: crate::config::expanduser(
+                get("APP.CONFIG_PATH", asha_config::TypeHint::Str)
+                    .as_str()
+                    .unwrap_or("~/.config/asha_manager/config.json"),
+            ),
+            config_lock: get("PERSIST.CONFIG_LOCK", asha_config::TypeHint::Bool)
+                .as_bool()
+                .unwrap_or(true),
+        }
+    }
+}
+
+/// Save the GUI's per-side DEVICE PICKS to the configuration file.
+/// UNCONDITIONAL by design: an explicit Save button press writes
+/// `AUDIO.TARGET1` / `AUDIO.TARGET2` (as exact-name selectors,
+/// `*_MODE=name`) whatever the latency/channel persistence settings
+/// say — the user asked for the file, not for a policy.
+pub fn save_targets_to_config(
+    settings: &TargetPersistenceSettings,
+    logger: &Logger,
+    target1: &str,
+    target2: &str,
+) -> Result<bool, String> {
+    let config_path = real_path(&settings.config_path);
+    let tmp_path = config_path.with_extension("json.tmp");
+    let lock_path = config_path.with_extension("json.lock");
+    if let Some(dir) = config_path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let mut lock_file = if settings.config_lock {
+        fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+            .ok()
+    } else {
+        None
+    };
+    if let Some(f) = lock_file.as_mut() {
+        let _ = fs2_lock(f);
+    }
+    let result = (|| -> Result<bool, String> {
+        let raw = match fs::read_to_string(&config_path) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(format!("Failed to save config: {e}")),
+        };
+        let mut cfg: Value = if raw.trim().is_empty() {
+            json!({})
+        } else {
+            match serde_json::from_str(&raw) {
+                Ok(v) => v,
+                Err(e) => {
+                    logger.error(&format!(
+                        "Config {} is not valid JSON ({}); targets not saved, file left unchanged",
+                        config_path.display(),
+                        e
+                    ));
+                    return Ok(false);
+                }
+            }
+        };
+        let Some(obj) = cfg.as_object_mut() else {
+            logger.error(&format!(
+                "Config {} is not an object / AUDIO is not an object; file left unchanged",
+                config_path.display()
+            ));
+            return Ok(false);
+        };
+        if obj.get("AUDIO").map(|a| !a.is_object()).unwrap_or(false) {
+            logger.error(&format!(
+                "Config {} is not an object / AUDIO is not an object; file left unchanged",
+                config_path.display()
+            ));
+            return Ok(false);
+        }
+        obj.entry("AUDIO".to_string())
+            .or_insert_with(|| Value::Object(Map::new()));
+
+        // The canonical hierarchical path (AUDIO.ROUTING.TARGET*) wins;
+        // the legacy flat AUDIO.TARGET* spellings are removed in the
+        // same atomic write so neither can shadow the saved value.
+        write_canonical_str(obj, "AUDIO.ROUTING.TARGET1", target1);
+        write_canonical_str(obj, "AUDIO.ROUTING.TARGET2", target2);
+        write_canonical_str(obj, "AUDIO.ROUTING.TARGET1_MODE", "name");
+        write_canonical_str(obj, "AUDIO.ROUTING.TARGET2_MODE", "name");
+        if let Some(audio) = obj.get_mut("AUDIO").and_then(Value::as_object_mut) {
+            audio.remove("TARGET1");
+            audio.remove("TARGET2");
+            audio.remove("TARGET1_MODE");
+            audio.remove("TARGET2_MODE");
+        }
+
+        // Preserve the existing file mode; write + fsync + replace.
+        let mode = fs::metadata(&config_path).map(|m| m.permissions()).ok();
+        let body = serde_json::to_string_pretty(&cfg).unwrap_or_default();
+        {
+            let mut f =
+                fs::File::create(&tmp_path).map_err(|e| format!("Failed to save config: {e}"))?;
+            if let Some(p) = &mode {
+                let _ = crate::persistence::fs_compat::set_permissions(&f, p);
+            }
+            f.write_all(body.as_bytes())
+                .and_then(|_| f.sync_all())
+                .map_err(|e| format!("Failed to save config: {e}"))?;
+        }
+        fs::rename(&tmp_path, &config_path).map_err(|e| format!("Failed to save config: {e}"))?;
+        if let Some(dir) = config_path.parent() {
+            let _ = crate::persistence::fs_compat::fsync_dir(dir);
+        }
+        logger.info(&format!(
+            "Config saved: target1={target1}, target2={target2} (exact-name selectors)"
+        ));
+        Ok(true)
+    })();
+    if let Some(f) = lock_file.as_mut() {
+        let _ = fs2_unlock(f);
+    }
+    result
+}
+
+pub fn save_channels_to_config(
+    settings: &ChannelPersistenceSettings,
+    logger: &Logger,
+    chan1: &str,
+    chan2: &str,
+) -> Result<bool, String> {
+    let config_path = real_path(&settings.config_path);
+    let tmp_path = config_path.with_extension("json.tmp");
+    let lock_path = config_path.with_extension("json.lock");
+    if let Some(dir) = config_path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+
+    // The exclusive lock beside the real file (best effort: a
+    // missing advisory-lock partner never blocks the save).
+    let mut lock_file = if settings.config_lock {
+        fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+            .ok()
+    } else {
+        None
+    };
+    if let Some(f) = lock_file.as_mut() {
+        let _ = fs2_lock(f);
+    }
+
+    let result = (|| -> Result<bool, String> {
+        // Only a missing or empty file starts fresh; invalid JSON or a
+        // non-object AUDIO section leaves the file untouched.
+        let raw = match fs::read_to_string(&config_path) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(format!("Failed to save config: {e}")),
+        };
+        let mut cfg: Value = if raw.trim().is_empty() {
+            json!({})
+        } else {
+            match serde_json::from_str(&raw) {
+                Ok(v) => v,
+                Err(e) => {
+                    logger.error(&format!(
+                        "Config {} is not valid JSON ({}); channels not saved, file left unchanged",
+                        config_path.display(),
+                        e
+                    ));
+                    return Ok(false);
+                }
+            }
+        };
+        let Some(obj) = cfg.as_object_mut() else {
+            logger.error(&format!(
+                "Config {} is not an object / AUDIO is not an object; file left unchanged",
+                config_path.display()
+            ));
+            return Ok(false);
+        };
+        if obj.get("AUDIO").map(|a| !a.is_object()).unwrap_or(false) {
+            logger.error(&format!(
+                "Config {} is not an object / AUDIO is not an object; file left unchanged",
+                config_path.display()
+            ));
+            return Ok(false);
+        }
+        obj.entry("AUDIO".to_string())
+            .or_insert_with(|| Value::Object(Map::new()));
+
+        // The canonical hierarchical path (AUDIO.ROUTING.CHAN1/CHAN2)
+        // wins; the legacy flat AUDIO.CHAN1/CHAN2 spelling and the
+        // legacy AUDIO.CHANNEL.CHAN1/CHAN2 location are removed in the
+        // same atomic write so neither can ever shadow the saved
+        // value.
+        write_canonical_str(obj, "AUDIO.ROUTING.CHAN1", chan1);
+        write_canonical_str(obj, "AUDIO.ROUTING.CHAN2", chan2);
+        if let Some(audio) = obj.get_mut("AUDIO").and_then(Value::as_object_mut) {
+            audio.remove("CHAN1");
+            audio.remove("CHAN2");
+            // The legacy hierarchical location is removed outright (an
+            // empty or malformed CHANNEL section included).
+            audio.remove("CHANNEL");
+        }
+
+        // Preserve the existing file mode; write + fsync + replace.
+        let mode = fs::metadata(&config_path).map(|m| m.permissions()).ok();
+        let body = serde_json::to_string_pretty(&cfg).unwrap_or_default();
+        {
+            let mut f =
+                fs::File::create(&tmp_path).map_err(|e| format!("Failed to save config: {e}"))?;
+            if let Some(p) = &mode {
+                let _ = crate::persistence::fs_compat::set_permissions(&f, p);
+            }
+            f.write_all(body.as_bytes())
+                .and_then(|_| f.sync_all())
+                .map_err(|e| format!("Failed to save config: {e}"))?;
+        }
+        fs::rename(&tmp_path, &config_path).map_err(|e| format!("Failed to save config: {e}"))?;
+        if let Some(dir) = config_path.parent() {
+            let _ = crate::persistence::fs_compat::fsync_dir(dir);
+        }
+        logger.info(&format!("Config saved: chan1={chan1}, chan2={chan2}"));
+        Ok(true)
+    })();
+
+    if let Some(f) = lock_file.as_mut() {
+        let _ = fs2_unlock(f);
+    }
+    // The lock file itself STAYS: an flock anchor must be a stable
+    // path (removing it after unlocking lets a later opener lock a
+    // fresh inode while a waiter still holds the deleted one — no
+    // mutual exclusion at all). It is not a write artifact; the temp
+    // file is the one that must never linger.
+    result
+}
+
+/// The string-valued twin of [`write_canonical`]: the canonical
+/// hierarchical document path (`AUDIO.CHAN1` stays flat — one
+/// `AUDIO` object with a `CHAN1` key, exactly the loader's canonical
+/// spelling).
+fn write_canonical_str(cfg: &mut Map<String, Value>, key: &str, value: &str) {
+    let parts: Vec<&str> = key.split('.').collect();
+    let mut node = cfg;
+    for part in &parts[..parts.len() - 1] {
+        let entry = node
+            .entry(part.to_string())
+            .or_insert_with(|| Value::Object(Map::new()));
+        if !entry.is_object() {
+            *entry = Value::Object(Map::new());
+        }
+        node = entry.as_object_mut().unwrap();
+    }
+    node.insert(parts[parts.len() - 1].to_string(), json!(value));
+}
+
 pub fn valid_latency(v: &Value) -> bool {
     v.as_i64()
         .is_some_and(|n| (LATENCY_MIN..=LATENCY_MAX).contains(&n))
@@ -563,6 +863,169 @@ mod tests {
         }
     }
 
+    fn channel_settings(path: &str) -> ChannelPersistenceSettings {
+        ChannelPersistenceSettings {
+            config_path: path.to_string(),
+            config_lock: true,
+        }
+    }
+
+    #[test]
+    fn channel_save_writes_both_keys_and_keeps_unrelated_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let logger = Logger::new("TEST");
+        // A user file with unrelated sections and keys.
+        std::fs::write(
+            &path,
+            r#"{
+  "AUDIO": {
+    "LAT1": 34,
+    "SINK1": "asha_null"
+  },
+  "BLUETOOTH": {
+    "DEVICES": "LeftAid RightAid"
+  }
+}"#,
+        )
+        .unwrap();
+        let p = path.to_str().unwrap();
+        assert_eq!(
+            save_channels_to_config(&channel_settings(p), &logger, "left", "right"),
+            Ok(true)
+        );
+        let body: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(body["AUDIO"]["ROUTING"]["CHAN1"], json!("left"));
+        assert_eq!(body["AUDIO"]["ROUTING"]["CHAN2"], json!("right"));
+        // The legacy flat spelling never survives to shadow it.
+        assert!(body["AUDIO"].get("CHAN1").is_none());
+        // The unrelated values survive.
+        assert_eq!(body["AUDIO"]["LAT1"], json!(34));
+        assert_eq!(body["AUDIO"]["SINK1"], json!("asha_null"));
+        assert_eq!(body["BLUETOOTH"]["DEVICES"], json!("LeftAid RightAid"));
+        // No TEMP artifacts are left behind; the lock file is the
+        // persistent flock anchor (a stable path, by design).
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n != "config.json" && n != "config.json.lock")
+            .collect();
+        assert!(leftovers.is_empty(), "leftover files: {leftovers:?}");
+        assert!(
+            std::path::Path::new(&format!("{}/config.json.lock", dir.path().display())).exists()
+        );
+    }
+
+    #[test]
+    fn channel_save_removes_a_legacy_hierarchical_spelling() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let logger = Logger::new("TEST");
+        std::fs::write(&path, r#"{"AUDIO": {"CHANNEL": {"CHAN1": "left"}}}"#).unwrap();
+        let p = path.to_str().unwrap();
+        assert_eq!(
+            save_channels_to_config(&channel_settings(p), &logger, "both", "both"),
+            Ok(true)
+        );
+        let body: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        // Both legacy locations are gone (they could never shadow the
+        // saved canonical spelling); the canonical pair stands.
+        assert!(body["AUDIO"].get("CHANNEL").is_none());
+        assert!(body["AUDIO"].get("CHAN1").is_none());
+        assert_eq!(body["AUDIO"]["ROUTING"]["CHAN1"], json!("both"));
+    }
+
+    #[test]
+    fn channel_save_preserves_file_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let logger = Logger::new("TEST");
+        std::fs::write(&path, "{}").unwrap();
+        let mode = 0o600;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        let p = path.to_str().unwrap();
+        assert_eq!(
+            save_channels_to_config(&channel_settings(p), &logger, "left", "both"),
+            Ok(true)
+        );
+        let got = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(got, mode, "the original permissions survive the replace");
+    }
+
+    #[test]
+    fn channel_save_creates_a_fresh_file_when_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let logger = Logger::new("TEST");
+        let p = path.to_str().unwrap();
+        assert_eq!(
+            save_channels_to_config(&channel_settings(p), &logger, "left", "right"),
+            Ok(true)
+        );
+        let body: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(body["AUDIO"]["ROUTING"]["CHAN1"], json!("left"));
+    }
+
+    #[test]
+    fn channel_save_leaves_an_invalid_file_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let logger = Logger::new("TEST");
+        std::fs::write(&path, "not json at all").unwrap();
+        let p = path.to_str().unwrap();
+        assert_eq!(
+            save_channels_to_config(&channel_settings(p), &logger, "left", "right"),
+            Ok(false)
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "not json at all",
+            "the invalid file is never rewritten"
+        );
+    }
+
+    #[test]
+    fn concurrent_channel_saves_cannot_corrupt_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(&path, r#"{"AUDIO": {}}"#).unwrap();
+        // Both sides flip concurrently (the advisory lock + the atomic
+        // rename keep the file a valid JSON object carrying the final
+        // pair — never a torn or interleaved document).
+        let left = std::thread::spawn({
+            let path = path.clone();
+            move || {
+                for mode in ["both", "left", "both", "left"] {
+                    assert_eq!(
+                        save_channels_to_config(
+                            &channel_settings(path.to_str().unwrap()),
+                            &Logger::new("TEST"),
+                            mode,
+                            "right"
+                        ),
+                        Ok(true)
+                    );
+                }
+            }
+        });
+        for mode in ["both", "right", "both", "right"] {
+            assert_eq!(
+                save_channels_to_config(
+                    &channel_settings(path.to_str().unwrap()),
+                    &Logger::new("TEST"),
+                    "left",
+                    mode
+                ),
+                Ok(true)
+            );
+        }
+        left.join().unwrap();
+        let body: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap())
+            .expect("the file stays valid JSON under concurrent saves");
+        assert!(body["AUDIO"]["ROUTING"]["CHAN1"].is_string());
+        assert!(body["AUDIO"]["ROUTING"]["CHAN2"].is_string());
+    }
     #[test]
     fn volume_round_trip_and_update() {
         let dir = tempfile::tempdir().unwrap();

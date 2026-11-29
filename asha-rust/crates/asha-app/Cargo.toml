@@ -12,9 +12,12 @@ path = "src/main.rs"
 
 [features]
 # The GTK4 GUI (needs the GTK4 development libraries to BUILD; the
-# headless runtime is `--no-default-features`).
+# headless runtime is `--no-default-features`). The asha-gui
+# dependency itself stays non-optional (model-only, no system
+# libraries): the window MODEL feed (gui_original) is pure logic and
+# stays compiled + tested headless; only the widget layer needs gtk.
 default = ["gui"]
-gui = ["dep:asha-gui"]
+gui = ["asha-gui/gtk"]
 # The native PipeWire routing backend — enables
 # asha-audio's native backend (links the system libpipewire-0.3
 # through the same vendored `pipewire` crate asha-sink uses). Off by
@@ -23,7 +26,7 @@ gui = ["dep:asha-gui"]
 pipewire = ["asha-audio/pipewire"]
 
 [dependencies]
-asha-gui = { path = "../asha-gui", optional = true }
+asha-gui = { path = "../asha-gui", default-features = false }
 asha-core = { path = "../asha-core" }
 asha-config = { path = "../asha-config" }
 asha-bluetooth = { path = "../asha-bluetooth" }

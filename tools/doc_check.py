@@ -90,6 +90,9 @@ FOREIGN_FLAGS = frozenset({
     '--section-key', '--no-section-key', '--section-option', '--no-section-option',
     '--option', '--example', '--flag', '--no-flag',
     '--buffer', '--buffer_algorithm', '--phy2m', '--timeout', '--volume',
+    '--silence_hold',  # the ASHA sink process's own argument
+    '--user',          # systemctl --user (the pipewire restart procedure)
+    '--bins',          # cargo build --bins (the build commands in the reports)
     '--system', '--print-reply', '--no-ask-password',
     '--short', '--stat', '--oneline', '--hard',   # git, quoted in AGENTS.md and docs/
     '--delete', '--exclude',   # rsync, quoted in docs/vendored_sink_source.md

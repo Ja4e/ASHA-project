@@ -1429,6 +1429,79 @@ mod tests {
         );
     }
 
+    /// ASHA.SILENCE_HOLD_SECONDS=0 with ASHA_CONTROL.STOP_MIN_PAUSE
+    /// _SECONDS=0: the effective window is 0 — the pause-driven stop
+    /// dispatches IMMEDIATELY (Job::StopAll, no deferred wait). The
+    /// zero value is the sink-side legacy immediate stop's manager
+    /// counterpart; it is NOT "unset" (that would fall back to the
+    /// registry's 30 s hold and defer the stop past the window).
+    #[test]
+    fn zero_silence_hold_with_a_zero_min_pause_stops_immediately() {
+        let writer = Arc::new(TestWriter(std::sync::Mutex::new(Vec::new())));
+        let e = clamped_engine(writer.clone(), 0.0, 0.0, false);
+        e.on_stream_state("STREAMING");
+        e.on_stream_state("PAUSED"); // and it STAYS paused
+                                     // No 30 s window, no 0.3 s deferral: the stop lands promptly.
+        std::thread::sleep(Duration::from_millis(300));
+        let writes = writer.0.lock().unwrap().clone();
+        assert!(
+            writes
+                .iter()
+                .any(|(mac, p)| mac == "AA" && p.as_slice() == [2]),
+            "the zero window dispatches the stop immediately: {writes:?}"
+        );
+        // And it stays exactly one stop.
+        std::thread::sleep(Duration::from_millis(300));
+        let writes = writer.0.lock().unwrap().clone();
+        assert_eq!(
+            writes.iter().filter(|(_, p)| p.as_slice() == [2]).count(),
+            1,
+            "one immediate stop, no follow-ups: {writes:?}"
+        );
+    }
+
+    /// Repeated PAUSED reports coalesce: the desired action is a
+    /// single stop, one deferred job, ONE write — repeated reports
+    /// (flickers, duplicate reader lines) never stack stops.
+    #[test]
+    fn repeated_pause_reports_coalesce_into_one_stop() {
+        let writer = Arc::new(TestWriter(std::sync::Mutex::new(Vec::new())));
+        let e = engine(writer.clone(), 0.3);
+        e.on_stream_state("STREAMING");
+        e.on_stream_state("PAUSED");
+        e.on_stream_state("PAUSED");
+        e.on_stream_state("PAUSED"); // and it STAYS paused
+        std::thread::sleep(Duration::from_millis(1500));
+        let writes = writer.0.lock().unwrap().clone();
+        assert_eq!(
+            writes.iter().filter(|(_, p)| p.as_slice() == [2]).count(),
+            1,
+            "repeated PAUSED reports arm exactly one stop: {writes:?}"
+        );
+    }
+
+    /// Shutdown with a pending deferred stop: the stop flag and the
+    /// shutdown state cancel the deferred wait — no stop is written
+    /// for a stream the process is tearing down (no stale timer, no
+    /// late write on a dead session).
+    #[test]
+    fn shutdown_cancels_a_pending_deferred_stop() {
+        let writer = Arc::new(TestWriter(std::sync::Mutex::new(Vec::new())));
+        let e = engine(writer.clone(), 0.3);
+        e.on_stream_state("STREAMING");
+        e.on_stream_state("PAUSED"); // arms the deferred stop
+                                     // Let the worker pick the job up and enter its hold.
+        std::thread::sleep(Duration::from_millis(50));
+        e.shutdown();
+        // Well past the configured 0.3 s window.
+        std::thread::sleep(Duration::from_millis(800));
+        let writes = writer.0.lock().unwrap().clone();
+        assert!(
+            !writes.iter().any(|(_, p)| p.as_slice() == [2]),
+            "a shutdown session must never dispatch the deferred stop: {writes:?}"
+        );
+    }
+
     ///: the no-stream invariants. A stop only answers a live
     /// PAUSED report; a start only answers a live STREAMING report.
     /// Directly dispatched jobs with the opposite observed state must

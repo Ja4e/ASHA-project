@@ -49,6 +49,11 @@ pub mod config;
 pub mod control;
 pub mod device;
 pub mod gate;
+// The pause-hold policy (ASHA.SILENCE_HOLD_SECONDS / _FOREVER): pure
+// Buffer-boundary logic, deliberately OUTSIDE the `pipewire` feature
+// so its contract stays compilable and testable without libpipewire
+// (pw.rs's PAUSED arm calls into it).
+pub mod pause_hold;
 #[cfg(feature = "pipewire")]
 pub mod pw;
 pub mod side;

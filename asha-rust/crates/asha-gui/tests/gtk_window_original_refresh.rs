@@ -63,10 +63,10 @@ fn host_with(cell: &ModelCell) -> OriginalHost {
         volume: Some(VolumeActions {
             set_stream_volume: Arc::new(|_, _| {}),
             set_microphone_volume: Arc::new(|_, _| {}),
-            set_output_volume: Arc::new(|_| {}),
         }),
         combiner: None,
         volume_throttle_ms: 500,
+        session: None,
     })
 }
 
@@ -85,7 +85,6 @@ fn connected_model() -> OriginalWindowModel {
             last_error: None,
         },
         right: OriginalDeviceModel::blank(),
-        output_volume_percent: Some(75),
         device_seen: true,
         ..OriginalWindowModel::default()
     }
@@ -140,14 +139,9 @@ fn widgets_show_the_fed_model_through_the_whole_device_lifecycle() {
         .snapshot_sliders()
         .expect("the widget state read completed");
     assert_eq!(snapshot.left, expected_left_state());
-    assert_eq!(
-        snapshot.output, 75,
-        "the output slider shows the applied percent"
-    );
-    assert!(
-        snapshot.output_draws_value,
-        "the output scale draws its value"
-    );
+    // (The Output slider's initialization and value assertions went
+    // with the slider: the window's physical-output row no longer
+    // exists.)
     // The blank right side: the C++ null-device state (volume -128,
     // mic 0) with the explicit "—" unavailable battery/RSSI.
     assert_eq!(
@@ -165,14 +159,13 @@ fn widgets_show_the_fed_model_through_the_whole_device_lifecycle() {
     );
 
     // ---- 3. TELEMETRY UPDATED: the refresh path carries new RSSI,
-    // battery, volumes and output percent (the C++ update callback).
+    // battery, volumes (the C++ update callback).
     {
         let mut model = connected_model();
         model.left.battery = Some(64);
         model.left.rssi = Some(-71);
         model.left.stream_volume = Some(-22);
         model.left.mic_volume = Some(7);
-        model.output_volume_percent = Some(33);
         *cell.lock().unwrap() = model;
     }
     host.refresh_from_feed();
@@ -188,10 +181,6 @@ fn widgets_show_the_fed_model_through_the_whole_device_lifecycle() {
     assert_eq!(snapshot.left.rssi, "-71 dB");
     assert_eq!(snapshot.left.stream_volume, -22);
     assert_eq!(snapshot.left.mic_volume, 7);
-    assert_eq!(
-        snapshot.output, 33,
-        "the output slider follows the applied percent"
-    );
 
     // ---- 4. TELEMETRY UNAVAILABLE: "—" (never a stale value, never
     // a fabricated one).

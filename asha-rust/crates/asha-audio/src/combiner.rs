@@ -79,6 +79,9 @@ pub struct PactlProtocol {
     pub list_short_modules: Vec<String>,
     pub get_sink_volume: Vec<String>,
     pub set_sink_volume: Vec<String>,
+    /// The mute write verb (`set-sink-mute name 1|0`); empty disables
+    /// the legacy routing gate (the hold/release calls then refuse).
+    pub set_sink_mute: Vec<String>,
     pub get_default_sink: Vec<String>,
     pub set_default_sink: Vec<String>,
     pub volume_percent: String, // the regex source, kept as text
@@ -107,6 +110,7 @@ impl Default for PactlProtocol {
             list_short_modules: vec!["list".into(), "short".into(), "modules".into()],
             get_sink_volume: v("get-sink-volume"),
             set_sink_volume: v("set-sink-volume"),
+            set_sink_mute: v("set-sink-mute"),
             get_default_sink: vec!["get-default-sink".into()],
             set_default_sink: v("set-default-sink"),
             volume_percent: r"Volume:\s*front-left:\s*\d+\s*/\s*(\d+)".into(),
@@ -142,6 +146,11 @@ pub struct Topology {
     pub channel_map_left: String,
     pub channel_map_right: String,
     pub loopback_volume: String,
+    /// Whether the combiner ROUTES the main audio through itself:
+    /// a successful start moves the default sink to the combined
+    /// sink (remembering the prior default for the restore on
+    /// stop). `AUDIO.COMBINER_TAKE_DEFAULT`.
+    pub take_default: bool,
 }
 
 impl Default for Topology {
@@ -160,6 +169,7 @@ impl Default for Topology {
             channel_map_left: "front-left,front-left".into(),
             channel_map_right: "front-right,front-right".into(),
             loopback_volume: String::new(),
+            take_default: true,
         }
     }
 }
@@ -220,7 +230,6 @@ pub struct Sink {
     pub latency: i64,
     pub module_id: Option<String>,
     pub loopback_id: Option<String>,
-    orig_volume: Option<u32>,
 }
 
 impl Sink {
@@ -233,24 +242,6 @@ impl Sink {
             latency,
             module_id: None,
             loopback_id: None,
-            orig_volume: None,
-        }
-    }
-
-    fn save_original_volume(&mut self, backend: &mut dyn RoutingBackend) {
-        if self.orig_volume.is_some() {
-            return;
-        }
-        // A missing sink or unparsable reply answers Ok(None): the
-        // Legacy behavior of simply not restoring an unknown volume.
-        if let Ok(Some(percent)) = backend.sink_volume_percent(&self.target) {
-            self.orig_volume = Some(percent);
-        }
-    }
-
-    fn restore_original_volume(&mut self, backend: &mut dyn RoutingBackend) {
-        if let Some(volume) = self.orig_volume {
-            let _ = backend.set_sink_volume_percent(&self.target, volume);
         }
     }
 
@@ -270,6 +261,11 @@ impl Sink {
             Ok(mid) => {
                 self.module_id = Some(mid.clone());
                 bookkeeping.add_module(&mid);
+                // The attach state: the null (the loopback's source)
+                // starts at 0% — the side is not routed yet, nothing
+                // can burst through a half-built topology. The
+                // loopback's successful attach opens it to 100%.
+                let _ = backend.set_sink_volume_percent(&self.name, 0);
                 Some(mid)
             }
             Err(_) => None,
@@ -282,7 +278,6 @@ impl Sink {
         topology: &Topology,
         bookkeeping: &mut ModuleBookkeeping,
     ) -> Option<String> {
-        self.save_original_volume(backend);
         if let Some(old) = self.loopback_id.clone() {
             bookkeeping.remove_loopback(&old);
             let _ = backend.unload(&old);
@@ -315,6 +310,12 @@ impl Sink {
             Ok(lid) => {
                 self.loopback_id = Some(lid.clone());
                 bookkeeping.add_loopback(&lid);
+                // The side is ROUTED: the loopback's source (the null
+                // sink) opens to 100% — the last side's attach is the
+                // "all sorted" moment, so audio flows only through a
+                // complete topology. The loopback TARGET's volume (the
+                // user's output device) is never written.
+                let _ = backend.set_sink_volume_percent(&self.name, 100);
                 Some(lid)
             }
             Err(_) => None,
@@ -344,7 +345,6 @@ impl Sink {
             bookkeeping.remove_module(&mid);
             self.module_id = None;
         }
-        self.restore_original_volume(backend);
     }
 }
 
@@ -395,10 +395,6 @@ impl CombinedSink {
             Ok(mid) => {
                 self.module_id = Some(mid.clone());
                 bookkeeping.add_module(&mid);
-                // The default sink follows a SUCCESSFUL combine load,
-                // Exactly as before (a separate operation so the policy
-                // Owns the ordering).
-                let _ = backend.set_default_sink(&self.name);
                 Some(mid)
             }
             Err(_) => None,
@@ -454,6 +450,14 @@ pub struct Combiner {
     pub sink2: Sink,
     pub comb: CombinedSink,
     pub protocol: PactlProtocol,
+    /// How many shared output branches the topology materializes at
+    /// the next start (1 = one shared output — side 1's branch only,
+    /// the combined sink slaves list is side 1 alone; 2 = the dual
+    /// topology, the historical default). `AUDIO.SHARING_COUNT` —
+    /// read by the APPLICATION at each combiner start (the recovery
+    /// lifecycle owns the transition; a running topology is never
+    /// torn down mid-stream for a spinner change).
+    pub sharing_count: u32,
     topology: Topology,
     pub bookkeeping: ModuleBookkeeping,
     running: bool,
@@ -468,6 +472,10 @@ pub struct Combiner {
     /// The process-terminal shutdown signal (begin_shutdown); never
     /// Cleared once set.
     shutdown_pending: AtomicBool,
+    /// The default sink observed BEFORE the topology took it over:
+    /// stop restores it, so the session's default never points at an
+    /// unloaded combined sink after the combiner goes away.
+    prior_default: Option<String>,
     /// The abort signal for an in-flight start's sink-wait poll.
     start_abort: AtomicBool,
 }
@@ -488,6 +496,10 @@ impl Combiner {
     /// (AUDIO.LAT1 / AUDIO.LAT2; the Python validates range and
     /// Non-negative before here).
     pub fn new(topology: Topology, protocol: PactlProtocol, lat1: i64, lat2: i64) -> Self {
+        // sharing_count defaults to the dual topology: every existing
+        // caller keeps byte-identical behavior until the application
+        // explicitly arms a single-output topology.
+        let sharing_count = 2;
         let sink1 = Sink::new(
             &topology.sink1,
             &topology.target1,
@@ -508,6 +520,7 @@ impl Combiner {
             &topology.desc3,
         );
         Combiner {
+            sharing_count,
             sink1,
             sink2,
             comb,
@@ -522,6 +535,7 @@ impl Combiner {
             latency_reconcile_pending: Default::default(),
             shutdown_pending: AtomicBool::new(false),
             start_abort: AtomicBool::new(false),
+            prior_default: None,
         }
     }
 
@@ -659,6 +673,9 @@ impl Combiner {
     /// Opportunity. `stopping` deliberately persists (the Python
     /// Contract clears it only at the top of start).
     pub fn reset_server_state(&mut self) {
+        // The remembered prior default died with the server; the next
+        // take re-observes it.
+        self.prior_default = None;
         self.bookkeeping.module_ids.clear();
         self.bookkeeping.loopback_ids.clear();
         self.sink1.module_id = None;
@@ -737,14 +754,22 @@ impl Combiner {
         if !ok1 {
             return finish(self, StartOutcome::TargetMissing, false);
         }
-        // The BT target is waited for but its absence only logs.
-        let target2 = self.sink2.target.clone();
-        let _ = match events {
-            Some(src) => {
-                self.wait_target_with_events(backend, &target2, wait_timeout, poll_interval, src)
-            }
-            None => self.wait_target(backend, &target2, wait_timeout, poll_interval, sleep),
-        };
+        // The BT target is waited for but its absence only logs —
+        // and is not waited for at all in a single-output topology
+        // (side 2's branch will not be created).
+        if self.sharing_count > 1 {
+            let target2 = self.sink2.target.clone();
+            let _ = match events {
+                Some(src) => self.wait_target_with_events(
+                    backend,
+                    &target2,
+                    wait_timeout,
+                    poll_interval,
+                    src,
+                ),
+                None => self.wait_target(backend, &target2, wait_timeout, poll_interval, sleep),
+            };
+        }
 
         if self
             .sink1
@@ -753,14 +778,24 @@ impl Combiner {
         {
             return finish(self, StartOutcome::ModuleCreationFailed, false);
         }
-        if self
-            .sink2
-            .create_null(backend, &mut self.bookkeeping)
-            .is_none()
+        // The single-output topology materializes side 1's branch
+        // only; the dual topology creates side 2's null too. The
+        // combiner's slaves list follows the topology so the combined
+        // sink never references a branch that was not created.
+        if self.sharing_count > 1
+            && self
+                .sink2
+                .create_null(backend, &mut self.bookkeeping)
+                .is_none()
         {
             self.sink1.cleanup(backend, &mut self.bookkeeping);
             return finish(self, StartOutcome::ModuleCreationFailed, false);
         }
+        self.comb.slaves = if self.sharing_count > 1 {
+            vec![self.sink1.name.clone(), self.sink2.name.clone()]
+        } else {
+            vec![self.sink1.name.clone()]
+        };
         if self
             .sink1
             .create_loopback(backend, &self.topology, &mut self.bookkeeping)
@@ -770,10 +805,11 @@ impl Combiner {
             self.sink2.cleanup(backend, &mut self.bookkeeping);
             return finish(self, StartOutcome::ModuleCreationFailed, false);
         }
-        if self
-            .sink2
-            .create_loopback(backend, &self.topology, &mut self.bookkeeping)
-            .is_none()
+        if self.sharing_count > 1
+            && self
+                .sink2
+                .create_loopback(backend, &self.topology, &mut self.bookkeeping)
+                .is_none()
         {
             self.sink1.cleanup(backend, &mut self.bookkeeping);
             self.sink2.cleanup(backend, &mut self.bookkeeping);
@@ -796,6 +832,9 @@ impl Combiner {
             return StartOutcome::AbortedDuringStart;
         }
         self.starting = false;
+        // The topology is complete ("all sorted"): route the main
+        // audio through it.
+        self.take_default(backend);
         self.running = true;
         StartOutcome::Running
     }
@@ -814,6 +853,15 @@ impl Combiner {
         self.comb.module_id = None;
     }
 
+    /// The number of shared output branches the backend ACTUALLY
+    /// materialized right now (an established loopback per side).
+    /// This is the topology's LIVE truth — not the configured count:
+    /// the application reports it as the ACTIVE sharing count and
+    /// derives the pending state from the difference.
+    pub fn active_shared_outputs(&self) -> u32 {
+        u32::from(self.sink1.loopback_id.is_some()) + u32::from(self.sink2.loopback_id.is_some())
+    }
+
     /// The monitor's one-iteration decision: which loopbacks need
     /// (re)creating given the currently visible sinks, and the
     /// Combined sink's resulting slave list.
@@ -829,7 +877,11 @@ impl Combiner {
             };
         }
         let need1 = visible_sinks.contains(&self.sink1.target) && self.sink1.loopback_id.is_none();
-        let need2 = visible_sinks.contains(&self.sink2.target) && self.sink2.loopback_id.is_none();
+        // A single-output topology never (re)creates side 2's branch:
+        // the configured count is honored at every materialization.
+        let need2 = self.sharing_count > 1
+            && visible_sinks.contains(&self.sink2.target)
+            && self.sink2.loopback_id.is_none();
         if need1 || need2 {
             let sink1_live = self.sink1.loopback_id.is_some() || need1;
             let sink2_live = self.sink2.loopback_id.is_some() || need2;
@@ -988,7 +1040,46 @@ impl Combiner {
         }
     }
 
-    /// The stop teardown (signal abort, teardown, clear state).
+    /// Override the topology's take-default policy (the tests and a
+    /// future runtime control use it; the application seeds it from
+    /// `AUDIO.COMBINER_TAKE_DEFAULT`).
+    pub fn set_take_default(&mut self, take: bool) {
+        self.topology.take_default = take;
+    }
+
+    /// ROUTE THE MAIN AUDIO: after a topology is fully up, the
+    /// default sink moves to the combined sink — apps playing to the
+    /// default now flow through the combiner's branches to the
+    /// devices. The PRIOR default is remembered first (once, and
+    /// never the combined sink itself) so [`Self::restore_default`]
+    /// can put the session back exactly as it was.
+    fn take_default(&mut self, backend: &mut dyn RoutingBackend) {
+        if !self.topology.take_default {
+            return;
+        }
+        let comb = self.topology.comb.clone();
+        if self.prior_default.is_none() {
+            if let Ok(Some(prior)) = backend.default_sink() {
+                if prior != comb {
+                    self.prior_default = Some(prior);
+                }
+            }
+        }
+        let _ = backend.set_default_sink(&comb);
+    }
+
+    /// The stop-side counterpart: the default sink returns to the
+    /// remembered prior BEFORE the modules unload, so the session's
+    /// default never points at a sink that is about to die.
+    fn restore_default(&mut self, backend: &mut dyn RoutingBackend) {
+        if let Some(prior) = self.prior_default.take() {
+            let _ = backend.set_default_sink(&prior);
+        }
+    }
+
+    /// The stop teardown (signal abort, teardown, clear state). The
+    /// default sink returns FIRST — never unload the sink the session
+    /// points at.
     pub fn stop(&mut self, backend: &mut dyn RoutingBackend) {
         self.start_abort.store(true, Ordering::SeqCst);
         if !self.running && !self.starting {
@@ -997,6 +1088,10 @@ impl Combiner {
         self.stopping = true;
         self.running = false;
         self.starting = false;
+        // The default sink returns to the session's own sink FIRST:
+        // unloading the combined sink while it is still the default
+        // would leave the session pointing at a dead sink.
+        self.restore_default(backend);
         self.comb.cleanup(backend, &mut self.bookkeeping);
         self.sink1.cleanup(backend, &mut self.bookkeeping);
         self.sink2.cleanup(backend, &mut self.bookkeeping);
@@ -1194,6 +1289,9 @@ impl Combiner {
                 self.teardown_dual_sides(&make_backend, report1, report2);
             return finish(self, outcome, report1, report2, combined, slaves);
         }
+        // The topology is complete ("all sorted"): route the main
+        // audio through it.
+        self.take_default(make_backend().as_mut());
         finish(self, StartOutcome::Running, report1, report2, true, slaves)
     }
 
@@ -1270,6 +1368,7 @@ impl Combiner {
         self.starting = false;
         {
             let mut backend = make_backend();
+            self.restore_default(backend.as_mut());
             self.comb.cleanup(backend.as_mut(), &mut self.bookkeeping);
         }
         let sink1 = &mut self.sink1;

@@ -278,8 +278,8 @@ mod tests {
         // the earlier 699 pin predated them)
         // + the dual-output keys (AUDIO.DUAL_BARRIER,
         // AUDIO.OUTPUT_VOLUME_MODE, AUDIO.OUTPUT_VOLUME_DEFAULT).
-        assert_eq!(REGISTRY.options.len(), 708);
-        assert_eq!(REGISTRY.schema.len(), 708);
+        assert_eq!(REGISTRY.options.len(), 709);
+        assert_eq!(REGISTRY.schema.len(), 709);
         assert!(!REGISTRY.canonical.is_empty());
     }
 

@@ -176,3 +176,51 @@ fn fixture_file_is_usable_by_the_rust_loader() {
         json!("combined_asha")
     );
 }
+
+#[test]
+fn a_configured_zero_silence_hold_is_not_masked_by_the_default() {
+    // ASHA.SILENCE_HOLD_SECONDS=0 is a CONFIGURED value (the legacy
+    // immediate stop on every pause), not "unset": the resolver must
+    // return exactly 0.0 — falling back to the registry's 30.0 for a
+    // zero would silently keep the 30 s hold (and the sink's argv
+    // would carry `--silence_hold 30` despite the file saying 0).
+    // The same holds for an int-typed zero (JSON `0`), which the
+    // Float hint coerces.
+    for zero in [json!(0.0), json!(0)] {
+        let mut asha = Map::new();
+        asha.insert("SILENCE_HOLD_SECONDS".to_string(), zero.clone());
+        let mut file = Map::new();
+        file.insert("ASHA".to_string(), Value::Object(asha));
+        let loader = ConfigLoader::new(Some(HashMap::new()), None, Some(file), None).unwrap();
+        let resolver = ConfigResolver::new(loader);
+        let resolved = resolver.get(
+            "ASHA.SILENCE_HOLD_SECONDS",
+            asha_config::TypeHint::Float,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(
+            resolved.as_f64(),
+            Some(0.0),
+            "a configured {zero} resolves as 0.0, never the 30.0 default"
+        );
+    }
+    // With the key ABSENT the registry default (30.0) applies — the
+    // 30-second behavior is what an unconfigured session gets.
+    let loader = ConfigLoader::new(Some(HashMap::new()), None, Some(Map::new()), None).unwrap();
+    let resolver = ConfigResolver::new(loader);
+    assert_eq!(
+        resolver
+            .get(
+                "ASHA.SILENCE_HOLD_SECONDS",
+                asha_config::TypeHint::Float,
+                None,
+                None,
+                None
+            )
+            .as_f64(),
+        Some(30.0),
+        "an absent key resolves to the registry default 30.0"
+    );
+}

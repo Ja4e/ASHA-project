@@ -357,8 +357,17 @@ impl Pipeline {
                 // when no producer is linked — the threaded buffer
                 // rides that out with its own silence pacing, which
                 // is what this test asserts.
+                //
+                // The 30 s hold window (the registry default):
+                // hold_seconds == 0.0 is the LEGACY immediate stop on
+                // every pause — a producer unlink PAUSED would stop
+                // the sides outright, defeating this test's
+                // reconnect-continuity contract. The window (engaged
+                // for the threaded variants too: the ticker times it
+                // without sending packets) keeps the sides streaming
+                // across the sub-second reconnect.
                 let threaded_silence = asha_sink::config::SilencePolicy {
-                    hold_seconds: 0.0,
+                    hold_seconds: 30.0,
                     forever: false,
                     ticker_feeds_silence: false,
                 };

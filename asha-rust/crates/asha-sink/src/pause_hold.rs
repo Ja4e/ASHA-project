@@ -1,0 +1,613 @@
+// SPDX-FileCopyrightText: 2026 Ja4e
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The pause-hold policy: the pure logic behind
+//! `ASHA.SILENCE_HOLD_SECONDS` / `ASHA.SILENCE_FOREVER`
+//! (`SilencePolicy`, config.rs).
+//!
+//! This module is deliberately NOT behind the `pipewire` feature:
+//! the hold policy is PipeWire-independent (it drives the `Buffer`
+//! boundary), and keeping it compilable — and testable — without
+//! libpipewire is what guards its contract. The regression that
+//! broke `ASHA.SILENCE_HOLD_SECONDS=0` lived in pw.rs's PAUSED arm,
+//! which was only ever compiled with the feature on: the zero
+//! semantics (and the window's expiry) became unreachable for the
+//! default `threaded` buffer algorithm and no headless test could
+//! see it.
+//!
+//! The contract (the phase53/`silence_hold_zero_fix` semantics, the
+//! configurability matrix's `ASHA.SILENCE_HOLD_SECONDS` row):
+//! * `hold_seconds > 0` — on a PipeWire PAUSED the sides are NOT
+//!   stopped for up to that many seconds; the stream keeps flowing
+//!   silence (the threaded delivery thread's dry-ring synthesis, or
+//!   the hold ticker's zero packets for the algorithms without a
+//!   delivery thread — `ticker_feeds_silence` decides, the WINDOW
+//!   applies to every algorithm), and a resume inside the window
+//!   needs NO ACP Stop/Start at all. Expiry without a resume runs
+//!   the normal pause stop.
+//! * `forever` — the window never expires: silence flows until the
+//!   device disconnects.
+//! * `hold_seconds == 0.0 && !forever` — the legacy behavior: every
+//!   pause stops the sides immediately. Zero is a CONFIGURED value
+//!   (the immediate stop), never "unset" or "use the default".
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use crate::buffer::Buffer;
+use crate::config::SilencePolicy;
+
+/// The resume decision for a pause that a hold owned: a fresh ACP
+/// Start is needed when the device is not streaming OR the hold's
+/// silence stopped landing (the stream was torn down out-of-band —
+/// the sink's state machine can still say Streaming while the aid
+/// consumes nothing). A healthy hold resumes with NO command at all
+/// (the smoothest path).
+pub fn resume_needs_start(device_streaming: bool, flow_ok: bool) -> bool {
+    !device_streaming || !flow_ok
+}
+
+/// The PAUSED arm's policy decision: `hold_seconds > 0` or `forever`
+/// engages the pause-hold window; `hold_seconds == 0.0 && !forever`
+/// is the LEGACY immediate stop. The decision is ALGORITHM-INDEPENDENT
+/// — the default `threaded` variants engage the window exactly like
+/// the others (the ticker times them without sending packets: their
+/// delivery thread paces its own dry-ring silence); an algorithm
+/// branch in front of this decision is the regression that made
+/// `ASHA.SILENCE_HOLD_SECONDS=0` (and the window's expiry)
+/// unreachable for the default algorithm.
+pub fn pause_hold_engages(policy: SilencePolicy) -> bool {
+    policy.hold_seconds > 0.0 || policy.forever
+}
+
+/// The pause-hold ticker: one thread per engaged hold. Every 20 ms
+/// (the packet cadence, `ASHA_PACKET_TIME_NS`):
+/// * a generation mismatch means a resume (or a newer pause cycle)
+///   superseded this hold — exit WITHOUT stopping (the stream never
+///   came down);
+/// * the expiry (unless `forever`) runs the normal pause stop — with
+///   the generation re-checked UNDER the buffer lock, so a resume
+///   that slipped between the check and the stop still wins the race
+///   (it re-checks the device's streaming state under the same lock);
+/// * otherwise one silence packet keeps the air fed for the
+///   algorithms without their own delivery thread.
+pub fn engage_pause_hold(
+    buffer: Arc<Mutex<Box<dyn Buffer>>>,
+    pause_gen: Arc<AtomicU64>,
+    hold_active: Arc<AtomicBool>,
+    hold_healthy: Arc<AtomicBool>,
+    my_gen: u64,
+    policy: SilencePolicy,
+) {
+    hold_active.store(true, Ordering::Relaxed);
+    hold_healthy.store(true, Ordering::Relaxed);
+    let _ = std::thread::Builder::new()
+        .name("asha-silence-hold".to_string())
+        .spawn(move || {
+            let deadline = std::time::Instant::now()
+                + std::time::Duration::from_secs_f64(policy.hold_seconds.max(0.0));
+            // The escalation clock: sustained silence refusal (the aid
+            // stopped consuming — an out-of-band stop) ends the hold by
+            // stopping the device, so the next resume sends a fresh ACP
+            // Start instead of assuming the stream survived.
+            const SILENCE_STARVE_ESCALATE: std::time::Duration = std::time::Duration::from_secs(2);
+            let mut failing_since: Option<std::time::Instant> = None;
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                if pause_gen.load(Ordering::Relaxed) != my_gen {
+                    // Superseded: the stream never came down; nothing
+                    // to do (the resume path read hold_active=true and
+                    // skipped its start — consistent; the health flag
+                    // keeps the last outcome: below the escalation
+                    // threshold it stays healthy).
+                    hold_active.store(false, Ordering::Relaxed);
+                    return;
+                }
+                if !policy.forever && std::time::Instant::now() >= deadline {
+                    // The window expired without a resume: the normal
+                    // pause stop, exactly like the legacy behavior.
+                    // Clear the flag and re-check the generation under
+                    // the buffer lock so the expiry-vs-resume race is
+                    // decided before the stop lands.
+                    hold_active.store(false, Ordering::Relaxed);
+                    let mut b = buffer.lock().unwrap();
+                    if pause_gen.load(Ordering::Relaxed) != my_gen {
+                        return; // a resume won the race mid-stop: keep it up
+                    }
+                    b.stream_stop();
+                    return;
+                }
+                // The stream can come down some other way while the
+                // hold runs (a device removal, an external stop, the
+                // sink's teardown): a hold with nothing to keep alive
+                // exits instead of ticking forever.
+                if !buffer.lock().unwrap().is_device_streaming() {
+                    hold_active.store(false, Ordering::Relaxed);
+                    return;
+                }
+                if policy.ticker_feeds_silence {
+                    let ok = buffer.lock().unwrap().send_silence();
+                    if ok {
+                        failing_since = None;
+                    } else {
+                        let since = failing_since.get_or_insert_with(std::time::Instant::now);
+                        if since.elapsed() >= SILENCE_STARVE_ESCALATE {
+                            // The aid stopped consuming the hold's
+                            // silence: the stream is down at the aid
+                            // even though the sink's state machine says
+                            // Streaming. Re-sync the state LOCALLY and
+                            // mark the hold unhealthy so the resume
+                            // re-Starts instead of resuming into a dead
+                            // stream. NO ACP Stop is written — an error
+                            // path never touches the wire (the aid
+                            // already tore the stream down; a Stop is
+                            // traffic to a dead link). The local stop
+                            // lands the same completed-stop end state
+                            // without a write.
+                            hold_healthy.store(false, Ordering::Relaxed);
+                            hold_active.store(false, Ordering::Relaxed);
+                            let mut b = buffer.lock().unwrap();
+                            if pause_gen.load(Ordering::Relaxed) != my_gen {
+                                return; // a resume won the race
+                            }
+                            b.stream_stop_local();
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::RawS16;
+    use crate::buffer::{BufferNone, DeviceAudio};
+    use crate::gate::ForwardingGate;
+    use std::sync::atomic::AtomicI32;
+
+    /// A device double recording every start/stop/send (the pause
+    /// hold's observable effects).
+    struct HoldDevice {
+        starts: AtomicI32,
+        stops: AtomicI32,
+        /// The LOCAL-only error-path re-syncs (no wire write).
+        local_stops: AtomicI32,
+        sends: AtomicI32,
+        streaming: AtomicBool,
+        /// The escalation switch: false makes every send refuse (the
+        /// aid stopped consuming) while the device still reports
+        /// Streaming — exactly the out-of-band-stop shape.
+        send_ok: AtomicBool,
+    }
+
+    impl HoldDevice {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                starts: AtomicI32::new(0),
+                stops: AtomicI32::new(0),
+                local_stops: AtomicI32::new(0),
+                sends: AtomicI32::new(0),
+                streaming: AtomicBool::new(true),
+                send_ok: AtomicBool::new(true),
+            })
+        }
+    }
+
+    impl DeviceAudio for HoldDevice {
+        fn send_audio(&self, _samples: &RawS16, _expected_generation: u64) -> bool {
+            self.sends.fetch_add(1, Ordering::Relaxed);
+            self.send_ok.load(Ordering::Relaxed) && self.streaming.load(Ordering::Relaxed)
+        }
+        fn stream_start(&self) {
+            self.starts.fetch_add(1, Ordering::Relaxed);
+        }
+        fn stream_stop(&self) {
+            self.stops.fetch_add(1, Ordering::Relaxed);
+            self.streaming.store(false, Ordering::Relaxed);
+        }
+        fn stream_stop_local(&self) {
+            // The error-path re-sync — LOCAL only, no wire write (the
+            // real device lands the completed-stop state; the double
+            // mirrors the streaming flip it causes).
+            self.local_stops.fetch_add(1, Ordering::Relaxed);
+            self.streaming.store(false, Ordering::Relaxed);
+        }
+        fn is_streaming(&self) -> bool {
+            self.streaming.load(Ordering::Relaxed)
+        }
+    }
+
+    type HoldParts = (
+        Arc<Mutex<Box<dyn Buffer>>>,
+        Arc<AtomicU64>,
+        Arc<AtomicBool>,
+        Arc<AtomicBool>,
+        Arc<HoldDevice>,
+    );
+
+    fn hold_fixture() -> HoldParts {
+        let device = HoldDevice::new();
+        let buffer: Box<dyn Buffer> = Box::new(BufferNone::new(
+            Arc::clone(&device) as Arc<dyn DeviceAudio>,
+            Arc::new(ForwardingGate::new()),
+        ));
+        // The generation the PAUSED arm hands the ticker is the
+        // generation's CURRENT value (fetch_add + 1); start at 1 so
+        // the engaged ticker is current, exactly like production.
+        (
+            Arc::new(Mutex::new(buffer)),
+            Arc::new(AtomicU64::new(1)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(true)),
+            device,
+        )
+    }
+
+    fn wait_until(deadline_ms: u64, f: impl Fn() -> bool) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(deadline_ms);
+        while std::time::Instant::now() < deadline {
+            if f() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        f()
+    }
+
+    #[test]
+    fn hold_expires_into_the_normal_stop() {
+        let parts = hold_fixture();
+        let (buffer, pause_gen, hold_active, hold_healthy, device) = (
+            Arc::clone(&parts.0),
+            Arc::clone(&parts.1),
+            Arc::clone(&parts.2),
+            Arc::clone(&parts.3),
+            Arc::clone(&parts.4),
+        );
+        engage_pause_hold(
+            Arc::clone(&buffer),
+            Arc::clone(&pause_gen),
+            Arc::clone(&hold_active),
+            Arc::clone(&hold_healthy),
+            1,
+            SilencePolicy {
+                hold_seconds: 0.05, // 50 ms
+                forever: false,
+                ticker_feeds_silence: true,
+            },
+        );
+        assert!(hold_active.load(Ordering::Relaxed));
+        // Within the window: no stop, silence flowing.
+        assert!(wait_until(400, || device.stops.load(Ordering::Relaxed) == 1));
+        assert!(!hold_active.load(Ordering::Relaxed));
+        assert!(
+            device.sends.load(Ordering::Relaxed) >= 1,
+            "the ticker fed silence packets while holding"
+        );
+    }
+
+    #[test]
+    fn hold_resumed_inside_the_window_never_stops() {
+        let parts = hold_fixture();
+        let (buffer, pause_gen, hold_active, hold_healthy, device) = (
+            Arc::clone(&parts.0),
+            Arc::clone(&parts.1),
+            Arc::clone(&parts.2),
+            Arc::clone(&parts.3),
+            Arc::clone(&parts.4),
+        );
+        engage_pause_hold(
+            Arc::clone(&buffer),
+            Arc::clone(&pause_gen),
+            Arc::clone(&hold_active),
+            Arc::clone(&hold_healthy),
+            1,
+            SilencePolicy {
+                hold_seconds: 0.05,
+                forever: false,
+                ticker_feeds_silence: true,
+            },
+        );
+        // The resume edge (the STREAMING arm bumps the generation
+        // before its is-streaming re-check): the superseded ticker
+        // exits without stopping.
+        pause_gen.fetch_add(1, Ordering::Relaxed);
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert_eq!(
+            device.stops.load(Ordering::Relaxed),
+            0,
+            "a resume inside the window must not stop the stream"
+        );
+        assert!(!hold_active.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn hold_forever_keeps_silence_flowing() {
+        let parts = hold_fixture();
+        let (buffer, pause_gen, hold_active, hold_healthy, device) = (
+            Arc::clone(&parts.0),
+            Arc::clone(&parts.1),
+            Arc::clone(&parts.2),
+            Arc::clone(&parts.3),
+            Arc::clone(&parts.4),
+        );
+        engage_pause_hold(
+            Arc::clone(&buffer),
+            Arc::clone(&pause_gen),
+            Arc::clone(&hold_active),
+            Arc::clone(&hold_healthy),
+            1,
+            SilencePolicy {
+                hold_seconds: 0.05, // ignored under forever
+                forever: true,
+                ticker_feeds_silence: true,
+            },
+        );
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert_eq!(
+            device.stops.load(Ordering::Relaxed),
+            0,
+            "forever never expires into a stop"
+        );
+        assert!(
+            device.sends.load(Ordering::Relaxed) >= 3,
+            "silence kept flowing"
+        );
+        // An external stop (device removal / teardown) ends the
+        // ticker's reason to exist; it exits on the next tick.
+        device.streaming.store(false, Ordering::Relaxed);
+        assert!(wait_until(400, || !hold_active.load(Ordering::Relaxed)));
+    }
+
+    #[test]
+    fn hold_escalates_when_silence_is_refused() {
+        // The field report: the manager's control stop killed the
+        // stream out-of-band; the hold kept sending silence into a
+        // dead aid and the resume then skipped the ACP Start. The
+        // escalation ends that: sustained refusal → stop the device,
+        // mark the hold unhealthy — the resume re-Starts.
+        let parts = hold_fixture();
+        let (buffer, pause_gen, hold_active, hold_healthy, device) = (
+            Arc::clone(&parts.0),
+            Arc::clone(&parts.1),
+            Arc::clone(&parts.2),
+            Arc::clone(&parts.3),
+            Arc::clone(&parts.4),
+        );
+        device.send_ok.store(false, Ordering::Relaxed); // the aid refuses everything
+        engage_pause_hold(
+            Arc::clone(&buffer),
+            Arc::clone(&pause_gen),
+            Arc::clone(&hold_active),
+            Arc::clone(&hold_healthy),
+            1,
+            SilencePolicy {
+                hold_seconds: 30.0, // long window: the escalation must fire first
+                forever: false,
+                ticker_feeds_silence: true,
+            },
+        );
+        assert!(wait_until(4000, || device
+            .local_stops
+            .load(Ordering::Relaxed)
+            >= 1));
+        assert!(
+            device.stops.load(Ordering::Relaxed) == 0,
+            "the error path must NEVER write a real ACP Stop — the re-sync is \
+             local-only (a stop here would be traffic to a dead aid)"
+        );
+        assert!(
+            !hold_active.load(Ordering::Relaxed),
+            "the escalation ended the hold"
+        );
+        assert!(
+            !hold_healthy.load(Ordering::Relaxed),
+            "the hold is marked unhealthy — the resume must re-Start"
+        );
+        // The resume decision agrees: device state says Streaming
+        // (the state machine was never told), but the flow is not ok.
+        assert!(resume_needs_start(true, false));
+    }
+
+    #[test]
+    fn hold_brief_refusal_below_threshold_does_not_escalate() {
+        // A sub-threshold blip stays healthy: a spurious Start on
+        // resume would hit an already-streaming aid.
+        let parts = hold_fixture();
+        let (buffer, pause_gen, hold_active, hold_healthy, device) = (
+            Arc::clone(&parts.0),
+            Arc::clone(&parts.1),
+            Arc::clone(&parts.2),
+            Arc::clone(&parts.3),
+            Arc::clone(&parts.4),
+        );
+        engage_pause_hold(
+            Arc::clone(&buffer),
+            Arc::clone(&pause_gen),
+            Arc::clone(&hold_active),
+            Arc::clone(&hold_healthy),
+            1,
+            SilencePolicy {
+                hold_seconds: 30.0,
+                forever: false,
+                ticker_feeds_silence: true,
+            },
+        );
+        // ~300 ms of refusal (15 packets), well under the 2 s
+        // threshold, then the aid consumes again.
+        device.send_ok.store(false, Ordering::Relaxed);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        device.send_ok.store(true, Ordering::Relaxed);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(
+            device.stops.load(Ordering::Relaxed),
+            0,
+            "a brief refusal must not escalate"
+        );
+        assert!(hold_healthy.load(Ordering::Relaxed));
+        // Supersede (the resume edge) to end the ticker.
+        pause_gen.fetch_add(1, Ordering::Relaxed);
+        assert!(!resume_needs_start(true, true));
+    }
+
+    #[test]
+    fn resume_decision_truth_table() {
+        // The resume recovery semantics for a hold-owned pause.
+        // Healthy hold + live device: NO command (the smoothest
+        // path). Anything else: a fresh ACP Start.
+        assert!(!resume_needs_start(true, true), "healthy hold: no start");
+        assert!(resume_needs_start(true, false), "dead flow: re-start");
+        assert!(resume_needs_start(false, true), "stopped device: re-start");
+        assert!(resume_needs_start(false, false), "both dead: re-start");
+    }
+
+    #[test]
+    fn hold_without_a_delivery_thread_forwards_the_gate() {
+        // The threaded variants set ticker_feeds_silence=false: the
+        // ticker only times the expiry; their delivery thread paces
+        // silence itself.
+        let parts = hold_fixture();
+        let (buffer, pause_gen, hold_active, hold_healthy, device) = (
+            Arc::clone(&parts.0),
+            Arc::clone(&parts.1),
+            Arc::clone(&parts.2),
+            Arc::clone(&parts.3),
+            Arc::clone(&parts.4),
+        );
+        engage_pause_hold(
+            Arc::clone(&buffer),
+            Arc::clone(&pause_gen),
+            Arc::clone(&hold_active),
+            Arc::clone(&hold_healthy),
+            1,
+            SilencePolicy {
+                hold_seconds: 0.05,
+                forever: false,
+                ticker_feeds_silence: false,
+            },
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(
+            device.sends.load(Ordering::Relaxed) == 0,
+            "no direct sends for the threaded variants"
+        );
+        assert!(wait_until(400, || device.stops.load(Ordering::Relaxed) == 1));
+    }
+
+    #[test]
+    fn paused_policy_decision_table_covers_thirty_and_zero() {
+        // The PAUSED arm's decision (the `SilencePolicy` contract):
+        // the window engages for `hold_seconds > 0` and for `forever`,
+        // for EVERY algorithm — including the default `threaded`
+        // variants (`ticker_feeds_silence=false`), whose window the
+        // ticker times without sending packets. `0.0 && !forever` is
+        // the LEGACY immediate stop for every algorithm: the
+        // regression that made the branch algorithm-conditional left
+        // BOTH the zero stop and the window's expiry unreachable for
+        // the default algorithm.
+        // The registry default (30 s) on the default algorithm: hold.
+        assert!(pause_hold_engages(SilencePolicy {
+            hold_seconds: 30.0,
+            forever: false,
+            ticker_feeds_silence: false,
+        }));
+        // ASHA.SILENCE_HOLD_SECONDS=0 (the legacy immediate stop) on
+        // the default algorithm: NO hold — the PAUSED arm's else
+        // stops the stream immediately.
+        assert!(!pause_hold_engages(SilencePolicy {
+            hold_seconds: 0.0,
+            forever: false,
+            ticker_feeds_silence: false,
+        }));
+        // The same values on the algorithms WITH a delivery ticker.
+        assert!(pause_hold_engages(SilencePolicy {
+            hold_seconds: 30.0,
+            forever: false,
+            ticker_feeds_silence: true,
+        }));
+        assert!(!pause_hold_engages(SilencePolicy {
+            hold_seconds: 0.0,
+            forever: false,
+            ticker_feeds_silence: true,
+        }));
+        // SILENCE_FOREVER overrides a zero window.
+        assert!(pause_hold_engages(SilencePolicy {
+            hold_seconds: 0.0,
+            forever: true,
+            ticker_feeds_silence: false,
+        }));
+    }
+
+    #[test]
+    fn a_repeated_pause_supersedes_the_previous_hold_exactly_once() {
+        // Repeated PAUSED reports (a pause flicker, or a second pause
+        // after a resume): each engagement bumps the generation, the
+        // superseded ticker exits WITHOUT stopping, and only the
+        // CURRENT window's expiry stops the stream — one stop total,
+        // no stale timers, no double stops.
+        let parts = hold_fixture();
+        let (buffer, pause_gen, hold_active, hold_healthy, device) = (
+            Arc::clone(&parts.0),
+            Arc::clone(&parts.1),
+            Arc::clone(&parts.2),
+            Arc::clone(&parts.3),
+            Arc::clone(&parts.4),
+        );
+        // The first window is SHORT (50 ms), the superseding one LONG
+        // (300 ms): an UNSUPERSEDED first ticker would stop at its
+        // 50 ms expiry; the superseded one must not stop at all.
+        let first_policy = SilencePolicy {
+            hold_seconds: 0.05,
+            forever: false,
+            ticker_feeds_silence: true,
+        };
+        let second_policy = SilencePolicy {
+            hold_seconds: 0.3,
+            forever: false,
+            ticker_feeds_silence: true,
+        };
+        // The first pause (generation 1) then a superseding second
+        // pause — the PAUSED arm's own fetch_add(+1) sequence, taken
+        // 30 ms in (past the first ticker's opening ticks).
+        let first = pause_gen.fetch_add(1, Ordering::Relaxed) + 1;
+        engage_pause_hold(
+            Arc::clone(&buffer),
+            Arc::clone(&pause_gen),
+            Arc::clone(&hold_active),
+            Arc::clone(&hold_healthy),
+            first,
+            first_policy,
+        );
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let second = pause_gen.fetch_add(1, Ordering::Relaxed) + 1;
+        engage_pause_hold(
+            Arc::clone(&buffer),
+            Arc::clone(&pause_gen),
+            Arc::clone(&hold_active),
+            Arc::clone(&hold_healthy),
+            second,
+            second_policy,
+        );
+        // Past the FIRST window's 50 ms expiry (t≈150 ms), still
+        // inside the second's: the superseded ticker must NOT have
+        // stopped the stream.
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        assert_eq!(
+            device.stops.load(Ordering::Relaxed),
+            0,
+            "the superseded hold's window must not stop the stream"
+        );
+        // The CURRENT window (engaged at the supersede) expires and
+        // stops exactly once.
+        assert!(wait_until(600, || device.stops.load(Ordering::Relaxed) == 1));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(
+            device.stops.load(Ordering::Relaxed),
+            1,
+            "exactly one stop across the repeated pauses"
+        );
+        assert!(!hold_active.load(Ordering::Relaxed));
+    }
+}

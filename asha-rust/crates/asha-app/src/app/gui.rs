@@ -163,7 +163,6 @@ struct Services {
     ///: the routing-backend factory (every latency
     /// Application constructs its backend through it).
     make_backend: Arc<dyn Fn() -> Box<dyn RoutingBackend> + Send + Sync>,
-    combiner_enabled: bool,
     events: Arc<EventBus>,
     devices: Arc<Devices>,
     controller: Arc<ManualGattController>,
@@ -182,17 +181,30 @@ impl GuiServices for Services {
     }
 
     /// `handle_latency_pair`: both controls together through the one
-    /// Latency consumer. `true` means the consumer accepted the whole
-    /// Pair; it is not confirmation of physical output. With no
-    /// Combiner there is no live latency consumer, so nothing is
-    /// "applied" (the Python contract: never prepublish for it).
+    /// latency consumer (the Python's `set_latencies` contract). The
+    /// pair ALWAYS reaches the combiner's state machine when it is in
+    /// range: a RUNNING combiner recreates the live loopbacks at the
+    /// new `latency_msec`; a stopped one records the desired values
+    /// for the next routing start. The bootstrap `combiner_enabled`
+    /// constant never gates this — the Python original applies through
+    /// the same consumer whether the session started with the audio
+    /// enabled or the toggle flipped it later; a constant gate is why
+    /// an Apply could silently do nothing while the topology ran.
     fn apply_latency_pair(&self, lat1: i64, lat2: i64) -> bool {
         let previous = self.runtime.get_latencies();
-        // With no combiner there is no live latency consumer, and an
-        // Out-of-range pair is never handed to it.
+        // An out-of-range pair is never handed to the consumer — and
+        // the refusal is LOUD (the Python raises through
+        // check_latency; a silent revert reads as "latency does not
+        // work").
         let in_range = (LATENCY_MIN..=LATENCY_MAX).contains(&lat1)
             && (LATENCY_MIN..=LATENCY_MAX).contains(&lat2);
-        let applied = if self.combiner_enabled && in_range {
+        if !in_range {
+            self.logger.warn(&format!(
+                "Latency pair ({lat1}, {lat2}) refused: both values must be \
+                 {LATENCY_MIN}..={LATENCY_MAX} ms (the controls revert to the live pair)"
+            ));
+        }
+        let applied = if in_range {
             let result = self.combiner.lock().unwrap().set_latencies(
                 lat1,
                 lat2,
@@ -327,7 +339,6 @@ impl Application {
             runtime: Arc::clone(&self.runtime),
             combiner: Arc::clone(&self.combiner),
             make_backend: Arc::clone(&self.routing.make_backend),
-            combiner_enabled: self.combiner_enabled,
             events: Arc::clone(&self.event_bus),
             devices,
             controller: Arc::clone(&controller),
@@ -396,21 +407,58 @@ impl Application {
                     )
                     .as_bool()
                     .unwrap_or(false);
-                let latency = show_latency.then(|| {
+                // The latency actions are ALWAYS provided: the
+                // combiner section's latency spins and its Apply
+                // row (plus the Enter-to-apply binding) are part of
+                // the section, not of the optional standalone block
+                // below the devices (GTK.SHOW_LATENCY_CONTROLS
+                // remains a registered surface; the standalone block
+                // only exists when no combiner section carries the
+                // controls).
+                let _show_latency = show_latency;
+                let latency = {
                     let services_get = Arc::clone(&services_for_original);
                     let services_apply = Arc::clone(&services_for_original);
                     let services_defaults = Arc::clone(&services_for_original);
+                    let channel_state_for_apply = Arc::clone(&self.channel_selection);
+                    let persist_for_apply =
+                        crate::persistence::ChannelPersistenceSettings::from_resolver(resolver);
+                    let logger_for_apply = self.logger;
                     (
                         asha_gui::original::LatencyBlock::from_resolver(resolver),
                         asha_gui::original::LatencyActions {
                             get: Arc::new(move || services_get.latencies()),
                             apply: Arc::new(move |lat1, lat2| {
-                                services_apply.apply_latency_pair(lat1, lat2)
+                                let applied = services_apply.apply_latency_pair(lat1, lat2);
+                                if applied {
+                                    // Apply doubles as the retry for an
+                                    // owed channel save: the runtime mode
+                                    // already stands on the backend; ONLY
+                                    // the file catches up (never a
+                                    // reapply). Disk I/O on a worker.
+                                    let state = Arc::clone(&channel_state_for_apply);
+                                    let persist = persist_for_apply.clone();
+                                    let logger = logger_for_apply;
+                                    let _ = std::thread::Builder::new()
+                                        .name("asha-channel-save-retry".to_owned())
+                                        .spawn(move || {
+                                            if let Err(reason) =
+                                                crate::app::sharing_topology::retry_channel_save(
+                                                    &state, &persist, &logger,
+                                                )
+                                            {
+                                                logger.warn(&format!(
+                                                    "[COMBINER] channel save still failing:                                                      {reason}"
+                                                ));
+                                            }
+                                        });
+                                }
+                                applied
                             }),
                             defaults: Arc::new(move || services_defaults.latency_defaults()),
                         },
                     )
-                });
+                };
                 // The AUDIO COMBINER section's write channels (the
                 // restored PYTHON design integrated above the volume
                 // controls). Every callback runs its backend work on a
@@ -426,38 +474,33 @@ impl Application {
                         None,
                     )
                     .as_bool()
-                    .unwrap_or(true);
-                let sharing_enabled_cfg = resolver
-                    .get(
-                        "AUDIO.SHARING_ENABLED",
-                        asha_config::TypeHint::Bool,
-                        None,
-                        None,
-                        None,
-                    )
-                    .as_bool()
-                    .unwrap_or(true);
-                let sharing_count_cfg = resolver
-                    .get(
-                        "AUDIO.SHARING_COUNT",
-                        asha_config::TypeHint::Int,
-                        None,
-                        None,
-                        None,
-                    )
-                    .as_i64()
-                    .unwrap_or(2)
-                    .clamp(1, 2) as u32;
-                let chan1_cfg = resolver
-                    .get("AUDIO.CHAN1", asha_config::TypeHint::Str, None, None, None)
-                    .as_str()
-                    .and_then(asha_core::channel::ChannelMode::parse)
-                    .unwrap_or(asha_core::channel::ChannelMode::Both);
-                let chan2_cfg = resolver
-                    .get("AUDIO.CHAN2", asha_config::TypeHint::Str, None, None, None)
-                    .as_str()
-                    .and_then(asha_core::channel::ChannelMode::parse)
-                    .unwrap_or(asha_core::channel::ChannelMode::Both);
+                    .unwrap_or(false);
+                // The combiner's RUNTIME enabled state: the toggle's
+                // truth (seeded from the configuration at bootstrap).
+                let combiner_runtime_for_feed = Arc::clone(&self.combiner_runtime);
+                // The dropdowns' sources: the monitor pass's sink
+                // snapshot, the live target registry and the target
+                // save status.
+                let sinks_for_feed = Arc::clone(&self.sinks_cache);
+                let targets_for_feed = Arc::clone(&self.target_registry);
+                let target_save_status_for_feed = Arc::clone(&self.target_save_status);
+                // The startup state: a disabled combined output HOLDS the
+                // forwarding gates from the start (the GUI's Enabled
+                // toggle releases them live — no restart).
+                if !combiner_enabled_cfg {
+                    let barrier = Arc::clone(&self.dual_barrier);
+                    crate::app::combined_output::engine_hold(
+                        &Some(barrier),
+                        "startup-combiner-disabled",
+                    );
+                }
+                // The sharing count and the channel selections are
+                // reported from the RUNTIME state (the GUI feed is the
+                // LIVE truth: the configured/active sharing counts and
+                // the backend-confirmed channel modes, never stale
+                // startup captures).
+                let topology_for_feed = Arc::clone(&self.sharing_topology);
+                let channels_for_feed = Arc::clone(&self.channel_selection);
                 let sink1 = resolver
                     .get("AUDIO.SINK1", asha_config::TypeHint::Str, None, None, None)
                     .as_str()
@@ -468,115 +511,221 @@ impl Application {
                     .as_str()
                     .unwrap_or("bt_null")
                     .to_owned();
+                let channel_state_for_set = Arc::clone(&self.channel_selection);
+                let persist_for_set =
+                    crate::persistence::ChannelPersistenceSettings::from_resolver(resolver);
                 let combiner = asha_gui::original::CombinerActions {
                     set_channel: {
                         let make_backend = Arc::clone(&self.routing.make_backend);
+                        let channel_state = Arc::clone(&channel_state_for_set);
+                        let persist = persist_for_set.clone();
+                        let bus = Arc::clone(&self.event_bus);
                         let sink1 = sink1.clone();
                         let sink2 = sink2.clone();
                         let logger = self.logger;
                         Arc::new(move |side, mode| {
-                            let make_backend = Arc::clone(&make_backend);
-                            let source = match side {
-                                asha_gui::original::VolumeSide::Left => sink1.clone(),
-                                asha_gui::original::VolumeSide::Right => sink2.clone(),
+                            // The worker owns the whole flow (the GTK
+                            // thread only forwards the intent): the LIVE
+                            // write through the routing backend first,
+                            // then — only on acceptance — the atomic
+                            // persistence of BOTH channel keys. A refusal
+                            // restores the GUI to the live mode via the
+                            // model refresh; a failed save keeps the
+                            // runtime change and reports it (Apply
+                            // retries the save without reapplying).
+                            let (side1, source) = match side {
+                                asha_gui::original::VolumeSide::Left => (true, sink1.clone()),
+                                asha_gui::original::VolumeSide::Right => (false, sink2.clone()),
                             };
+                            let make_backend = Arc::clone(&make_backend);
+                            let channel_state = Arc::clone(&channel_state);
+                            let persist = persist.clone();
+                            let bus = Arc::clone(&bus);
                             let logger = logger;
                             let _ = std::thread::Builder::new()
                                 .name("gtk-combiner-channel".to_owned())
                                 .spawn(move || {
-                                    // The LIVE write: the branch named
-                                    // by its null sink; the capture
-                                    // path applies it at the next
-                                    // buffer. A side that is not
-                                    // currently routed is an explicit
-                                    // error (applied at the next
-                                    // routing start instead).
-                                    let mut backend = (make_backend)();
-                                    match backend.set_branch_channel(&source, mode) {
-                                        Ok(()) => logger.info(&format!(
-                                            "[COMBINER] {source} channel selection: {}",
-                                            mode.as_str()
-                                        )),
-                                        Err(e) => logger.warn(&format!(
-                                            "[COMBINER] channel selection for {source} not                                              applied live ({e}); it takes effect at the next                                              routing start"
-                                        )),
+                                    let outcome =
+                                        crate::app::sharing_topology::apply_channel_selection(
+                                            &channel_state,
+                                            &*make_backend,
+                                            &persist,
+                                            &logger,
+                                            side1,
+                                            &source,
+                                            mode,
+                                        );
+                                    if let crate::app::sharing_topology::
+                                        ChannelApplyOutcome::AppliedSaveFailed(reason) =
+                                        outcome
+                                    {
+                                        logger.warn(&format!(
+                                            "[COMBINER] {source} channel selection applied \
+                                             but NOT saved: {reason} (Apply retries the save)"
+                                        ));
                                     }
+                                    // The GUI reflects the backend-confirmed
+                                    // live state (and the save state).
+                                    bus.publish(&asha_core::events::Event::DeviceTelemetry {
+                                        mac: String::new(),
+                                    });
                                 });
-                        })
-                    },
-                    set_sharing: {
-                        let barrier = Arc::clone(&self.dual_barrier);
-                        let bus = Arc::clone(&self.event_bus);
-                        Arc::new(move |enabled| {
-                            // Sharing off = stop forwarding to the
-                            // shared outputs SAFELY: the routing gates
-                            // hold (no audio leaves; the ASHA session
-                            // is untouched). On = the barrier's verify
-                            // path releases when the branches are
-                            // ready again.
-                            if enabled {
-                                crate::app::combined_output::engine_release(
-                                    &Some(Arc::clone(&barrier)),
-                                    "gui-sharing-enabled",
-                                );
-                            } else {
-                                crate::app::combined_output::engine_hold(
-                                    &Some(Arc::clone(&barrier)),
-                                    "gui-sharing-disabled",
-                                );
-                            }
-                            bus.publish(&asha_core::events::Event::DeviceTelemetry {
-                                mac: String::new(),
-                            });
-                        })
-                    },
-                    set_sharing_count: {
-                        let logger = self.logger;
-                        Arc::new(move |count| {
-                            // The dual-output architecture supports ONE
-                            // or TWO shared outputs; a larger request
-                            // is REJECTED explicitly (never silently
-                            // truncated), a smaller one re-routes
-                            // through the recovery coordinator.
-                            if count > 2 {
-                                logger.warn(&format!(
-                                    "[COMBINER] sharing count {count} exceeds the                                      architecture's two shared outputs; rejected (not truncated)"
-                                ));
-                                return;
-                            }
-                            logger.info(&format!(
-                                "[COMBINER] sharing count set to {count}; the routing                                  reconciles at the next combiner start"
-                            ));
                         })
                     },
                     set_enabled: {
                         let barrier = Arc::clone(&self.dual_barrier);
+                        let runtime = Arc::clone(&self.combiner_runtime);
                         let bus = Arc::clone(&self.event_bus);
+                        // The whole start/stop runs on a worker (the
+                        // GTK thread never blocks on backend work —
+                        // the release waits for branch readiness, so
+                        // it must never run inline).
+                        let weak = std::sync::Arc::downgrade(self);
                         Arc::new(move |enabled| {
-                            // The combiner toggle: off holds the
-                            // forwarding gates (the section hides via
-                            // the model refresh; ASHA keeps running);
-                            // on re-verifies and releases.
-                            if enabled {
-                                crate::app::combined_output::engine_release(
-                                    &Some(Arc::clone(&barrier)),
-                                    "gui-combiner-enabled",
-                                );
-                            } else {
+                            // The toggle's state is the RUNTIME
+                            // enabled state (never the startup
+                            // configuration: a config-disabled combiner
+                            // is exactly the one a user turns ON here).
+                            runtime.store(enabled, std::sync::atomic::Ordering::SeqCst);
+                            if !enabled {
+                                // OFF: hold the forwarding gates
+                                // IMMEDIATELY (the acknowledged HOLD —
+                                // no audio leaves; the ASHA session is
+                                // untouched), then stop the combining
+                                // topology on a worker through the
+                                // ESTABLISHED stop lifecycle. The
+                                // latency settings + status hide with
+                                // the immediate model refresh.
                                 crate::app::combined_output::engine_hold(
                                     &Some(Arc::clone(&barrier)),
                                     "gui-combiner-disabled",
                                 );
+                                bus.publish(&asha_core::events::Event::DeviceTelemetry {
+                                    mac: String::new(),
+                                });
+                                let weak = weak.clone();
+                                let _ = std::thread::Builder::new()
+                                    .name("asha-combiner-toggle".to_owned())
+                                    .spawn(move || {
+                                        if let Some(app) = weak.upgrade() {
+                                            app.stop_combiner_for_disable();
+                                        }
+                                    });
+                            } else {
+                                // ON: the established start lifecycle
+                                // on a worker (targets refresh, the
+                                // configured sharing count, the
+                                // branches), and the release — with
+                                // its readiness and generation checks —
+                                // follows the start, never precedes it.
+                                let barrier = Arc::clone(&barrier);
+                                let bus = Arc::clone(&bus);
+                                let weak = weak.clone();
+                                let _ = std::thread::Builder::new()
+                                    .name("asha-combiner-toggle".to_owned())
+                                    .spawn(move || {
+                                        if let Some(app) = weak.upgrade() {
+                                            app.try_start_combiner();
+                                            if !crate::app::combined_output::engine_release(
+                                                &Some(Arc::clone(&barrier)),
+                                                "gui-combiner-enabled",
+                                            ) {
+                                                app.logger.warn(
+                                                    "[COMBINER] enabled from the GUI but the \
+                                                     gates stayed held (readiness not met)",
+                                                );
+                                            }
+                                            bus.publish(
+                                                &asha_core::events::Event::DeviceTelemetry {
+                                                    mac: String::new(),
+                                                },
+                                            );
+                                        }
+                                    });
                             }
-                            bus.publish(&asha_core::events::Event::DeviceTelemetry {
-                                mac: String::new(),
-                            });
                         })
                     },
                     set_auto_latency: {
                         let packet_loss = Arc::clone(&self.packet_loss);
                         Arc::new(move |enabled| {
                             packet_loss.lock().unwrap().set_enabled(enabled);
+                        })
+                    },
+                    set_target: {
+                        let weak = std::sync::Arc::downgrade(self);
+                        let bus = Arc::clone(&self.event_bus);
+                        let logger = self.logger;
+                        Arc::new(move |side: asha_gui::original::VolumeSide, name: String| {
+                            // A user's device pick: the registry's
+                            // runtime target becomes the EXACT sink
+                            // and one monitor reconcile re-points the
+                            // side's loopback — live, on a worker
+                            // (the GTK thread never runs backend
+                            // work).
+                            let weak = weak.clone();
+                            let bus = Arc::clone(&bus);
+                            let _ = std::thread::Builder::new()
+                                .name("asha-target-pick".to_owned())
+                                .spawn(move || {
+                                    let Some(app) = weak.upgrade() else { return };
+                                    {
+                                        let mut registry = app.target_registry.lock().unwrap();
+                                        match side {
+                                            asha_gui::original::VolumeSide::Left => {
+                                                registry.target1.set_exact(&name);
+                                            }
+                                            asha_gui::original::VolumeSide::Right => {
+                                                registry.target2.set_exact(&name);
+                                            }
+                                        }
+                                    }
+                                    logger.info(&format!(
+                                        "[ROUTING] the GUI picked '{name}' for \
+                                             side {side:?}; retargeting the loopback live"
+                                    ));
+                                    app.monitor_pass();
+                                    bus.publish(&asha_core::events::Event::DeviceTelemetry {
+                                        mac: String::new(),
+                                    });
+                                });
+                        })
+                    },
+                    save_targets: {
+                        let weak = std::sync::Arc::downgrade(self);
+                        let bus = Arc::clone(&self.event_bus);
+                        let logger = self.logger;
+                        Arc::new(move || {
+                            // The explicit Save button: writes the
+                            // current per-side device picks to the
+                            // config file UNCONDITIONALLY (never gated
+                            // by the persistence settings), on a
+                            // worker.
+                            let weak = weak.clone();
+                            let bus = Arc::clone(&bus);
+                            let _ = std::thread::Builder::new()
+                                .name("asha-target-save".to_owned())
+                                .spawn(move || {
+                                    let Some(app) = weak.upgrade() else { return };
+                                    let (t1, t2) = {
+                                        let reg = app.target_registry.lock().unwrap();
+                                        (reg.target1.effective_name(), reg.target2.effective_name())
+                                    };
+                                    let settings = crate::persistence::
+                                        TargetPersistenceSettings::from_resolver(
+                                        &app.config.resolver,
+                                    );
+                                    let status = match crate::persistence::save_targets_to_config(
+                                        &settings, &logger, &t1, &t2,
+                                    ) {
+                                        Ok(true) => "Saved to config".to_owned(),
+                                        Ok(false) => "Not saved (invalid config file)".to_owned(),
+                                        Err(e) => format!("Save failed: {e}"),
+                                    };
+                                    *app.target_save_status.lock().unwrap() = Some(status);
+                                    bus.publish(&asha_core::events::Event::DeviceTelemetry {
+                                        mac: String::new(),
+                                    });
+                                });
                         })
                     },
                 };
@@ -665,36 +814,14 @@ impl Application {
                 let volume_sync_for_stream = Arc::clone(&self.volume_sync);
                 let writer_for_stream = Arc::clone(&gatt_writer);
                 let manager_for_mic = Arc::clone(&self.manager_slot);
-                let output_volume_ctrl = Arc::clone(&self.output_volume);
-                let output_volume_for_feed = Arc::clone(&self.output_volume);
+                // The process-control buttons' app handle: the actions
+                // only forward the intent onto a worker thread — the
+                // kill chain's graceful phase can wait seconds for the
+                // sink to exit, and the GUI thread must stay live.
+                let session_app = Arc::clone(self);
+                let session_app_restart = Arc::clone(self);
                 let coordinator_for_feed = Arc::clone(&self.coordinator);
                 let volume = asha_gui::original::VolumeActions {
-                    set_output_volume: Arc::new(move |value| {
-                        // The combined physical-output volume: the
-                        // controller's apply runs OFF the GUI thread
-                        // (the PendingEvent throttle coalesced the
-                        // drag; one short-lived worker per applied
-                        // value, the stream-volume write's pattern).
-                        let ctrl = Arc::clone(&output_volume_ctrl);
-                        let _ = std::thread::Builder::new()
-                            .name("gtk-output-volume".to_owned())
-                            .spawn(move || {
-                                let status = ctrl.apply(value.clamp(0, 150) as u32);
-                                let mechanism = match &status.mechanism {
-                                    crate::app::combined_output::VolumeMechanism::HardwareBoth => "hardware (verified on both outputs)",
-                                    crate::app::combined_output::VolumeMechanism::SoftwareBoth => "software (identical branch gain)",
-                                    crate::app::combined_output::VolumeMechanism::LegacySinkVolume => "legacy pactl sink volume",
-                                    crate::app::combined_output::VolumeMechanism::Failed(e) => {
-                                        eprintln!("[GUI] output volume failed: {e}");
-                                        "failed"
-                                    }
-                                };
-                                eprintln!(
-                                    "[GUI] output volume {}% applied via {}",
-                                    status.percent, mechanism
-                                );
-                            });
-                    }),
                     set_stream_volume: Arc::new(move |side, value| {
                         let app_side = match side {
                             asha_gui::original::VolumeSide::Left => {
@@ -864,22 +991,66 @@ impl Application {
                             // write), as the two's-complement i8.
                             let stream_volume =
                                 coordinator_for_feed.last_volume().map(|byte| byte as i8);
-                            let output_status = output_volume_for_feed.status();
-                            let mut model = super::gui_original::feed_model(
-                                &lifecycle,
-                                output_status.percent,
-                                stream_volume,
-                            );
+                            let mut model =
+                                super::gui_original::feed_model(&lifecycle, stream_volume);
                             // The AUDIO COMBINER section's state: the
                             // configured enable/sharing/count/channel
                             // values, the LIVE latencies, the automatic
                             // latency flag, the connected-device list,
                             // and the system-mode read-only view.
-                            model.combiner_enabled = combiner_enabled_cfg;
-                            model.sharing_enabled = sharing_enabled_cfg;
-                            model.sharing_count = sharing_count_cfg;
-                            model.chan1 = chan1_cfg;
-                            model.chan2 = chan2_cfg;
+                            // The LIVE toggle state: the barrier's
+                            // held flag IS the combiner's on/off (the
+                            // GUI's Enabled toggle holds/releases it);
+                            // the config value only armed the startup
+                            // state.
+                            // The RUNTIME state (what the toggle
+                            // flipped) is the model's truth — the
+                            // startup configuration never snaps the
+                            // toggle back, and a transiently held gate
+                            // (a start in flight, a blocked release)
+                            // never un-checks it either: the toggle is
+                            // the user's intent, the topology status
+                            // line carries the gates' deeper truth.
+                            model.combiner_enabled =
+                                combiner_runtime_for_feed.load(std::sync::atomic::Ordering::SeqCst);
+                            // The output-device dropdowns: the LIVE
+                            // sink list (name + description, the
+                            // monitor pass's snapshot) and each side's
+                            // effective target.
+                            model.output_devices = sinks_for_feed
+                                .lock()
+                                .unwrap()
+                                .iter()
+                                .map(|s| {
+                                    (s.name.clone(), s.description.clone().unwrap_or_default())
+                                })
+                                .collect();
+                            {
+                                let reg = targets_for_feed.lock().unwrap();
+                                model.target1 = Some(reg.target1.effective_name());
+                                model.target2 = Some(reg.target2.effective_name());
+                            }
+                            model.target_save_status =
+                                target_save_status_for_feed.lock().unwrap().clone();
+                            // The sharing topology's CONFIGURED and ACTIVE
+                            // counts plus the pending/error state, and the
+                            // channel selections' LIVE modes + the save
+                            // state — all from the runtime state (the
+                            // backend-confirmed truth, never stale
+                            // startup captures).
+                            {
+                                let topology = topology_for_feed.lock().unwrap();
+                                model.sharing_count = topology.configured();
+                                model.active_sharing_count = topology.active();
+                                model.sharing_topology_pending = topology.pending();
+                                model.topology_error = topology.error().map(str::to_owned);
+                            }
+                            {
+                                let channels = channels_for_feed.lock().unwrap();
+                                model.chan1 = channels.live(true);
+                                model.chan2 = channels.live(false);
+                                model.channel_save_error = channels.save_error().map(str::to_owned);
+                            }
                             let (lat1, lat2) = services_for_feed.latencies();
                             model.lat1 = lat1;
                             model.lat2 = lat2;
@@ -890,12 +1061,31 @@ impl Application {
                                 .into_iter()
                                 .map(|d| d.name)
                                 .collect();
-                            model.output_read_only = output_status.read_only;
-                            model.output_muted = output_status.observed_muted;
                             model
                         }),
+                        session: Some(asha_gui::original::SessionActions {
+                            // "Kill All Processes": stop the managed ASHA
+                            // sink session and hold the supervisor's
+                            // respawn off. OFF the GUI thread (the
+                            // graceful chain waits for the exit).
+                            kill_all: Arc::new(move || {
+                                let app = Arc::clone(&session_app);
+                                let _ = std::thread::Builder::new()
+                                    .name("gtk-kill-all".to_owned())
+                                    .spawn(move || app.gui_kill_all_processes());
+                            }),
+                            // "Restart": a fresh sink session (any live
+                            // one is replaced first). OFF the GUI thread
+                            // for the same reason.
+                            restart: Arc::new(move || {
+                                let app = Arc::clone(&session_app_restart);
+                                let _ = std::thread::Builder::new()
+                                    .name("gtk-restart".to_owned())
+                                    .spawn(move || app.gui_restart_processes());
+                            }),
+                        }),
                         combiner: Some(combiner),
-                        latency,
+                        latency: Some(latency),
                         volume: Some(volume),
                         volume_throttle_ms: throttle_ms,
                     },

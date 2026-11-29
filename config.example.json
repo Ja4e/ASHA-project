@@ -263,7 +263,8 @@
                         "FALLBACK_POLICY": "once",
                         "MODE": "legacy"
                 },
-                "COMBINER_ENABLED": true,
+                "COMBINER_ENABLED": false,
+                "COMBINER_TAKE_DEFAULT": true,
                 "DUAL_BARRIER": "strict",
                 "LATENCY": {
                         "LAT1": 34,
@@ -1067,7 +1068,7 @@
                         "APPLY_BUTTON_LABEL": "Apply",
                         "DEVICES_NONE_TEXT": "Devices: none",
                         "DEVICES_PREFIX": "Devices: ",
-                        "LATENCY_HEADING": "Latency Settings (ms)",
+                        "LATENCY_HEADING": "Audio Combiner",
                         "LATENCY_MAX": 500,
                         "LATENCY_MIN": 0,
                         "LATENCY_STEP": 1,
