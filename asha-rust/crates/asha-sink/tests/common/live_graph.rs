@@ -150,18 +150,27 @@ impl LiveGraph {
             env,
             saved_env,
         };
-        // WirePlumber is up when both of its connections (`WirePlumber`
-        // and `WirePlumber [export]`) are registered clients of the
-        // daemon (0.4.x publishes no `default` metadata in this setup).
+        // WirePlumber is ready when its main client and auxiliary
+        // client are registered. The auxiliary connection is named
+        // "WirePlumber [export]" on some versions and
+        // "WirePlumber [client]" on WirePlumber 0.5.x.
         wait_for(
             || {
-                let dump = graph.pw_dump_all().to_string();
-                // The property spelling varies by pw-dump version
-                // (1.4.x emits `": "`, older emits `":"`): match both.
-                (dump.contains("\"application.name\": \"WirePlumber\"")
-                    || dump.contains("\"application.name\":\"WirePlumber\""))
-                    && (dump.contains("\"application.name\": \"WirePlumber [export]\"")
-                        || dump.contains("\"application.name\":\"WirePlumber [export]\""))
+                let dump = graph.pw_dump_all();
+                let names: Vec<&str> = dump
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|object| {
+                        object
+                            .pointer("/info/props/application.name")
+                            .and_then(Value::as_str)
+                    })
+                    .collect();
+
+                names.contains(&"WirePlumber")
+                    && (names.contains(&"WirePlumber [export]")
+                        || names.contains(&"WirePlumber [client]"))
             },
             Duration::from_secs(20),
             "wireplumber clients",

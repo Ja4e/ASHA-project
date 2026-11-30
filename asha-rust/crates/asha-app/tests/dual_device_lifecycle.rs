@@ -10,6 +10,7 @@
 //! inside the application boundary.
 
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
@@ -77,6 +78,11 @@ impl Harness {
         ));
         std::fs::create_dir_all(&root).unwrap();
 
+        // Isolate routing from the host's PulseAudio/PipeWire session.
+        let pactl_path = root.join("pactl");
+        std::fs::write(&pactl_path, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&pactl_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
         let mut bus = Command::new(bin("mock_bluez"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -102,12 +108,15 @@ impl Harness {
                 "SECONDARY_DEVICES": ["RightAid"],
             },
         });
-        // Deterministic dual-start resolution (pactl is absent in this
-        // environment: the pinned wait bounds the TargetMissing
-        // outcome) and the lifecycle summary logging.
+        // Deterministic dual-start resolution using the test-owned
+        // fake pactl executable, never the host audio server.
         let defaults = serde_json::json!({
             "APP": { "DEVICE_LIFECYCLE_LOG": true },
-            "AUDIO": { "ROUTING": { "SINK_WAIT_TIMEOUT": "static:1.0" } },
+            "AUDIO": {
+                "PACTL_CMD": pactl_path.to_string_lossy(),
+
+                "ROUTING": { "SINK_WAIT_TIMEOUT": "static:1.0" },
+            },
         });
         for extra in [defaults, extra_config] {
             let serde_json::Value::Object(base) = &mut config else {
@@ -271,8 +280,9 @@ impl Drop for Harness {
 // The binaural pair connects; both sides are resolved from the
 // ReadOnlyProperties (the SAME hi_sync id, opposite side bits), the
 // lifecycle summary tracks both devices independently, and the
-// concurrent dual routing start reports PER-SIDE outcomes (pactl is
-// absent here: both sides report TargetMissing, the run continues).
+// concurrent dual routing start reports PER-SIDE outcomes. The
+// isolated fake pactl produces TargetMissing for the required side
+// and ModuleFailed for the optional side.
 // Losing ONE device never restarts the other.
 #[test]
 fn dual_pair_resolves_sides_and_survives_one_sided_loss() {
@@ -307,9 +317,7 @@ fn dual_pair_resolves_sides_and_survives_one_sided_loss() {
     h.wait_for_log(&format!("{LEFT_MAC}="), 20_000);
     h.wait_for_log(&format!("{RIGHT_MAC}="), 20_000);
 
-    // The concurrent dual routing start: per-side outcomes in the log
-    // (TargetMissing on both sides — pactl is absent — with the
-    // side1/side2 detail, not a single aggregate).
+    // The concurrent dual routing start: per-side outcomes in the log.
     h.wait_for_log("Audio combiner dual start: TargetMissing", 30_000);
     assert!(
         h.log.contains("side1=TargetMissing, side2=ModuleFailed"),
@@ -317,9 +325,12 @@ fn dual_pair_resolves_sides_and_survives_one_sided_loss() {
         h.log
     );
 
+    // Record the RIGHT connection-attempt count after both devices
+    // have connected. Initial connection retries are allowed.
+    let right_connecting_before_loss = h.log.matches("Connecting RightAid").count();
+
     // The LEFT device goes away (reconnect disabled — the default):
-    // the RIGHT device is NOT restarted or reconnected, and the app
-    // keeps running.
+    // the RIGHT device must not be restarted or reconnected.
     h.set_connected(LEFT_MAC, false);
     h.wait_for_log("LeftAid disconnected", 20_000);
     h.wait_for_log("ASHA sink stopped", 20_000);
@@ -329,11 +340,11 @@ fn dual_pair_resolves_sides_and_survives_one_sided_loss() {
         "must keep running after one-sided loss; log:\n{}",
         h.log
     );
-    // No reconnect attempt for the RIGHT (healthy) device: only the
-    // LEFT disconnect path runs.
-    assert!(
-        h.log.matches("Connecting RightAid").count() <= 1,
-        "the healthy side must not be restarted; log:\n{}",
+    // No additional RIGHT connection attempt after the LEFT disconnect.
+    let right_connecting_after_loss = h.log.matches("Connecting RightAid").count();
+    assert_eq!(
+        right_connecting_after_loss, right_connecting_before_loss,
+        "the healthy RIGHT device must not be restarted after LEFT loss; log:\n{}",
         h.log
     );
 

@@ -672,6 +672,7 @@ fn plane(data: &mut Data) -> (&[u8], usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicBool;
 
     // ---- packetization (the part of the C++ `Stream::Process` that
     // ---- accumulates PipeWire buffers into 320-sample packets) ----

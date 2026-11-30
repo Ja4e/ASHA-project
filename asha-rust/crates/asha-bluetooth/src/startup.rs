@@ -1091,7 +1091,11 @@ mod tests {
             fn active_service_runs_no_command_at_all() {
                 let bus = MockBus::start(behavior("active"));
                 let client = client(&bus);
-                let runner = FakeRunner::new(vec![]); // any command is a bug
+                // If native D-Bus detection regresses, provide a valid
+                // command fallback response so the failure is reported by
+                // the explicit no-command assertion below, not as an
+                // unrelated unrecognized-state result.
+                let runner = FakeRunner::new(vec![out0("active\n")]);
                 let native = FakeNative::new(crate::rfkill::RfkillWriteOutcome::Written);
                 let report = bluetooth_preflight(
                     &settings(),
@@ -1100,7 +1104,11 @@ mod tests {
                     &native,
                     Some(&client),
                 );
-                assert_eq!(report.service, ServiceStep::Active);
+                assert_eq!(
+                    report.service,
+                    ServiceStep::Active,
+                    "native report: {report:?}"
+                );
                 assert!(!report.aborted);
                 assert!(runner.calls.lock().unwrap().is_empty(), "fully native");
                 assert!(report

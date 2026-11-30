@@ -269,39 +269,51 @@ pub(crate) mod mock_support {
 
     #[interface(name = "org.freedesktop.systemd1.Manager")]
     impl MockManager {
-        fn get_unit(&self, name: &str) -> zbus::fdo::Result<OwnedObjectPath> {
-            let mut guard = self.state.lock().unwrap();
-            guard.1.get_unit.push(name.to_owned());
-            if guard.0.get_delay_ms > 0 {
-                std::thread::sleep(Duration::from_millis(guard.0.get_delay_ms));
+        async fn get_unit(&self, name: &str) -> zbus::fdo::Result<OwnedObjectPath> {
+            let (delay_ms, error) = {
+                let mut guard = self.state.lock().unwrap();
+                guard.1.get_unit.push(name.to_owned());
+                (guard.0.get_delay_ms, guard.0.get_unit_error.clone())
+            };
+
+            if delay_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
             }
-            if let Some(err) = &guard.0.get_unit_error {
+
+            if let Some(err) = error {
                 // AccessDenied by name; NoSuchUnit via the marker text
                 // (the client also maps the real
                 // Org.freedesktop.systemd1.NoSuchUnit name).
                 if err.contains("AccessDenied") {
-                    return Err(zbus::fdo::Error::AccessDenied(err.clone()));
+                    return Err(zbus::fdo::Error::AccessDenied(err));
                 }
                 return Err(zbus::fdo::Error::Failed(format!("NoSuchUnit: {err}")));
             }
+
             Ok(
                 OwnedObjectPath::try_from("/org/freedesktop/systemd1/unit/mock")
                     .expect("unit path"),
             )
         }
 
-        fn start_unit(&self, name: &str, mode: &str) -> zbus::fdo::Result<OwnedObjectPath> {
-            let mut guard = self.state.lock().unwrap();
-            guard.1.start_unit.push((name.to_owned(), mode.to_owned()));
-            if guard.0.start_delay_ms > 0 {
-                std::thread::sleep(Duration::from_millis(guard.0.start_delay_ms));
+        async fn start_unit(&self, name: &str, mode: &str) -> zbus::fdo::Result<OwnedObjectPath> {
+            let (delay_ms, error) = {
+                let mut guard = self.state.lock().unwrap();
+                guard.1.start_unit.push((name.to_owned(), mode.to_owned()));
+                (guard.0.start_delay_ms, guard.0.start_error.clone())
+            };
+
+            if delay_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
             }
-            if let Some(err) = &guard.0.start_error {
+
+            if let Some(err) = error {
                 if err.contains("AccessDenied") {
-                    return Err(zbus::fdo::Error::AccessDenied(err.clone()));
+                    return Err(zbus::fdo::Error::AccessDenied(err));
                 }
-                return Err(zbus::fdo::Error::Failed(err.clone()));
+                return Err(zbus::fdo::Error::Failed(err));
             }
+
             Ok(OwnedObjectPath::try_from("/org/freedesktop/systemd1/job/mock").expect("job path"))
         }
     }
@@ -437,6 +449,34 @@ pub(crate) mod mock_support {
                     .unwrap();
                 runtime().block_on(builder.build()).unwrap()
             };
+            // `Builder::build` completes the connection setup, but keep
+            // the fixture deterministic by waiting until the private
+            // daemon reports the service name as owned before handing
+            // the address to a client. This avoids a startup race where
+            // the test client can observe NameAbsent immediately after
+            // the mock server connection is created.
+            let probe_async = runtime()
+                .block_on(
+                    zbus::connection::Builder::address(address.as_str())
+                        .unwrap()
+                        .build(),
+                )
+                .unwrap();
+            let probe = zbus::blocking::Connection::from(probe_async);
+            let dbus = zbus::blocking::fdo::DBusProxy::new(&probe).unwrap();
+            let mut owned = false;
+            for _ in 0..100 {
+                let service_name = zbus::names::BusName::try_from(SYSTEMD1_NAME).unwrap();
+                if dbus.name_has_owner(service_name).unwrap_or(false) {
+                    owned = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(
+                owned,
+                "mock systemd1 service did not acquire its D-Bus name"
+            );
             Self {
                 address,
                 state,
