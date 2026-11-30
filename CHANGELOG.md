@@ -1,8 +1,228 @@
+## 2026-11-29 (5) — the Output slider removed; Kill All Processes / Restart buttons in the original window
+
+- **The "Output:" slider is gone** (the original window's Row 4, the combined-output percent scale): it had no observable effect on the audio path, and the real volume controls — the per-device GATT stream (−128..0) and microphone (0..255) sliders — remain. Removed end-to-end: the widget row and its `OUTPUT_SLIDERS` tracking, the `SliderSnapshot` output fields, `OriginalWindowModel::{output_volume_percent, output_read_only, output_muted}`, `VolumeActions::set_output_volume`, the app's `gtk-output-volume` worker wiring, and the `output_volume_percent` argument of `feed_model`. The physical output level stays where it always was: the desktop's own volume control.
+- **"Kill All Processes" / "Restart" buttons** close the original window (a separator + button pair below the latency block): Kill All stops the managed ASHA sink session — the graceful `ASHA.SHUTDOWN_SIGNAL` (SIGINT) → grace → SIGTERM → SIGKILL chain with the full reader reap — and KEEPS it down: the new `ProcessControl` suspension flag holds the supervisor's recovery respawn off (without it the main loop's poll would undo the kill within one 0.5 s tick). Restart clears the suspension and spawns a fresh session (any live one is replaced first) — it works from any state: suspended, live, or dead. The application itself (manager + GUI) stays up in both cases; the actions run off the GUI thread (the kill chain's graceful phase can wait seconds).
+- **`asha-app`'s `gui` feature re-scoped**: `asha-gui` is now a non-optional dependency with `default-features = false` (model only, no GTK system libraries) and `gui = ["asha-gui/gtk"]`; `gui_original` (the model feed — pure logic over the lifecycle registry) is ungated, so its tests run HEADLESS. The widget layer (`app/gui.rs`, `asha-gui/host*`) stays behind the feature.
+- **Verified headless**: asha-app **298 passed** (was 287: +5 `process_control` tests, the `gui_original` feed tests now running headless, the feed signature change), asha-gui **31**, asha-sink **91**, asha-audio **75**; the same two sandbox-environmental failures as the pristine build (the combiner-exit timing race; the sink-death test that needs the real pipewire-built `asha-sink-app` — libpipewire headers are unavailable on this host). `cargo fmt --check` clean; `cargo clippy -p asha-gui -p asha-app --no-default-features --all-targets -- -D warnings` clean.
+- **The gtk widget layer's verification** (it compiles only with the `gtk` feature — GTK4 dev libraries are unavailable on this build host, so no gtk compile ran here): every gtk-gated file was DIFF-AUDITED against the pristine git tree (2dc5822) hunk by hunk — every difference is an intended removal (the Output slider) or addition (SessionActions, the button row); a static cross-check confirms every thread-local used via `.with()` is declared; a call-site arity check confirms `build_window` (7 args), `build_grid` (6), `update_window_in_place` (1) and every touched struct literal (`VolumeActions` = the two GATT channels, `SessionActions` = kill_all+restart, `OriginalHostConfig` carries `session`) match the new signatures. This audit was added AFTER a first delivery shipped with a script-cut bug (11 widget statics accidentally removed with `OUTPUT_SLIDERS` — 62 compile errors); the restoration is verbatim from git history. Run `cargo test -p asha-gui` on a machine with GTK4 dev libraries (under Xvfb for the window tests) for the full window-level verification.
+
+## 2026-11-29 (4) — ASHA.SILENCE_HOLD_SECONDS=0 actually works again (the silence-hold window restored for every algorithm)
+
+- **The established semantics** (the configurability matrix's `ASHA.SILENCE_HOLD_SECONDS` row, `SilencePolicy`'s doc, and the `PHASE80C_silence_hold_zero_fix` code): `> 0` — on a PipeWire PAUSED the sides are NOT stopped for up to that many seconds (the registry default 30 s; a resume inside the window needs NO ACP Stop/Start; expiry without a resume runs the normal stop); `forever` — no expiry; **`0.0 && !forever` — the legacy immediate stop on every pause**. Zero is a configured value, never "unset".
+- **The regression**: pw.rs's PAUSED arm had grown an algorithm-conditional early branch — for the `threaded` buffer variants (the DEFAULT) a PAUSED did NOTHING: no hold engagement, no immediate stop. Both the zero semantics AND the window's expiry were unreachable for the default algorithm (the manager's deferred stop was the only thing that could ever stop the stream, and only when its dispatch was enabled). The PHASE80C code engaged the hold — or stopped immediately — for EVERY algorithm.
+- **The fix**: the PAUSED arm decides through `pause_hold_engages(policy)` (`hold_seconds > 0 || forever`) — algorithm-independent; the hold ticker itself decides whether to FEED silence packets (`ticker_feeds_silence`, the `threaded*` variants pace their own dry-ring silence and get a timing-only ticker — no direct sends, the existing contract). The pause-hold machinery moved OUT of the `pipewire`-gated module into `asha-sink/src/pause_hold.rs` (pure `Buffer`-boundary logic): the policy is now compiled — and its tests run — WITHOUT libpipewire, which is exactly why the regression was invisible before (pw.rs only compiled with the feature on).
+- **The zero trace (all layers verified)**: the resolver passes a configured `0.0` (only an ABSENT key falls back to the registry's 30.0 — new test); `sink.rs` ALWAYS forwards `--silence_hold` including 0 (the sink's own default is 30 s — omitting the token silently kept the 30 s hold; already fixed, covered by `silence_hold_zero_from_config_reaches_the_sink_argv`); the sink's argv parse bounds are 0..86400 with 0 valid; the manager's clamp `max(ASHA_CONTROL.STOP_MIN_PAUSE_SECONDS, SILENCE_HOLD)` (INFINITY under `forever`) keeps the manager's stop behind the sink's hold decision, and a 0/0 configuration dispatches the stop IMMEDIATELY.
+- **Tests (new)**: `paused_policy_decision_table_covers_thirty_and_zero` (30/0/forever × threaded/ticker, the decision the PAUSED arm takes); `a_repeated_pause_supersedes_the_previous_hold_exactly_once` (a superseded ticker exits without stopping — no stale timers, one stop); the nine hold tests now run headless in `pause_hold`; `zero_silence_hold_with_a_zero_min_pause_stops_immediately`, `repeated_pause_reports_coalesce_into_one_stop`, `shutdown_cancels_a_pending_deferred_stop` (the manager's deferred-stop lifecycle), and `a_configured_zero_silence_hold_is_not_masked_by_the_default` (the resolver). The live pipeline test's threaded policy corrected to the 30 s window it always meant (its reconnect-continuity contract requires a hold; `0.0` is the immediate stop that would defeat it).
+- **Reverted**: the previous entry's `cleanup_loopback` null-sink 0% write — it was a misreading of "stop stream silence with 0" (a routing-side volume operation, not the silence-hold semantics) and is unrelated to this fix.
+- **Verified**: asha-sink **91 passed** (including the 9 pause-hold tests, now headless) + asha-audio **75 passed** + asha-app headless **287 passed**, with the same two sandbox-environmental failures as the pristine prior build (the combiner-exit timing race and the sink-death test that needs the real pipewire-built `asha-sink-app`); `cargo fmt --check` clean; `cargo clippy -p asha-sink -p asha-app --no-default-features --all-targets -- -D warnings` clean. The pw.rs PAUSED-arm edit itself compiles only with the `pipewire` feature (libpipewire headers are unavailable on this build host — review-verified; the moved `pause_hold` module carries the logic and its tests).
+
+## 2026-11-29 (3) — the legacy backend grows the branch surface; stop-side silence; latency/channel/volume fixes
+
+- **The pactl backend implements the per-branch operations** (this is what every "not supported by this backend" warning was): `PactlBackend` now carries a SHARED `LegacyBranchTable` (every instance the session factory constructs sees the same branches — the combiner's creations, the barrier's gates and the volume controller's gain meet in one place) plus the topology's channel maps. **The routing gate**: hold/release mute/unmute every branch's null sink (`set-sink-mute`, the branch's OWN source — never the loopback targets, the user's devices); the observed state parses the full `pactl list sinks` (present = the null exists, gated = the observed mute flag). **The software gain**: one linear amplitude → the pulse CUBIC percent → every branch's null sink (`0.6` linear ≈ `84%` pulse); an empty branch set is a no-op, never a refusal (a refusal would drive the caller's sink-volume fallback onto the combined sink on every slider move). **The live channel selection**: the branch's loopback is recreated with the new `channel_map` (unload + load — the same shape a latency change takes). `observe_sink`/`set_sink_mute`/`set_sink_volume_linear`/`probe_output_volume` are also implemented (pactl never *claims* the hardware marker — Auto mode falls to the now-working branch gain honestly). Five new unit tests + the process-level channel seeding test cover the surface.
+- **Latency adjust fixed to the Python contract**: the GUI's Apply gated on the BOOTSTRAP `combiner_enabled` constant — a session whose combiner was enabled later (the toggle) or whose startup constant disagreed silently refused every pair ("latency does not work"). The pair now ALWAYS reaches `Combiner::set_latencies` (a running combiner recreates the loopbacks at the new `latency_msec`; a stopped one records the desired values), and an out-of-range refusal is LOUD (the allowed range is logged — the Python raises through `check_latency`).
+- **Volume in software mode no longer makes sound**: the gain lands on the branch null sinks (in-branch, pre-loopback — a plain sink-volume write; no combine-module rebalance), and the inactive "hardware stage at maximum" write happens ONLY when the observed level is not already the maximum — an unconditional pactl write on every slider move was rebalancing the combine module (the audible artifact). The Python original's rule holds: a physical device's volume is never written by this application.
+- **`routing-target-1` explained and removed from the device rows**: it is a lifecycle pseudo-device (`routing-target-N`, one per routing side, recorded from the combiner's dual report for the logs/diagnostics) — NOT an audio-streamer device. The original window's model feed now filters the `routing-target-` prefix: the ASHA streamer's left/right rows show hearing aids only (the combiner and the streamer stay separate surfaces).
+- **Logging hygiene**: the `[DUAL-BARRIER] [DUAL-BARRIER]` doubled prefix (the logger's tag + a manual prefix in the message) and the same `[OUTPUT-VOLUME]` doubling are gone; the `routing branch gates unavailable` warning class no longer fires on the legacy backend at all (the gates exist there now).
+- **Verified**: the headless suites **340 passed / 0 failed** (asha-audio incl. the 5 new branch tests, asha-app unit + integration), the remaining crates **424 passed / 0 failed**; `cargo fmt --check` clean; `cargo clippy -p asha-audio -p asha-app --no-default-features --all-targets -- -D warnings` clean. This build host lacks the GTK4/PipeWire dev headers (no root), so the gui-feature compile (incl. the `gui.rs` latency edit — mechanical: one gate expression removed, one field dropped) and the 42 Xvfb GTK tests were NOT runnable here; the two process-level failures on this host (the combiner-exit timing race and the sink-death test that needs the real `asha-sink-app`) reproduce IDENTICALLY on the pristine prior build in this sandbox — environmental, not regressions.
+
+## 2026-11-29 (2) — the volume policy, the main-audio routing, the exit cleanup and the device dropdowns
+
+- **Why 159%?** The output-volume controller (software mode is the default) wrote its percent straight onto the loopback TARGETS — the user's physical output devices (`set-sink-volume bluez_output.… 159%`). Fixed: the volume surface is the application's OWN combined sink (the in-process branch gain on the native backend), and a physical device's volume is never written by this application anymore — the legacy device-volume save/restore in the combiner is gone with it.
+- **The loopback volume policy (as requested)**: each side's null sink — the loopback's source — is created at **0%** (silent while the topology is still sorting) and opens to **100%** exactly when the side is routed; the last side's attach is the "all sorted" moment. Verified in the pactl wire sequence.
+- **The main audio routes through the combiner**: a completed start moves the session's DEFAULT SINK to the combined sink (`AUDIO.COMBINER_TAKE_DEFAULT`, default on), remembering the prior default first. Stop, the dual stop and the process exit RESTORE it — the session never points at an unloaded sink after the app goes away (this is what made the exit look "not removed properly": the modules did unload, but the default was left dangling at the dead combined sink). A server restart invalidates the remembered prior; the next start re-observes it.
+- **The exit cleanup is now visible and proven**: the shutdown path restores the default and unloads every owned module BEFORE the backend teardown, logs "Audio combiner stopped (shutdown)…", and the new process test (`combiner_exit_cleanup`) asserts the whole contract end-to-end through the logging pactl shim: take while running, 0%→100% loopback source, zero device-volume writes, restore + unload at SIGTERM.
+- **The GUI reshape**: the section is titled **"Audio Combiner"** (was "Latency Settings (ms)") — it IS the enable/disable for the combiner; the "Share audio across devices" toggle and the "Devices" count spinner are REMOVED (they echoed the startup configuration, so the GUI kept overriding the user's setting); each side's fixed device label is replaced by an **output-device DROPDOWN** over the live sink list — a pick retargets that side's loopback LIVE through one monitor reconcile; a **Save output devices** button persists the picks to the config file (`AUDIO.ROUTING.TARGET1/2` as exact-name selectors) unconditionally, whatever the persistence settings say, with the result shown beside it.
+- **The zombie loopback question (recap)**: yes — foreign `module-loopback`/`module-null-sink`/`module-combine-sink` entries referencing the topology names are reaped every `AUDIO.ZOMBIE_RECONCILE_INTERVAL` (30 s) and on audio-server events; a clean exit unloads everything the app owns.
+- **Verified**: full workspace **837 passed / 0 failed**; the GTK suite under Xvfb **42 passed / 0 failed** (new: the dropdown in-place test); `cargo fmt --check` and `cargo clippy --workspace --all-targets -- -D warnings` clean; the registry (709 options), example-config and documentation checks green.
+
+## 2026-11-29 — the combiner's Enabled toggle actually works; latency settings hide when disabled
+
+- **The bug**: the GUI's Enabled toggle was anchored to `AUDIO.COMBINER_ENABLED` — with the default (false) every check snapped back on the next model refresh, so the button did nothing; and even with the config enabled, "off" only held the forwarding gates while the loopback/null/combine modules kept routing, and `engine_release` (which waits for branch readiness) ran ON the GTK thread.
+- **The fix**: the toggle now drives a RUNTIME enabled state (`combiner_runtime`, seeded from the configuration at bootstrap). **Off**: the acknowledged HOLD runs immediately, the topology stops through the ESTABLISHED stop lifecycle on a worker (`stop_combiner_for_disable` — the modules unload, the active count observes the drop), and the model refresh follows at once. **On**: the established start lifecycle runs on a worker (targets, the configured sharing count, the branches, the channel seeding) and the release — with its readiness/generation checks — FOLLOWS the start, never precedes it, never on the GTK thread. The feed reports the runtime state, so the toggle can never snap back to the startup configuration; a runtime-disabled combiner is no longer resurrected by a reconnect or an audio-server restart.
+- **The latency settings + status hide when disabled**: the spins, the Apply/Reset row, the automatic-latency toggle and the two status lines belong to a RUNNING combiner (it needs those latency settings) — they flip visibility IN PLACE when the combiner is disabled (no rebuild: the rebuild counter in the snapshot proves it), and the channel packs / sharing controls / devices row stay reachable so the user re-enables without a restart.
+- **Zombie loopback reconciliation (verified, already present, now runtime-gated)**: `Combiner::reconcile_foreign_modules` reaps FOREIGN `module-loopback` / `module-null-sink` / `module-combine-sink` entries whose arguments reference our topology names — every `AUDIO.ZOMBIE_RECONCILE_INTERVAL` (default 30 s), on audio-server events, and after restarts — while owned module ids and unrelated modules are left alone (the `zombie_reconcile_unloads_only_foreign_topology_modules` test covers the loopback case). A clean exit unloads everything the app owns (`stop` + `begin_shutdown`); modules leaked by a KILLED manager are exactly what the interval pass reaps. The pass now follows the RUNTIME state (a GUI-disabled combiner still reaps while it runs; the gate is no longer only the startup configuration).
+- **Verified**: full workspace **831 passed / 0 failed**; the GTK suite under Xvfb **41 passed / 0 failed** (new: `disabled_combiner_hides_the_latency_settings_and_the_status_in_place` — visibility flip, no rebuild, no spurious writes); `cargo fmt --check` and `cargo clippy --workspace --all-targets -- -D warnings` clean; docs checks green.
+
+## 2026-11-28 (2) — truthful sharing topology + persistent channel selection
+
+- **The sharing count is now CONFIGURED vs ACTIVE.** `AUDIO.SHARING_COUNT` (validated 1..=2; larger requests rejected explicitly, never truncated) is the configured intent: the GUI spinner records it immediately, the ACTIVE count is OBSERVED from the combiner's established loopback branches (`Combiner::active_shared_outputs`) after every start, monitor pass and stop — never derived from the configuration or the spinner. The new `SharingTopologyState` (`asha-app/src/app/sharing_topology.rs`) carries configured/active/pending/error; a change arms the topology the NEXT combiner start materializes, through the established recovery lifecycle — no branch is torn down from a GTK callback, no second coordinator, the HOLD/RELEASE barrier and readiness/generation checks untouched (a failed activation keeps the gates where the protocol left them — regression-tested).
+- **The count of 1 materializes a real single-output topology**: side 1's branch only (no side-2 null or loopback, the combined sink's slaves list is side 1 alone); the monitor never recreates side 2 under it. Verified with the scripted backend and at the process level through a logging `pactl` shim.
+- **The GUI shows the truth**: the combiner section gained an in-place status line — `Active sharing count: N` / `Configured sharing count: M`, a `Restart/recovery required to apply` marker whenever they differ (derived from the displayed values), and the activation error. Ordinary status updates swap label text only — never a grid rebuild (a rebuild counter in the snapshot proves it in the tests).
+- **Channel selections persist** (`AUDIO.CHAN1`/`CHAN2`, values both/left/right, schema unchanged): a GUI change applies LIVE through the routing backend first, then — only on acceptance — `save_channels_to_config` persists BOTH keys in ONE atomic write to the canonical `AUDIO.ROUTING.CHAN1/2` location (temp file in the same directory, fsync, original permissions preserved, atomic rename, directory fsync; unrelated keys preserved; the legacy flat and hierarchical spellings removed in the same write; a persistent flock anchor — deleting the lock file after unlocking breaks mutual exclusion, found by the concurrency test). A backend refusal restores the GUI to the live mode and saves nothing; a failed save keeps the runtime change, reports it, and **Apply retries the save alone** (never reapplying the mode). On startup the configured selections seed the freshly started branches (the same live pathway; the legacy `pactl` backend's documented refusal carries the persisted mode).
+- **Verified**: full workspace **830 passed / 0 failed**; the GTK suite under Xvfb **40 passed / 0 failed** (including the new status/no-rebuild/no-write test); `cargo fmt --check` and `cargo clippy --workspace --all-targets -- -D warnings` clean; `tools/doc_check.py --quick`, `tools/example_config.py --check`, `asha-rust/scripts/extract_registry.py --verify` all green.
+
+## 2026-11-28 — CI green round two, the always-reachable combiner section, Apply + Enter
+
+- **CI (GitHub Actions)**: the lint job now installs the native GTK/PipeWire dev libraries (clippy `--all-targets` compiles the workspace — `glib-sys` needs `pkg-config` to find them); the integration job builds the release binaries (`--bins`) before the process-level tests, which spawn `mock_bluez`/the manager/ the sink from `target/release` (a fresh runner never sees the build job's target dir). The docs job's 15 findings fixed: five stale "702 registered" counts → 708, the frozen CLI surface gained the 6 registry flags the Rust manager already registers (`--dual-barrier`, the output-volume/combiner/sharing flags), the genuinely foreign flags (`--silence_hold`, `--user`, `--bins`) joined the checker's FOREIGN_FLAGS, the plan doc's stale volume-mode key name → the registered `AUDIO.OUTPUT_VOLUME_MODE`, the report's test paths made repo-relative, and the docs-index links that were root-relative in a docs/ file fixed — `doc_check.py --quick` fully green (88 files).
+- **The combiner/audio-delay section is always reachable and OFF by default**: `AUDIO.COMBINER_ENABLED` now defaults to `false` (the manager holds the forwarding gates at startup — `engine_hold("startup-combiner-disabled")`), and the GUI section stays visible with its **Enabled** toggle reflecting the LIVE barrier state (the model reads `!barrier.status().held`), so the combined output is turned on and off on the go without a restart. The section no longer disappears when disabled, and the window refresh no longer rebuilds on the toggle (the structural fingerprint dropped `combiner_enabled`).
+- **The Apply button is always there and Enter applies**: the section's Apply/Reset row is built unconditionally (the latency actions are now always wired by the app — `GTK.SHOW_LATENCY_CONTROLS` only gated the legacy standalone block, which no longer duplicates the section's controls), and an `EventControllerKey` on the section maps **Enter/KP_Enter to the same apply closure** the button takes (a refusal still restores the live values).
+- **The section sizes like the latency block**: every row, the spins and the section itself expand to the window's full width (they line up with the volume controls below instead of huddling left).
+- **Real device names**: the section's per-side rows show the devices' own aliases ("Left Aid"/"Right Aid"), not generic "Device 1/Device 2" (updated in place as devices come and go; "Left"/"Right" only while absent).
+- **Close/reopen races fixed** (found while re-verifying): a model refresh no longer re-opens a user-closed window (only `open()` reopens — a telemetry refresh against a destroyed window is dropped), and the refresh path stopped calling `present()` on every refresh (a present storm could race the close's destroy). The process-level GUI tests serialize their X usage across test threads AND parallel test binaries via a BSD `flock` (std's record locks are per-process and did not serialize threads), with wider poll budgets for loaded runners.
+- **Re-verified**: the full workspace suite **810 passed / 0 failed**; 39 GTK tests under Xvfb; `cargo fmt --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `tools/doc_check.py --quick`, `tools/example_config.py --check` and `asha-rust/scripts/extract_registry.py --verify` all green.
+
+## 2026-11-27 — CI green, the system-volume rename, the draggable sliders
+
+- CI fixes: the toolchain file now installs the rustfmt/clippy components (the fmt job's auto-install was minimal-profile and lacked cargo-fmt); `asha-manager --version`/`-V` prints `asha-manager 0.0.1` and exits 0 (the workspace version is now 0.0.1); every clippy `-D warnings` violation in the tree was fixed (doc-list indentation, needless lifetimes, literal-bool asserts, Default-reassignment, dead code, complex types); the docs-consistency pins (extract_registry.py, example_config.json) were updated for the new registry keys and pass again.
+- Naming: GnomeVolumeAuthority → SystemVolumeAuthority, VolumeMode::Gnome → System, AUDIO.OUTPUT_VOLUME_MODE spelling `gnome` → `system`. The implementation was always standard PipeWire/PulseAudio interfaces (node Props observation, the default-sink metadata, linear channelVolumes, the pulse cubic display conversion) — the naming no longer suggests a desktop-specific dependency.
+- The horizontal sliders are properly draggable now: a refresh no longer rebuilds the whole grid (the rebuild destroyed the scale mid-drag — the volume write itself triggered the refresh, so every drag died instantly). Same-structure refreshes update the tracked widgets IN PLACE under an update lock (programmatic sets never fire the write channels; only real user gestures write); a structural change (the combiner section toggling) still rebuilds. Regression-tested: a refresh never writes, and the live slider still writes afterwards.
+- New drag-regression assertions in the GTK combiner test; 39 GTK tests green under Xvfb; the full workspace suite green; clippy clean.
+
+## 2026-11-27 — the Python combiner GUI restoration + GNOME volume integration
+
+- Restored the PYTHON design's Audio Combiner and Audio Delay section (the original tree recovered into python/) integrated ABOVE the volume controls, live-toggleable without a restart (AUDIO.COMBINER_ENABLED).
+- LEFT / RIGHT / BOTH channel selection per shared device: the duplication runs in the branch's capture path from a LIVE atomic (ChannelMode moved to asha-core); the packs sit next to each side's latency spin; changes take effect at the next quantum.
+- Configurable sharing: AUDIO.SHARING_ENABLED/AUDIO.SHARING_COUNT (default 2, validated 1..=2, larger requests rejected explicitly); toggles drive the routing-gate hold/release.
+- Unified volume policy: SOFTWARE (the new default) pins the hardware stage at maximum; HARDWARE pins the branch gain at unity; transitions are transactional with rollback.
+- New GNOME mode (AUDIO.OUTPUT_VOLUME_MODE=gnome): GNOME owns the volume — the app observes the default sink (event-driven, epoch-guarded), mirrors the linear volume and mute to additional shared outputs (pulse-cubic conversion only for display), keeps software gain at unity, never falls back to software attenuation; the Output slider becomes read-only showing the observed level.
+- Automatic latency: runtime toggle (PL engine set_enabled/is_enabled).
+- Tests: 810 workspace-wide, 39 GTK tests under Xvfb, clippy clean.
+
+## GUI repair, volume-control audit and GNOME integration investigation
+
+- GUI: the original-design window now refreshes live on device events (the C++ `SetDevice*Callback` chain the port was missing); RSSI, Battery1 percentage, the device alias and confirmed per-device volumes flow into the window; unavailable telemetry shows an explicit `—`; the title row distinguishes searching ("No device found"), connected and removed states like the C++.
+- Title: the registry defaults `GTK.WINDOW_TITLE`/`GTK.GATT_ONLY_TITLE` renamed to "ASHA Manager" (still configurable).
+- Sliders: deterministic initialization from the coordinator's applied volume and the output controller's applied percent (no zero-start); every scale draws its numerical value; confirmed writes update the displayed value.
+- Bluetooth: `BluezDevice.battery` + `ManagedObjects::battery_of` (org.bluez.Battery1, range-validated); the monitor converges Battery1 property changes; `ManagerEvent::DeviceAdded` carries `rssi`/`battery`.
+- Lock: the singleton lock descriptor is now duplicated with `F_DUPFD_CLOEXEC` — a SIGKILLed instance no longer leaves the flock held by an orphaned sink child, restoring the clean-restart guarantee.
+- Events: new `Event::DeviceTelemetry` (telemetry/confirmed-volume refresh trigger).
+- Tests: battery parsing, feed telemetry, lifecycle telemetry, the GTK widget lifecycle test (searching → connected → updated → unavailable → removed → reconnected), and the existing suites — 803 passed workspace-wide.
+- Reports: docs/GUI_BUG_REPORT.md, docs/OUTPUT_VOLUME_ARCHITECTURE.md, docs/CPP_RUST_COMPARISON.md, docs/GNOME_VOLUME_INVESTIGATION.md, docs/VERIFICATION_REPORT.md.
+
 # Changelog
 
 Notable user-visible changes. The engineering history (the Python→Rust
 migration record and the per-phase reports) lives in the git history;
 this file records what changed from a user's perspective.
+
+## 2026-11 — the verification pass (fixes)
+
+- The asha-sink's PipeWire stream now survives PipeWire 1.4's
+  idle-pause: when no producer is linked, pw 1.4 transitions the node
+  to PAUSED (pw <= 1.0 merely stopped delivering buffers), which used
+  to run the legacy stop-on-pause path and tear the ASHA stream down
+  (a sequence reset on every producer gap). Buffers with their own
+  delivery thread (the `threaded*` variants — the production default)
+  now ignore a PipeWire PAUSED by design: their delivery thread paces
+  dry-ring silence, the sides keep streaming, and a quick resume
+  continues in the same ring with no ACP Stop/Start. The pause/stop
+  policy is unchanged for the algorithms that need the hold ticker.
+  The live pipeline test's stream policy argument now matches the
+  threaded buffer's own derivation (`ticker_feeds_silence=false`),
+  which is what the aggregator produces for the default algorithm.
+
+- `engine_release` (the release choke point's barrier step) treated
+  "branch state unavailable" (the legacy backend's refusal) as a
+  verification failure, which would have kept the legacy sink-side gate
+  held forever. Unavailable now degrades exactly like the Phase H hold
+  refusal: logged once, the sink-side gate remains the only forwarding
+  gate; only a genuine not-ready (or the strict timeout) refuses.
+- The three new registry entries were missing from the registry's
+  `canonical`, `defaults` and `schema` maps (only `options` had them),
+  which poisoned the config registry's lazy loader and cascaded into 31
+  downstream test failures. All maps now carry the keys; the stale
+  `registry_loads` pin (699, predating three phase-80 keys) is corrected
+  to 705 with an accounting comment.
+- The GUI output-volume slider gained the host automation path
+  (`set_output_volume`) mirroring the device sliders, and the volume
+  test now also asserts the third domain never writes through the
+  stream or microphone channels.
+- The asha-sink live-graph wait condition accepts both pw-dump property
+  spellings (`"key": "v"` and `"key":"v"` — a pw-dump 1.4 formatting
+  difference, not a semantic change).
+
+## 2026-11 — the native dual-output backend (server-acknowledged)
+
+- The native PipeWire backend is now REAL end-to-end (feature
+  `pipewire`): every create/destroy/write is confirmed by a
+  `pw_core_sync` round trip plus a graph observation before its `Ok`
+  leaves `asha-audio/src/pw.rs` — the four former record-only stubs
+  (loopback, combined, default-sink, volume) are implemented, and a
+  failed verification now refuses instead of silently succeeding.
+- `create_loopback` is an in-process branch (the module-loopback
+  replacement): a capture stream from the side null-sink's monitor, a
+  playback stream into the target, a lock-free ring, and a
+  CLOSED-by-default branch gate (the sink's gate discipline).
+  `create_combined` links the combined virtual sink into every slave
+  with `link-factory` objects; a partial graph is never reported as
+  complete. Live-verified against PipeWire 1.4.2 + WirePlumber 0.5.8:
+  audio flows through both branches, both targets carry the same
+  logical audio, HOLD silences both (zero NEW frames while held), and
+  the full teardown leaves nothing behind
+  (`asha-audio/tests/pw_live_routes.rs`).
+- The strict dual-output barrier (`AUDIO.DUAL_BARRIER`, default
+  `strict`): the StreamControlEngine's Phase H closes the routing
+  gates FIRST, and the release choke point verifies every branch
+  (present + streaming) before ANY gate opens. `independent` and
+  `off` deliberately weaken the invariant and say so loudly.
+- The combined physical-output volume (`AUDIO.OUTPUT_VOLUME_MODE`,
+  default `auto`; `AUDIO.OUTPUT_VOLUME_DEFAULT`): one GUI "Output:"
+  slider (the original-design window, throttled off the GUI thread)
+  drives identical VERIFIED volume on both targets in hardware mode,
+  or the identical in-process branch gain in software mode — never a
+  mix; a failed hardware write transitions both to software safely.
+  The GATT stream and microphone volume domains are untouched. The
+  hardware claim comes only from a device route's hardware-flagged
+  `channelVolumes` (never a successful submission alone): the
+  null-sink test graph honestly reports software.
+- `set_default_sink` writes the `default.audio.sink` metadata in the
+  `{"name":...}` spelling WirePlumber adopts, with readback
+  verification.
+
+## 2026-11 — the dual-device audio architecture
+
+- The original-design window's sliders WRITE: the stream volume
+  (-128..0) posts the two's-complement byte through the same
+  GattWriter the manual GATT queue uses (volume persistence
+  included), the microphone volume (0..255) writes to the
+  external-volume characteristic (new GATT.MIC_VOLUME_ID /
+  GATT.MIC_VOLUME_SEC_ID settings), per side, with the C++
+  PendingEvent coalescing (GTK.ORIGINAL_VOLUME_THROTTLE_MS) and the
+  write on a worker thread off the GUI thread. Verified
+  display-level under Xvfb (see TESTING.md).
+- The original-design window is now the FAITHFUL C++ GUI port: the
+  sink-name title, the HiSync `Id:` line, the `Reconnect Rssi` scale
+  and the left/right device grids with HORIZONTAL Volume (-128..0)
+  and Microphone (0..255) scales (vertical scales and the non-C++
+  streaming line are gone). The latency controls are hidden by
+  default; the new `GTK.SHOW_LATENCY_CONTROLS` (default false)
+  appends the Python design's latency block (heading, two spin
+  buttons, Apply/Reset) in the SAME window, wired to the same
+  latency services the legacy window uses. Verified display-level
+  under Xvfb (see TESTING.md).
+- The original-design GTK window (the default `GTK.DESIGN`) actually
+  shows now: its host presented the window without ever running a
+  main loop (the window never mapped). It runs on a dedicated GUI
+  thread with a map-verified open, destroy-on-close (the backend is
+  unaffected), rebuild-on-reopen, and honors `GTK.WINDOW_TITLE`.
+  Verified display-level under Xvfb (see TESTING.md).
+- The audio routing operations now run behind one routing-backend
+  boundary: the pactl backend (default, unchanged wire behavior) and a
+  native in-process PipeWire backend (`AUDIO.BACKEND`,
+  `AUDIO.NATIVE_FALLBACK_POLICY`). The native backend's registry/event
+  path and real null-sink node creation (create + unload, live-verified
+  against a private PipeWire 1.4.2/WirePlumber 0.5.8 graph) are in; the
+  playback routes are not built yet, so the pactl backend stays the
+  default.
+- The two routing targets start, stop and reconcile concurrently with
+  per-side outcomes and recovery; a failing side never tears down the
+  healthy one (`AUDIO.START_CONCURRENT`, `AUDIO.START_MIN_SIDES`).
+- Routing targets resolve by stable identity — name, description, the
+  server default sink, or ASHA-aware auto discovery
+  (`AUDIO.TARGET1_MODE`/`TARGET2_MODE`); stale resolutions are
+  invalidated and re-resolved, never silently redirected.
+- `AUDIO.ROUTING_MODE=separate` routes the left channel to one
+  physical output and the right channel to another, independent of the
+  ASHA G.722 codec.
+- The manager reads each hearing aid's side (left/right) and pair id
+  from the ASHA Read-Only-Properties characteristic and tracks
+  per-device lifecycle records.
+- The GUI can use the original C++-derived window design (fixed
+  left/right device widgets, throttled volume sliders) or the Rust
+  design (`GTK.DESIGN`); both share one services backend.
+- The documentation was consolidated: phase reports and archives
+  removed (git history retains them), the docs now describe the
+  current implementation.
 
 ## Earlier
 
