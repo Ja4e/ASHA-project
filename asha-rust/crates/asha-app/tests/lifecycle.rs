@@ -648,14 +648,36 @@ fn lifecycle_invalid_config_exits_with_config_error() {
 }
 
 // No configured devices: exit 3 before any Bluetooth startup.
+// Use an isolated HOME so the user's real configuration cannot affect
+// this default-configuration contract test.
 #[test]
 fn lifecycle_no_devices_exits_3() {
     let _serial = serial();
+    let root = std::env::temp_dir().join(format!(
+        "p111_no_devices_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+
     let out = Command::new(bin("asha-manager"))
+        .env("HOME", &root)
         .env("ASHA_DBUS_ADDRESS", "unix:path=/nonexistent")
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(3));
+
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "expected APP.EXIT_CODE_NO_DEVICES; stdout: {}; stderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+
+    std::fs::remove_dir_all(&root).ok();
 }
 
 // Missing configuration file (explicit --config, file absent): the

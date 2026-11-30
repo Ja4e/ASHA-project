@@ -388,10 +388,14 @@ mod tests {
     }
 
     fn temp_dir() -> PathBuf {
+        // A function-local static is shared by all parallel tests. Creating a
+        // fresh AtomicUsize on every call always returned zero and caused
+        // tests to delete or overwrite one another's temporary directories.
+        static NEXT_TEMP_DIR_ID: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
             "asha-sharing-topology-{}-{}",
             std::process::id(),
-            AtomicUsize::new(0).fetch_add(1, Ordering::SeqCst)
+            NEXT_TEMP_DIR_ID.fetch_add(1, Ordering::SeqCst)
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir

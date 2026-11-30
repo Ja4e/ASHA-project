@@ -1340,8 +1340,11 @@ mod gnome_native_tests {
         // Legacy outcome shape.
         let mut backend = SystemBackend {
             command_timeout_s: 0.5,
-            gdbus: Vec::new(),
-            busctl: Vec::new(),
+            // Use deliberately nonexistent executables. An actual GNOME
+            // desktop has gdbus/busctl and a live session bus, so relying
+            // on those tools being absent makes this test host-dependent.
+            gdbus: vec!["/nonexistent/asha-test-gdbus".into()],
+            busctl: vec!["/nonexistent/asha-test-busctl".into()],
             rfkill_device: std::path::PathBuf::from("/dev/null"),
             sysfs_dir: std::path::PathBuf::from("/tmp"),
             gnome_service: "org.gnome.SettingsDaemon.Rfkill".into(),

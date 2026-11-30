@@ -36,6 +36,9 @@ fn write_pactl_shim(dir: &Path) -> (PathBuf, PathBuf) {
         &shim,
         format!(
             "#!/bin/sh\n\
+             case \"$*\" in\n\
+               'subscribe') exec sleep 3600 ;;\n\
+             esac\n\
              printf '%s\\n' \"$*\" >> {log}\n\
              case \"$*\" in\n\
                'list short sinks') printf '0\\tasha_sink\\tmodule-null-sink.c\\n1\\tbt_sink\\tmodule-null-sink.c\\n' ;;\n\
@@ -210,7 +213,10 @@ fn exit_unloads_the_modules_and_restores_the_default_sink() {
     std::fs::write(
         &config,
         serde_json::json!({
-            "APP": {"PRIMARY_DEVICES": ["LeftAid"]},
+            "APP": {
+                "PRIMARY_DEVICES": ["LeftAid"],
+                "SECONDARY_DEVICES": ["RightAid"]
+            },
             "AUDIO": {
                 "SHARING_COUNT": 2,
                 "ROUTING": {"SINK_WAIT_TIMEOUT": "static:1.0"}
@@ -224,10 +230,44 @@ fn exit_unloads_the_modules_and_restores_the_default_sink() {
     let locks = root.join("locks");
     let mut app = Instance::spawn(&config, &locks, &addr, &shim_dir);
     app.wait_for_log("Bluetooth transport: RUST manager", 60_000);
+    // A two-output combiner requires both sides to be connected.
+    // The test previously added only the primary device, so the
+    // coordinator correctly never issued CombinerStart and the test
+    // timed out waiting for a start log that could not occur.
     bus.cmd("add_asha 11:22:33:44:55:66 LeftAid");
     app.wait_for_log("LeftAid connected (Primary)", 30_000);
+    bus.cmd("add_asha 22:33:44:55:66:77 RightAid");
+    app.wait_for_log("RightAid connected (Secondary)", 30_000);
     app.wait_for_log("Audio combiner started", 60_000);
-    let calls = std::fs::read_to_string(&pactl_log).unwrap_or_default();
+
+    let routing_deadline = Instant::now() + Duration::from_secs(15);
+
+    let calls = loop {
+        let calls = match std::fs::read_to_string(&pactl_log) {
+            Ok(calls) => calls,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => {
+                panic!("failed to read pactl log: {error}");
+            }
+        };
+
+        if calls
+            .lines()
+            .any(|line| line == "set-default-sink combined_asha")
+        {
+            break calls;
+        }
+
+        if Instant::now() >= routing_deadline {
+            panic!(
+                "combiner never routed the default sink to combined_asha; \
+                 pactl log:\n{calls}\nmanager log:\n{}",
+                app.log
+            );
+        }
+
+        std::thread::sleep(Duration::from_millis(10));
+    };
 
     // ---- WHILE RUNNING: the main audio is routed through the
     // combiner (the take), and the volume policy never writes the
