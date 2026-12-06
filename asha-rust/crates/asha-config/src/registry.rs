@@ -288,11 +288,10 @@ mod tests {
         // RECONN.PRESENCE_POKE_MIN_INTERVAL, RECONN.MGMT_OBSERVER,
         // RECONN.BOND_RECOVERY_ENABLED, ASHA.RUST_SINK_PRESERVE —
         // the 2026-12-02 recovery phase).
-        // 720 = 715 + the five 2026-12-06 keys (ASHA.RENDER_DELAY_HOLD,
-        // BT.RSSI_PAIRED, BT.RSSI_UNPAIRED, RECONN.IMMEDIATE_FIRST,
-        // ASHA.TERMINATE_WAIT).
-        assert_eq!(REGISTRY.options.len(), 720);
-        assert_eq!(REGISTRY.schema.len(), 720);
+        // 721 = 720 + ASHA.L2CAP_PENDING_BOUND_MS (the L2CAP
+        // candidate-walk fix's configurable pending bound).
+        assert_eq!(REGISTRY.options.len(), 721);
+        assert_eq!(REGISTRY.schema.len(), 721);
         assert!(!REGISTRY.canonical.is_empty());
     }
 

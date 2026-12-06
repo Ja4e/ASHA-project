@@ -136,6 +136,9 @@ fn main() {
         celength: config.celength,
         phy1m: config.phy1m,
         phy2m: config.phy2m,
+        // ASHA.L2CAP_PENDING_BOUND_MS (--l2cap_pending_bound_ms):
+        // 0 keeps the walk's state-aware defaults.
+        l2cap_pending_bound_ms: config.l2cap_pending_bound_ms,
     };
 
     elog!(

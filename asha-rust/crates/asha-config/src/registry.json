@@ -574,7 +574,8 @@
       "SINK": {
         "RUST_SINK_PRESERVE": false
       },
-      "RUST_SINK_PRESERVE": false
+      "RUST_SINK_PRESERVE": false,
+      "L2CAP_PENDING_BOUND_MS": 2500
     },
     "ASHA_BUILD": {
       "LOCK_TIMEOUT": 300.0,
@@ -1724,7 +1725,8 @@
     "BT.RSSI_PAIRED": "BLUETOOTH.DEVICE.RSSI.PAIRED",
     "BT.RSSI_UNPAIRED": "BLUETOOTH.DEVICE.RSSI.UNPAIRED",
     "RECONN.IMMEDIATE_FIRST": "RECONNECT.WORKER.IMMEDIATE.FIRST",
-    "ASHA.TERMINATE_WAIT": "ASHA.SINK.TERMINATE.WAIT"
+    "ASHA.TERMINATE_WAIT": "ASHA.SINK.TERMINATE.WAIT",
+    "ASHA.L2CAP_PENDING_BOUND_MS": "ASHA.SINK.L2CAP.PENDING.BOUND.MS"
   },
   "pinned_change_class": {
     "APP.ALLOW_MAC_REPLACEMENT": "session_restart",
@@ -2446,7 +2448,8 @@
     "BT.RSSI_PAIRED": "backend_restart",
     "BT.RSSI_UNPAIRED": "backend_restart",
     "RECONN.IMMEDIATE_FIRST": "session_restart",
-    "ASHA.TERMINATE_WAIT": "session_restart"
+    "ASHA.TERMINATE_WAIT": "session_restart",
+    "ASHA.L2CAP_PENDING_BOUND_MS": "session_restart"
   },
   "status": {
     "APP.DEFAULT_RETRY_INTERVAL": "reserved",
@@ -13672,6 +13675,21 @@
       "canonical_cli_dest": "asha_sink_rust_sink_preserve",
       "canonical_cli_flag": "--asha-sink-rust_sink_preserve",
       "canonical_env_name": "ASHA_ASHA_SINK_RUST_SINK_PRESERVE"
+    },
+    {
+      "key": "ASHA.L2CAP_PENDING_BOUND_MS",
+      "default": 2500,
+      "source_keys": [
+        "ASHA.SINK.L2CAP.PENDING.BOUND.MS",
+        "ASHA.L2CAP_PENDING_BOUND_MS"
+      ],
+      "cli_dest": "asha_l2cap_pending_bound_ms",
+      "cli_flag": "--asha-l2cap-pending-bound-ms",
+      "env_name": "ASHA_ASHA_L2CAP_PENDING_BOUND_MS",
+      "canonical_key": "ASHA.SINK.L2CAP.PENDING.BOUND.MS",
+      "canonical_cli_dest": "asha_sink_l2cap_pending_bound_ms",
+      "canonical_cli_flag": "--asha-sink-l2cap-pending-bound-ms",
+      "canonical_env_name": "ASHA_ASHA_SINK_L2CAP_PENDING_BOUND_MS"
     }
   ],
   "schema": {
@@ -16692,6 +16710,11 @@
       "type": "float",
       "min": 0.0,
       "doc": "How long the terminate phase waits after SIGTERM before the force-kill signal. The default matches the accelerated teardown: a healthy sink exits on SIGINT in well under a second."
+    },
+    "ASHA.L2CAP_PENDING_BOUND_MS": {
+      "type": "int",
+      "min": 100,
+      "max": 60000
     }
   },
   "int_strict_keys": [

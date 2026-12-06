@@ -10,7 +10,7 @@ The CLI surface has two layers:
    shortcuts for registered settings.
 2. **Generated per-setting flags** — *every* registered setting
    `SECTION.KEY` automatically gets a flag `--section-key` (lowercase,
-   dots become dashes). With 720 registered settings that is the bulk
+   dots become dashes). With 721 registered settings that is the bulk
    of `--help`; each one is documented in
    [CONFIGURATION.md](CONFIGURATION.md) and the
    [wiki section pages](config/README.md).

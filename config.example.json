@@ -111,6 +111,13 @@
                                 ],
                                 "SETCAP_TIMEOUT": 10.0
                         },
+                        "L2CAP": {
+                                "PENDING": {
+                                        "BOUND": {
+                                                "MS": 2500
+                                        }
+                                }
+                        },
                         "LIFECYCLE": {
                                 "CRITICAL_RESTART": true,
                                 "FORCE_KILL_SIGNAL": "SIGKILL",

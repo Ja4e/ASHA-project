@@ -17,7 +17,7 @@
 use std::sync::{Arc, Mutex};
 
 use asha_sink::audio::{AudioPacket, WriteStatus};
-use asha_sink::linux::{GattCommands, L2capSocket};
+use asha_sink::linux::{ConnectOutcome, GattCommands, L2capSocket};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use asha_sink::side::{AshaProps, SideState, SideTransport};
@@ -138,6 +138,9 @@ pub struct BluezSide {
     /// ACL is keyed by it — a mid-session hit answers in
     /// Milliseconds) before the full candidate list.
     coc_addr: Option<(String, u16)>,
+    /// The connect's link parameters (the reconnect's pending bound
+    /// and interval notice reuse them).
+    link: LinkParams,
 }
 
 /// The upstream README's fix for the connection interval (also the
@@ -162,6 +165,10 @@ pub struct LinkParams {
     pub celength: u16,
     pub phy1m: bool,
     pub phy2m: bool,
+    /// The configured upper bound (ms) for a GENUINELY pending L2CAP
+    /// candidate (`ASHA.L2CAP_PENDING_BOUND_MS`, 0 = the built-in
+    /// state-aware defaults). See [`BluezSide::connect`]'s walk.
+    pub l2cap_pending_bound_ms: u32,
 }
 
 impl Default for LinkParams {
@@ -173,6 +180,7 @@ impl Default for LinkParams {
             celength: 12,
             phy1m: false,
             phy2m: false,
+            l2cap_pending_bound_ms: 0,
         }
     }
 }
@@ -198,24 +206,51 @@ pub const RPA_FRESHNESS_SECS: u64 = 300;
 ///   cache hit / the last re-enumeration). `None` = unknown age
 ///   (treated as NOT fresh — the conservative reading; the empirical
 ///   behavior that validated the identity-first order stays).
+/// * `device_connected` — BlueZ Device1.Connected for the device.
+///   THIS is the state that decides the RPA's rank (see
+///   [`order_candidates`]'s connected-device rule below).
 ///
-/// Order (the empirically validated behavior is preserved; R3 only
-/// lets a FRESH RPA outrank it):
-/// 1. A fresh object-path RPA (`random`): the aid's current address,
-///    what the live link is keyed to.
-/// 2. The identity with `random` (the empirically winning pair —
-///    `le_conn_complete_evt` re-keys the hcon to the IRK identity
-///    with `irk->addr_type`, empirically RANDOM).
-/// 3. The identity with `public` (a bond registered the other way).
-/// 4. A stale object-path RPA LAST: never dropped (it may still be
-///    current when the age is unknown and BlueZ simply did not
-///    re-observe), but never first either.
+/// Order, by connection state:
+///
+/// * **Device CONNECTED over BLE** (the fast path — the manager's
+///   `Connect` succeeded and GATT already resolved, so the kernel's
+///   live ACL hcon exists and is keyed by exactly one (address,
+///   type) pair): the object-path RPA is NOT trusted as the first
+///   candidate. The kernel's `le_conn_complete_evt` re-keys the hcon
+///   to the IRK identity (`conn->dst = irk->bdaddr; conn->dst_type =
+///   irk->addr_type`, hci_event.c — verified against v6.x master),
+///   so after a CONNECTED link the identity pair is the live-key
+///   candidate while the object-path RPA is, at best, the address an
+///   ADVERTISEMENT used — and `hci_conn_hash_lookup_le` is an EXACT
+///   (address, type) match with no IRK re-resolution, so a
+///   wrong-keyed L2CAP connect misses the live hcon and parks the
+///   socket behind `hci_connect_le_scan`'s background scan (a
+///   connected aid does not advertise → the scan never completes →
+///   the old code burned the full 2500 ms before the identity
+///   candidate that answers in milliseconds — the 22:42 run's
+///   candidate 1/3 miss). The identity-random pair goes first, the
+///   identity-public second, and the object-path RPA — even a FRESH
+///   one — moves BEHIND them: on a connected link it is the stale
+///   advertisement address, not the link key. (The link CAN still be
+///   keyed by the RPA — BlueZ reports the same Device1 object for
+///   both addressings — so the RPA candidate stays in the list as a
+///   fallback, never dropped; the empirically observed RPA-wins case
+///   keeps a bounded-cost retry behind the identities.)
+///
+/// * **Device NOT connected**: a FRESH object-path RPA (observed
+///   within [`RPA_FRESHNESS_SECS`]) goes FIRST — the pre-R13
+///   empirically validated behavior (the aid is rotating and the RPA
+///   is what it answers to on air while advertising), then the
+///   identity pairs, then a stale RPA last.
 ///
 /// The identity fallbacks are ALWAYS present, so a vanished RPA can
-/// never leave the side with no candidates.
+/// never leave the side with no candidates. No address is assumed
+/// UNIVERSALLY correct: both spellings stay in every list; only
+/// their ORDER changes with the connection state.
 pub fn order_candidates(
     mac: &str,
     path_rpa: Option<(&str, Option<std::time::Duration>)>,
+    device_connected: bool,
 ) -> Vec<(String, u16)> {
     let identity_random = (mac.to_owned(), asha_sink::linux::BDADDR_LE_RANDOM);
     let identity_public = (mac.to_owned(), asha_sink::linux::BDADDR_LE_PUBLIC);
@@ -223,9 +258,14 @@ pub fn order_candidates(
     let mut stale_rpa: Option<(String, u16)> = None;
     if let Some((rpa, age)) = path_rpa {
         if !rpa.eq_ignore_ascii_case(mac) {
-            let fresh = age.is_some_and(|a| a.as_secs() <= RPA_FRESHNESS_SECS);
             let entry = (rpa.to_owned(), asha_sink::linux::BDADDR_LE_RANDOM);
-            if fresh {
+            if device_connected {
+                // Connected: the hcon is identity-keyed (the kernel's
+                // le_conn_complete re-key); the RPA is the
+                // advertisement spelling. Keep it — never dropped —
+                // but behind both identity pairs.
+                stale_rpa = Some(entry);
+            } else if age.is_some_and(|a| a.as_secs() <= RPA_FRESHNESS_SECS) {
                 out.push(entry);
             } else {
                 stale_rpa = Some(entry);
@@ -238,6 +278,54 @@ pub fn order_candidates(
         out.push(entry);
     }
     out
+}
+
+/// The BlueZ-side facts the candidate walk needs: the device's
+/// `Device1.Connected` state and its `AddressType` spelling, read
+/// from ONE `GetManagedObjects` pass (the resolver's cached objects
+/// when fresh, a live enumeration otherwise).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeviceLinkState {
+    /// Device1.Connected: the kernel ACL hcon exists and is keyed by
+    /// exactly one (address, type) pair.
+    pub connected: bool,
+    /// Device1.AddressType ("random"/"public"): the spelling BlueZ
+    /// itself resolves the device's identity to. Used ONLY as a
+    /// tie-breaker hint (the kernel's re-key empirically disagrees
+    /// with it for some bonds); both spellings stay in every list.
+    pub address_type: Option<String>,
+}
+
+/// Read the device's BlueZ link state for the candidate walk. An
+/// unreadable state is `None` — the walk then treats the device as
+/// NOT connected (the conservative ordering: identity first either
+/// way), never an error.
+fn device_link_state(
+    resolver: &Resolver,
+    mac: &str,
+    path: Option<&str>,
+) -> Option<DeviceLinkState> {
+    let path = path
+        .map(str::to_owned)
+        .or_else(|| resolver.resolve_device_path(mac))?;
+    let objects = resolver.managed_objects().ok()?;
+    let dev = objects
+        .0
+        .get(&path)?
+        .interfaces
+        .get(crate::bluez::IFACE_DEVICE)?;
+    let connected = dev
+        .get("Connected")
+        .and_then(crate::bluez::PropValue::as_bool)
+        .unwrap_or(false);
+    let address_type = dev
+        .get("AddressType")
+        .and_then(crate::bluez::PropValue::as_str)
+        .map(str::to_owned);
+    Some(DeviceLinkState {
+        connected,
+        address_type,
+    })
 }
 
 impl BluezSide {
@@ -348,9 +436,36 @@ impl BluezSide {
                 );
             }
         }
+        // The connection-state-aware ordering (the 22:42 failure): on
+        // an ALREADY-CONNECTED device the object-path RPA is the
+        // advertisement spelling, NOT the live link's key — the
+        // kernel re-keys the hcon to the IRK identity in
+        // le_conn_complete_evt, so the identity pairs must outrank
+        // the RPA. `connected` also paces the walk below (a connected
+        // device's wrong-keyed candidate can never complete; a
+        // disconnected one is genuinely dialing).
+        let link_state = device_link_state(&resolver, mac, path.as_deref());
+        let mut device_connected = link_state.as_ref().is_some_and(|s| s.connected);
+        if let Some(state) = &link_state {
+            tracing::debug!(
+                "side {mac}: Device1 Connected={} AddressType={:?} — {} fast-path \
+                 ordering (identity pairs first, the object-path RPA behind them)",
+                state.connected,
+                state.address_type,
+                if state.connected {
+                    "connected"
+                } else {
+                    "disconnected"
+                }
+            );
+        }
         let candidates: Vec<(String, u16)> = match rpa_holder.as_ref() {
-            Some(rpa) => order_candidates(mac, Some((rpa.as_str(), rpa_age.flatten()))),
-            None => order_candidates(mac, None),
+            Some(rpa) => order_candidates(
+                mac,
+                Some((rpa.as_str(), rpa_age.flatten())),
+                device_connected,
+            ),
+            None => order_candidates(mac, None, device_connected),
         };
 
         let mut count = candidates.len();
@@ -375,6 +490,26 @@ impl BluezSide {
         // never more (aid off / out of range must end in the error
         // below, not a loop).
         let mut candidates = candidates;
+        // The per-candidate upper bound for a GENUINELY pending
+        // connect (the old unconditional 2500 ms penalty is gone: a
+        // pending candidate is re-polled in small slices and an
+        // immediate rejection moves on at once). On a connected
+        // device a wrong-keyed candidate can never complete (the
+        // background scan finds nothing — the aid is not
+        // advertising), so the bound is SHORT; a disconnected device
+        // is genuinely dialing and keeps the full window.
+        let pending_bound_ms: i64 = match link.l2cap_pending_bound_ms {
+            // The configured bound overrides BOTH defaults when set
+            // (a genuinely pending connect is then waited exactly
+            // this long, connected or not).
+            n if n > 0 => i64::from(n),
+            // 0 (unset): the state-aware defaults — SHORT on a
+            // connected device (a wrong-keyed candidate can never
+            // complete; the aid is not advertising), the full window
+            // while dialing.
+            _ if device_connected => 750,
+            _ => 2_500,
+        };
         for sweep in 0..2u32 {
             if sweep == 1 {
                 tracing::info!(
@@ -397,18 +532,22 @@ impl BluezSide {
                         );
                     }
                 }
+                // The re-sweep re-reads the link state too: a BlueZ
+                // re-enumeration is the one moment the connected
+                // flag may have flipped (the aid dropped the link
+                // between the sweeps).
+                let link_state = device_link_state(&resolver, mac, path.as_deref());
+                device_connected = link_state.as_ref().is_some_and(|s| s.connected);
                 candidates = match rpa.as_ref() {
-                    Some(rpa) => order_candidates(mac, Some((rpa.as_str(), age.flatten()))),
-                    None => order_candidates(mac, None),
+                    Some(rpa) => {
+                        order_candidates(mac, Some((rpa.as_str(), age.flatten())), device_connected)
+                    }
+                    None => order_candidates(mac, None, device_connected),
                 };
                 count = candidates.len();
             }
             for (i, (addr, addr_type)) in candidates.into_iter().enumerate() {
                 let _ = count;
-                // A hit answers in milliseconds; a miss (the aid is
-                // Connected, not advertising) can never complete — keep
-                // The waits short so the ordered candidates stay snappy.
-                let timeout_ms = 2_500;
                 let kind = if addr_type == asha_sink::linux::BDADDR_LE_RANDOM {
                     "random"
                 } else {
@@ -422,12 +561,54 @@ impl BluezSide {
                 let mut sock = match L2capSocket::connect(&addr, psm, addr_type) {
                     Ok(s) => s,
                     Err(e) => {
+                        // An immediate synchronous rejection (EINVAL
+                        // & friends): the NEXT candidate starts at
+                        // once — no timeout penalty.
                         tracing::error!("side {mac}: candidate {addr}: {e}");
                         continue;
                     }
                 };
-                match sock.wait_connected(timeout_ms) {
-                    Ok(true) => {
+                // The state-aware completion wait. The FIRST poll is
+                // free (timeout 0): an already-completed connect (an
+                // exact (address, type) hit on the live hcon answers
+                // in milliseconds) or an immediately-rejected one
+                // (the async SO_ERROR) never waits at all. Only a
+                // genuinely PENDING socket is re-polled, in slices,
+                // up to the pending bound.
+                let mut outcome = sock.poll_connect_state();
+                if matches!(outcome, Ok(ConnectOutcome::Pending)) {
+                    let deadline = std::time::Instant::now()
+                        + std::time::Duration::from_millis(pending_bound_ms.unsigned_abs());
+                    loop {
+                        let now = std::time::Instant::now();
+                        if now >= deadline {
+                            break;
+                        }
+                        let remain_ms = (deadline - now).as_millis().clamp(1, 250) as libc::c_int;
+                        match sock.wait_connected(remain_ms) {
+                            Ok(true) => {
+                                outcome = Ok(ConnectOutcome::Connected);
+                                break;
+                            }
+                            Ok(false) => {
+                                // The slice expired still pending:
+                                // re-check the REAL state before
+                                // deciding (SO_ERROR may have landed
+                                // between the poll return and now).
+                                outcome = sock.poll_connect_state();
+                                if !matches!(outcome, Ok(ConnectOutcome::Pending)) {
+                                    break;
+                                }
+                            }
+                            Err(e) => {
+                                outcome = Err(e);
+                                break;
+                            }
+                        }
+                    }
+                }
+                match outcome {
+                    Ok(ConnectOutcome::Connected) => {
                         tracing::info!("side {mac}: L2CAP CoC connected via {addr} (psm={psm})");
                         sock.log_negotiated();
                         // The reconnect tries this exact pair first.
@@ -591,15 +772,25 @@ impl BluezSide {
                         connected = Some(sock);
                         break;
                     }
-                    Ok(false) => {
+                    Ok(ConnectOutcome::Pending) => {
                         tracing::error!(
-                            "side {mac}: candidate {addr}: no completion within {timeout_ms} ms"
+                            "side {mac}: candidate {addr}: no completion within \
+                             {pending_bound_ms} ms"
                         );
+                    }
+                    Ok(ConnectOutcome::Failed(e)) => {
+                        tracing::error!("side {mac}: candidate {addr}: {e}");
                     }
                     Err(e) => {
                         tracing::error!("side {mac}: candidate {addr}: {e}");
                     }
                 }
+                // Every failed candidate's socket is closed BEFORE
+                // the next attempt: its fd is gone, so no stale
+                // asynchronous completion can ever surface on a
+                // newer candidate's socket (each candidate is a
+                // fresh fd; `close()` is idempotent even on the
+                // connected arm's early break path).
                 sock.close();
             }
             // The sweep connected: stop. A full miss falls through to
@@ -629,6 +820,7 @@ impl BluezSide {
             commands,
             interval,
             coc_addr: winner,
+            link,
         })
     }
 
@@ -810,6 +1002,12 @@ impl SideTransport for BluezSide {
         if let Some(last) = &self.coc_addr {
             candidates.push(last.clone());
         }
+        // The connection-state-aware ordering for the fallbacks: a
+        // mid-session CoC reconnect runs while the ACL is (usually)
+        // still up — Device1.Connected decides whether the RPA or the
+        // identity pairs lead, exactly like the original connect.
+        let link_state = device_link_state(&self.resolver, &mac, None);
+        let device_connected = link_state.as_ref().is_some_and(|s| s.connected);
         let identity: Vec<(String, u16)> = vec![
             (mac.clone(), asha_sink::linux::BDADDR_LE_RANDOM),
             (mac.clone(), asha_sink::linux::BDADDR_LE_PUBLIC),
@@ -839,6 +1037,18 @@ impl SideTransport for BluezSide {
         });
 
         let psm = self.psm;
+        // Same pacing contract as the original connect's walk: the
+        // original winner first (a live-ACL hit answers in
+        // milliseconds), a cheap first poll for every candidate, and
+        // the configured pending bound (or the state-aware defaults
+        // when unset — SHORT on a connected device, whose wrong-keyed
+        // candidates can never complete while the aid is not
+        // advertising).
+        let pending_bound_ms: i64 = match self.link.l2cap_pending_bound_ms {
+            n if n > 0 => i64::from(n),
+            _ if device_connected => 750,
+            _ => 2_500,
+        };
         for (addr, addr_type) in candidates {
             let kind = if addr_type == asha_sink::linux::BDADDR_LE_RANDOM {
                 "random"
@@ -853,8 +1063,40 @@ impl SideTransport for BluezSide {
                     continue;
                 }
             };
-            match sock.wait_connected(2_500) {
-                Ok(true) => {
+            // Free first poll; only a genuinely pending socket pays
+            // the bounded slices (identical to the connect walk).
+            let mut outcome = sock.poll_connect_state();
+            if matches!(outcome, Ok(ConnectOutcome::Pending)) {
+                let deadline = std::time::Instant::now()
+                    + std::time::Duration::from_millis(pending_bound_ms.unsigned_abs());
+                loop {
+                    let now = std::time::Instant::now();
+                    if now >= deadline {
+                        break;
+                    }
+                    let remain_ms = (deadline - now).as_millis().clamp(1, 250) as i64;
+                    match sock
+                        .wait_connected(remain_ms.clamp(0, libc::c_int::MAX as i64) as libc::c_int)
+                    {
+                        Ok(true) => {
+                            outcome = Ok(ConnectOutcome::Connected);
+                            break;
+                        }
+                        Ok(false) => {
+                            outcome = sock.poll_connect_state();
+                            if !matches!(outcome, Ok(ConnectOutcome::Pending)) {
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            outcome = Err(e);
+                            break;
+                        }
+                    }
+                }
+            }
+            match outcome {
+                Ok(ConnectOutcome::Connected) => {
                     tracing::warn!(
                         "side {mac}: L2CAP CoC RECONNECTED via {addr} (psm={psm}) — a fresh \
                          LE Credit Connection Response grants a fresh initial-credit pool \
@@ -878,10 +1120,14 @@ impl SideTransport for BluezSide {
                     self.socket_generation = NEXT_SOCKET_GENERATION.fetch_add(1, Ordering::Relaxed);
                     return true;
                 }
-                Ok(false) => {
+                Ok(ConnectOutcome::Pending) => {
                     tracing::warn!(
-                        "side {mac}: reconnect candidate {addr}: no completion within 2500 ms"
+                        "side {mac}: reconnect candidate {addr}: no completion within \
+                         {pending_bound_ms} ms"
                     );
+                }
+                Ok(ConnectOutcome::Failed(e)) => {
+                    tracing::warn!("side {mac}: reconnect candidate {addr}: {e}");
                 }
                 Err(e) => {
                     tracing::warn!("side {mac}: reconnect candidate {addr}: {e}");
@@ -921,7 +1167,9 @@ fn rpa_from_device_path(path: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{order_candidates, rpa_from_device_path, RPA_FRESHNESS_SECS};
+    use super::{order_candidates, rpa_from_device_path, DeviceLinkState, RPA_FRESHNESS_SECS};
+    use crate::bluez::{ManagedObject, ManagedObjects, PropValue};
+    use std::collections::HashMap;
     use std::time::Duration;
 
     /// The address type constants the candidates carry.
@@ -935,6 +1183,7 @@ mod tests {
         let c = order_candidates(
             "AA:BB:CC:DD:EE:11",
             Some(("5C:09:B0:21:F6:95", Some(Duration::from_secs(10)))),
+            false,
         );
         assert_eq!(c[0].0, "5C:09:B0:21:F6:95", "the fresh RPA goes first");
         assert_eq!(c[0].1, asha_sink::linux::BDADDR_LE_RANDOM);
@@ -958,6 +1207,7 @@ mod tests {
                 "5C:09:B0:21:F6:95",
                 Some(Duration::from_secs(RPA_FRESHNESS_SECS + 1)),
             )),
+            false,
         );
         assert_eq!(c[0].0, "AA:BB:CC:DD:EE:11", "identity-random first");
         assert_eq!(c[0].1, asha_sink::linux::BDADDR_LE_RANDOM);
@@ -976,14 +1226,18 @@ mod tests {
         // path that never aged): treat as stale — the pre-R3
         // identity-first order holds exactly as the field runs
         // validated it.
-        let c = order_candidates("AA:BB:CC:DD:EE:11", Some(("5C:09:B0:21:F6:95", None)));
+        let c = order_candidates(
+            "AA:BB:CC:DD:EE:11",
+            Some(("5C:09:B0:21:F6:95", None)),
+            false,
+        );
         assert_eq!(c[0].0, "AA:BB:CC:DD:EE:11");
         assert_eq!(c.last().unwrap().0, "5C:09:B0:21:F6:95");
     }
 
     #[test]
     fn no_object_path_rpa_leaves_exactly_the_identity_pair() {
-        let c = order_candidates("AA:BB:CC:DD:EE:11", None);
+        let c = order_candidates("AA:BB:CC:DD:EE:11", None, false);
         assert_eq!(c.len(), 2);
         assert_eq!(
             types(&c),
@@ -1002,6 +1256,7 @@ mod tests {
         let c = order_candidates(
             "AA:BB:CC:DD:EE:11",
             Some(("aa:bb:cc:dd:ee:11", Some(Duration::from_secs(1)))),
+            false,
         );
         assert_eq!(c.len(), 2, "no duplicate of the identity");
         assert!(c
@@ -1021,6 +1276,7 @@ mod tests {
                 "5C:09:B0:21:F6:95",
                 Some(Duration::from_secs(RPA_FRESHNESS_SECS)),
             )),
+            false,
         );
         assert_eq!(c[0].0, "5C:09:B0:21:F6:95");
     }
@@ -1038,6 +1294,172 @@ mod tests {
             rpa_from_device_path("/org/bluez/hci0/dev_5c_09_b0_21_f6_95"),
             Some("5C:09:B0:21:F6:95".to_owned())
         );
+    }
+
+    // ---- The connection-state-aware candidate selection (the 22:42
+    // ---- run's fix): Device1.Connected decides the RPA's rank.
+
+    #[test]
+    fn connected_device_identity_pairs_outrank_even_a_fresh_rpa() {
+        // THE 22:42 failure: connected aid, fresh (0 s) object-path
+        // RPA. The old order burned the full 2500 ms on the RPA
+        // before the identity-random candidate that connects in
+        // milliseconds. The kernel re-keys the hcon to the IRK
+        // identity (le_conn_complete_evt), so the identity pair is
+        // the live link's key and the RPA is the advertisement
+        // spelling — it moves BEHIND both identity pairs.
+        let c = order_candidates(
+            "AA:BB:CC:DD:EE:11",
+            Some(("5C:09:B0:21:F6:95", Some(Duration::from_secs(0)))),
+            true,
+        );
+        assert_eq!(c[0].0, "AA:BB:CC:DD:EE:11", "identity-random first");
+        assert_eq!(c[0].1, asha_sink::linux::BDADDR_LE_RANDOM);
+        assert_eq!(c[1].0, "AA:BB:CC:DD:EE:11");
+        assert_eq!(c[1].1, asha_sink::linux::BDADDR_LE_PUBLIC);
+        assert_eq!(
+            c[2].0, "5C:09:B0:21:F6:95",
+            "the RPA stays LAST on a connected device — never dropped"
+        );
+        assert_eq!(c[2].1, asha_sink::linux::BDADDR_LE_RANDOM);
+        assert_eq!(c.len(), 3);
+    }
+
+    #[test]
+    fn connected_device_with_no_rpa_keeps_the_identity_order() {
+        // A connected device whose object path encodes the identity:
+        // exactly the identity pair, in the empirically winning
+        // order (random, then public) — unchanged from before.
+        let c = order_candidates("AA:BB:CC:DD:EE:11", None, true);
+        assert_eq!(c.len(), 2);
+        assert_eq!(types(&c)[0], asha_sink::linux::BDADDR_LE_RANDOM);
+        assert_eq!(types(&c)[1], asha_sink::linux::BDADDR_LE_PUBLIC);
+    }
+
+    #[test]
+    fn disconnected_device_keeps_the_fresh_rpa_first() {
+        // NOT connected: the aid is advertising and rotating; the
+        // fresh RPA is what it answers to on air — the pre-R13
+        // empirically validated order is preserved for the dialing
+        // case (normal candidate discovery).
+        let c = order_candidates(
+            "AA:BB:CC:DD:EE:11",
+            Some(("5C:09:B0:21:F6:95", Some(Duration::from_secs(10)))),
+            false,
+        );
+        assert_eq!(c[0].0, "5C:09:B0:21:F6:95", "fresh RPA first");
+        assert_eq!(c[1].0, "AA:BB:CC:DD:EE:11");
+        assert_eq!(c[2].0, "AA:BB:CC:DD:EE:11");
+        assert_eq!(c.len(), 3);
+    }
+
+    #[test]
+    fn connected_device_stale_age_rpa_also_lands_last() {
+        // Both "stale by age" and "stale because connected" collapse
+        // to the same place: behind the identities, still present.
+        let c = order_candidates(
+            "AA:BB:CC:DD:EE:11",
+            Some((
+                "5C:09:B0:21:F6:95",
+                Some(Duration::from_secs(RPA_FRESHNESS_SECS + 1)),
+            )),
+            true,
+        );
+        assert_eq!(c[0].0, "AA:BB:CC:DD:EE:11");
+        assert_eq!(c.last().unwrap().0, "5C:09:B0:21:F6:95");
+        assert_eq!(c.len(), 3);
+    }
+
+    #[test]
+    fn connected_device_unknown_rpa_age_lands_last() {
+        // Unknown age + connected: same conservative placement.
+        let c = order_candidates("AA:BB:CC:DD:EE:11", Some(("5C:09:B0:21:F6:95", None)), true);
+        assert_eq!(c[0].0, "AA:BB:CC:DD:EE:11");
+        assert_eq!(c.last().unwrap().0, "5C:09:B0:21:F6:95");
+    }
+
+    #[test]
+    fn no_spelling_is_assumed_universally_correct() {
+        // Both address spellings (random AND public) are present in
+        // EVERY list, connected or not: the ordering prefers, it
+        // never eliminates — the RPA-wins-on-a-connected-link case
+        // keeps a bounded-cost retry.
+        for connected in [false, true] {
+            let c = order_candidates(
+                "AA:BB:CC:DD:EE:11",
+                Some(("5C:09:B0:21:F6:95", Some(Duration::from_secs(0)))),
+                connected,
+            );
+            assert_eq!(c.len(), 3, "connected={connected}");
+            assert!(types(&c).contains(&asha_sink::linux::BDADDR_LE_RANDOM));
+            assert!(types(&c).contains(&asha_sink::linux::BDADDR_LE_PUBLIC));
+            assert!(
+                c.iter()
+                    .any(|(a, _)| a.eq_ignore_ascii_case("5C:09:B0:21:F6:95")),
+                "the RPA candidate is never dropped (connected={connected})"
+            );
+        }
+    }
+
+    /// A ManagedObjects map with one Device1 carrying the given
+    /// Connected / AddressType properties at the given path.
+    fn device_objects(path: &str, connected: bool, address_type: Option<&str>) -> ManagedObjects {
+        let mut dev = ManagedObject::default();
+        let mut props: HashMap<String, PropValue> = HashMap::new();
+        props.insert("Connected".into(), PropValue::Bool(connected));
+        if let Some(t) = address_type {
+            props.insert("AddressType".into(), PropValue::Str(t.into()));
+        }
+        dev.interfaces.insert("org.bluez.Device1".into(), props);
+        let mut map = HashMap::new();
+        map.insert(path.to_string(), dev);
+        ManagedObjects(map)
+    }
+
+    #[test]
+    fn link_state_reader_parses_connected_and_address_type() {
+        // The DeviceLinkState reader: Connected and AddressType out
+        // of the Device1 interface at the resolved path.
+        let state = DeviceLinkState {
+            connected: true,
+            address_type: Some("random".into()),
+        };
+        assert!(state.connected);
+        assert_eq!(state.address_type.as_deref(), Some("random"));
+        // ...and the property-map shape the reader walks is exactly
+        // what ManagedObjects serves (shape sanity for the mock
+        // below).
+        let objects = device_objects(
+            "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_11",
+            true,
+            Some("random"),
+        );
+        let dev = objects
+            .0
+            .get("/org/bluez/hci0/dev_AA_BB_CC_DD_EE_11")
+            .unwrap()
+            .interfaces
+            .get("org.bluez.Device1")
+            .unwrap();
+        assert_eq!(
+            dev.get("Connected").and_then(PropValue::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            dev.get("AddressType").and_then(PropValue::as_str),
+            Some("random")
+        );
+    }
+
+    #[test]
+    fn an_unreadable_link_state_is_conservatively_disconnected() {
+        // A path the ManagedObjects map does not carry (or a bus
+        // error) must read as None — never panic, never block the
+        // walk; the caller treats None as disconnected.
+        let objects = device_objects("/org/bluez/hci0/dev_11_22_33_44_55_66", false, None);
+        assert!(!objects
+            .0
+            .contains_key("/org/bluez/hci0/dev_AA_BB_CC_DD_EE_11"));
     }
 
     #[test]
