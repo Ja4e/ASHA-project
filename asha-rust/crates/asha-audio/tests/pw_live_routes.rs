@@ -142,8 +142,8 @@ impl LiveGraph {
             Duration::from_secs(30),
             "wireplumber clients",
         );
-        let _ = std::env::set_var("XDG_RUNTIME_DIR", &run);
-        let _ = std::env::remove_var("PIPEWIRE_REMOTE");
+        std::env::set_var("XDG_RUNTIME_DIR", &run);
+        std::env::remove_var("PIPEWIRE_REMOTE");
         Some(LiveGraph { dir: run, children })
     }
 
@@ -306,8 +306,8 @@ fn probe_process(stream: &Stream, user: &mut ProbeUserData) {
                 let bytes = &region[offset..end];
                 let samples = bytes.len() / 2;
                 let mut energy = user.shared.energy.lock().unwrap();
-                for s in bytes[..samples * 2].chunks_exact(2) {
-                    let v = i16::from_le_bytes([s[0], s[1]]) as f64;
+                for s in bytes[..samples * 2].as_chunks::<2>().0 {
+                    let v = i16::from_le_bytes(*s) as f64;
                     energy.0 += v * v;
                     energy.1 += 1;
                 }

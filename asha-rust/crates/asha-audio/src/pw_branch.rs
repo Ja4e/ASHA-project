@@ -23,7 +23,7 @@
 //! the branch streams run a fixed S16LE interleaved stereo format at
 //! the graph's nominal rate.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use pipewire as pw;
@@ -274,15 +274,16 @@ impl BranchShared {
 // loopback-spec parsing stays here (it needs the pw spec types).
 pub use crate::routing::ChannelMode;
 
-impl ChannelMode {
-    /// Resolve from a loopback spec's `channel_map` argument; unknown
-    /// spellings mean Both (the legacy default).
-    pub fn from_spec(spec: &LoopbackSpec) -> Self {
-        match spec.channel_map.as_deref() {
-            Some("front-left,front-left") => ChannelMode::LeftOnly,
-            Some("front-right,front-right") => ChannelMode::RightOnly,
-            _ => ChannelMode::Both,
-        }
+/// Resolve the LIVE channel-selection mode from a loopback spec's
+/// `channel_map` argument; unknown spellings mean Both (the legacy
+/// default). A free function, not an inherent impl: `ChannelMode` is
+/// defined in `routing` and the orphan rules forbid an inherent impl
+/// in this crate.
+pub fn channel_mode_from_spec(spec: &LoopbackSpec) -> ChannelMode {
+    match spec.channel_map.as_deref() {
+        Some("front-left,front-left") => ChannelMode::LeftOnly,
+        Some("front-right,front-right") => ChannelMode::RightOnly,
+        _ => ChannelMode::Both,
     }
 }
 
@@ -307,7 +308,6 @@ pub struct Branch {
 /// The user data bound to each stream's callbacks.
 struct BranchUserData {
     shared: Arc<BranchShared>,
-    mode: ChannelMode,
 }
 
 impl Branch {
@@ -321,7 +321,7 @@ impl Branch {
             .strip_suffix(".monitor")
             .unwrap_or(&spec.source)
             .to_string();
-        let mode = ChannelMode::from_spec(spec);
+        let mode = channel_mode_from_spec(spec);
         let shared = Arc::new(BranchShared::new());
         // The configured mode is the seed; it stays changeable at
         // runtime (the GUI's LEFT/RIGHT/BOTH selection).
@@ -344,7 +344,6 @@ impl Branch {
             .map_err(|e| format!("capture stream creation failed: {e}"))?;
         let capture_user = BranchUserData {
             shared: Arc::clone(&shared),
-            mode,
         };
         let _capture_listener = capture
             .add_local_listener_with_user_data(capture_user)
@@ -380,7 +379,6 @@ impl Branch {
             .map_err(|e| format!("playback stream creation failed: {e}"))?;
         let playback_user = BranchUserData {
             shared: Arc::clone(&shared),
-            mode,
         };
         let _playback_listener = playback
             .add_local_listener_with_user_data(playback_user)
@@ -627,19 +625,19 @@ mod tests {
     #[test]
     fn channel_mode_matches_the_legacy_channel_map() {
         assert_eq!(
-            ChannelMode::from_spec(&spec("a.monitor", "t", Some("front-left,front-left"))),
+            channel_mode_from_spec(&spec("a.monitor", "t", Some("front-left,front-left"))),
             ChannelMode::LeftOnly
         );
         assert_eq!(
-            ChannelMode::from_spec(&spec("a.monitor", "t", Some("front-right,front-right"))),
+            channel_mode_from_spec(&spec("a.monitor", "t", Some("front-right,front-right"))),
             ChannelMode::RightOnly
         );
         assert_eq!(
-            ChannelMode::from_spec(&spec("a.monitor", "t", None)),
+            channel_mode_from_spec(&spec("a.monitor", "t", None)),
             ChannelMode::Both
         );
         assert_eq!(
-            ChannelMode::from_spec(&spec("a.monitor", "t", Some("garbage"))),
+            channel_mode_from_spec(&spec("a.monitor", "t", Some("garbage"))),
             ChannelMode::Both
         );
     }

@@ -373,6 +373,9 @@ impl Pending {
             Pending::VolumeRead { reply, .. } => {
                 let _ = reply.send(Err(msg));
             }
+            Pending::ObserveRead { reply, .. } => {
+                let _ = reply.send(Err(msg));
+            }
             Pending::ProbeStep { state } => {
                 let _ = state.reply.send(Err(msg));
             }
@@ -1195,15 +1198,18 @@ fn handle_cmd(cmd: Cmd, ctx: &LoopCtx, main_loop: &pw::main_loop::MainLoopRc) {
             mode,
             reply,
         } => {
-            let mut applied = false;
+            // The found flag lives behind a shared atomic: for_each_branch
+            // takes a Fn (it may visit branches more than once), so a
+            // captured `let mut` cannot serve.
+            let applied = std::sync::atomic::AtomicBool::new(false);
             for_each_branch(ctx, |branch| {
                 if branch.source == source {
                     branch.shared.set_channel(mode);
-                    applied = true;
+                    applied.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
                 branch.shared.gate.generation()
             });
-            let _ = reply.send(if applied {
+            let _ = reply.send(if applied.load(std::sync::atomic::Ordering::Relaxed) {
                 Ok(())
             } else {
                 Err(format!(
