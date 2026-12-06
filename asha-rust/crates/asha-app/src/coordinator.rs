@@ -1311,6 +1311,34 @@ pub fn manager_settings(
                 filters.extend(get_strs("APP.SECONDARY_DEVICES"));
                 filters
             },
+            // BT.RSSI_PAIRED / BT.RSSI_UNPAIRED (both -127..=0; 0
+            // disables): the RSSI auto-connect thresholds the
+            // monitor's maybe_auto_connect consults on every
+            // observed advertisement. -127 (the registry default)
+            // accepts every observable signal; 0 restores the old
+            // "no RSSI-based auto-connect" behavior.
+            rssi_paired: resolver
+                .get(
+                    "BT.RSSI_PAIRED",
+                    asha_config::TypeHint::Int,
+                    None,
+                    None,
+                    None,
+                )
+                .as_i64()
+                .unwrap_or(-127)
+                .clamp(-127, 0) as i16,
+            rssi_unpaired: resolver
+                .get(
+                    "BT.RSSI_UNPAIRED",
+                    asha_config::TypeHint::Int,
+                    None,
+                    None,
+                    None,
+                )
+                .as_i64()
+                .unwrap_or(-127)
+                .clamp(-127, 0) as i16,
             ..asha_bluetooth::monitor::MonitorSettings::default()
         },
         // APP.ENABLE_BLUETOOTH: the Python startup preflight's power

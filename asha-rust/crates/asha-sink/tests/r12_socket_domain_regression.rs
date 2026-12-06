@@ -59,7 +59,13 @@ const HISYNC: u64 = 0xE44B_94C5_E7B8_0647; // the field log's pair id
 /// frame.
 #[test]
 fn first_start_with_a_first_socket_generation_must_stream() {
-    let d = Device::new("MockDevice", Some(Arc::new(ForwardingGate::new())));
+    // render_delay_hold Off: this suite pins the R12 socket-facts
+    // gate, not the fresh-stream hold (render_delay_hold.rs).
+    let config = Arc::new(std::sync::Mutex::new(asha_sink::config::SinkConfig {
+        render_delay_hold: asha_sink::config::RenderDelayHold::Off,
+        ..asha_sink::config::SinkConfig::default()
+    }));
+    let d = Device::with_config("MockDevice", Some(Arc::new(ForwardingGate::new())), config);
     let left = MockSideHandle::new(true, HISYNC);
     left.enable_coc_facts();
     assert_eq!(
@@ -97,7 +103,13 @@ fn first_start_with_a_first_socket_generation_must_stream() {
 /// must start through the same gate.
 #[test]
 fn both_sides_with_live_socket_facts_start_together() {
-    let d = Device::new("MockDevice", Some(Arc::new(ForwardingGate::new())));
+    // render_delay_hold Off: this suite pins the R12 socket-facts
+    // gate, not the fresh-stream hold (render_delay_hold.rs).
+    let config = Arc::new(std::sync::Mutex::new(asha_sink::config::SinkConfig {
+        render_delay_hold: asha_sink::config::RenderDelayHold::Off,
+        ..asha_sink::config::SinkConfig::default()
+    }));
+    let d = Device::with_config("MockDevice", Some(Arc::new(ForwardingGate::new())), config);
     let left = MockSideHandle::new(true, HISYNC);
     let right = MockSideHandle::new(false, HISYNC);
     left.enable_coc_facts();
@@ -118,7 +130,13 @@ fn both_sides_with_live_socket_facts_start_together() {
 /// — one refused pass at most, never a lockout (requirements 6, 7).
 #[test]
 fn a_start_after_a_coc_reconnect_still_streams() {
-    let d = Device::new("MockDevice", Some(Arc::new(ForwardingGate::new())));
+    // render_delay_hold Off: this suite pins the R12 socket-facts
+    // gate, not the fresh-stream hold (render_delay_hold.rs).
+    let config = Arc::new(std::sync::Mutex::new(asha_sink::config::SinkConfig {
+        render_delay_hold: asha_sink::config::RenderDelayHold::Off,
+        ..asha_sink::config::SinkConfig::default()
+    }));
+    let d = Device::with_config("MockDevice", Some(Arc::new(ForwardingGate::new())), config);
     let left = MockSideHandle::new(true, HISYNC);
     left.enable_coc_facts();
     d.add_side(LEFT, left.clone().boxed());
@@ -167,7 +185,13 @@ fn a_start_after_a_coc_reconnect_still_streams() {
 /// side and the facts generation-travels atomically.
 #[test]
 fn stale_facts_from_a_superseded_socket_are_refused() {
-    let d = Device::new("MockDevice", Some(Arc::new(ForwardingGate::new())));
+    // render_delay_hold Off: this suite pins the R12 socket-facts
+    // gate, not the fresh-stream hold (render_delay_hold.rs).
+    let config = Arc::new(std::sync::Mutex::new(asha_sink::config::SinkConfig {
+        render_delay_hold: asha_sink::config::RenderDelayHold::Off,
+        ..asha_sink::config::SinkConfig::default()
+    }));
+    let d = Device::with_config("MockDevice", Some(Arc::new(ForwardingGate::new())), config);
     let left = MockSideHandle::new(true, HISYNC);
     left.enable_coc_facts();
     d.add_side(LEFT, left.clone().boxed());
@@ -216,7 +240,13 @@ fn stale_facts_from_a_superseded_socket_are_refused() {
 /// (the socket did not change, so the record must not either).
 #[test]
 fn a_failed_start_does_not_lock_out_future_attempts() {
-    let d = Device::new("MockDevice", Some(Arc::new(ForwardingGate::new())));
+    // render_delay_hold Off: this suite pins the R12 socket-facts
+    // gate, not the fresh-stream hold (render_delay_hold.rs).
+    let config = Arc::new(std::sync::Mutex::new(asha_sink::config::SinkConfig {
+        render_delay_hold: asha_sink::config::RenderDelayHold::Off,
+        ..asha_sink::config::SinkConfig::default()
+    }));
+    let d = Device::with_config("MockDevice", Some(Arc::new(ForwardingGate::new())), config);
     let left = MockSideHandle::new(true, HISYNC);
     left.enable_coc_facts();
     d.add_side(LEFT, left.clone().boxed());
@@ -239,7 +269,13 @@ fn a_failed_start_does_not_lock_out_future_attempts() {
 /// pre-R12 behavior — what every other suite in this file relies on.
 #[test]
 fn a_transport_without_coc_facts_keeps_the_r7_behavior() {
-    let d = Device::new("MockDevice", Some(Arc::new(ForwardingGate::new())));
+    // render_delay_hold Off: this suite pins the R12 socket-facts
+    // gate, not the fresh-stream hold (render_delay_hold.rs).
+    let config = Arc::new(std::sync::Mutex::new(asha_sink::config::SinkConfig {
+        render_delay_hold: asha_sink::config::RenderDelayHold::Off,
+        ..asha_sink::config::SinkConfig::default()
+    }));
+    let d = Device::with_config("MockDevice", Some(Arc::new(ForwardingGate::new())), config);
     let left = MockSideHandle::new(true, HISYNC);
     // No enable_coc_facts(): the trait default (None).
     d.add_side(LEFT, left.clone().boxed());

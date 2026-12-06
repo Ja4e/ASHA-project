@@ -147,6 +147,7 @@ fn quick_backoff() -> ReconnectBackoff {
         backoff_multiplier: 1.0,
         retry_attempts: 1,
         retry_delay_s: 0.01,
+        immediate_first: false,
     }
 }
 

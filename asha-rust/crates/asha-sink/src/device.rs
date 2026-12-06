@@ -169,6 +169,14 @@ struct DeviceInner {
     /// Holds an outer lock (`remove_side` runs under the aggregator's
     /// Device-map lock). Drained by [`Device::flush_stop_completions`].
     due_stop_completions: Vec<(String, bool)>,
+    /// R13 — the render-delay hold: the instant (on the audio path's
+    /// clock) before which a freshly armed stream must NOT release
+    /// audio. Armed by [`Device::start`] when the render-delay hold
+    /// policy is active (`ASHA.RENDER_DELAY_HOLD`), cleared on every
+    /// Stop. `None` = no hold (the policy is off, or the window has
+    /// already elapsed — the early-out keeps `send_audio` lock-free
+    /// in steady state).
+    audio_hold_until: Option<std::time::Instant>,
 }
 
 impl DeviceInner {
@@ -187,13 +195,51 @@ impl DeviceInner {
 }
 
 /// The Start volume for one side: the left ear reads `volume_left`,
-/// The right ear `volume_right` (`Side::Start`, Side.cxx:511).
+/// the right ear reads `volume_right` (`Side::Start`, Side.cxx:511).
 fn side_volume(e: &SideEntry, vl: i8, vr: i8) -> i8 {
     if is_right(e.transport.props()) {
         vr
     } else {
         vl
     }
+}
+
+/// R13 — the render-delay hold window for a freshly armed stream
+/// (`ASHA.RENDER_DELAY_HOLD`, the CLI `--render_delay_hold`):
+/// * `Auto` — the MAXIMUM render delay the sides reported in their
+///   ReadOnlyProperties (bytes 11-12, milliseconds). A side that
+///   reported 0 (or the degenerate 0xFFFF some aids answer with)
+///   contributes nothing; both channels open when the slowest aid is
+///   past its render pipeline's fill time.
+/// * `FixedMs(n)` — exactly `n` ms.
+/// * `Off` — `None` (no hold).
+fn render_delay_hold_window(inner: &DeviceInner) -> Option<std::time::Instant> {
+    let policy = inner
+        .config
+        .as_ref()
+        .map(|c| {
+            c.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .render_delay_hold
+        })
+        .unwrap_or_default();
+    let ms = match policy {
+        crate::config::RenderDelayHold::Off => return None,
+        crate::config::RenderDelayHold::Auto => {
+            let max = inner
+                .sides
+                .iter()
+                .map(|e| e.transport.props().render_delay)
+                .filter(|&d| d != 0 && d != u16::MAX)
+                .max()
+                .unwrap_or(0);
+            // A pathological report (anything past 1 s) is clamped:
+            // the hold is a sync aid, never an outage.
+            (max as u32).min(1000)
+        }
+        crate::config::RenderDelayHold::FixedMs(n) => n,
+    };
+    (ms > 0).then(|| std::time::Instant::now() + std::time::Duration::from_millis(ms as u64))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -241,6 +287,7 @@ impl Device {
                 audio_seq: 0,
                 deferred: Vec::new(),
                 due_stop_completions: Vec::new(),
+                audio_hold_until: None,
                 volume_left: -64,
                 volume_right: -64,
                 config: None,
@@ -876,6 +923,16 @@ impl Device {
             inner.encoder_left = Encoder::new(EncoderRate::RATE_64000);
             inner.encoder_right = Encoder::new(EncoderRate::RATE_64000);
             inner.audio_seq = 0;
+            // R13 — the render-delay hold: armed HERE, the point the
+            // Start sequence is complete (every side answered
+            // STATUS_OK). `auto` uses the MAXIMUM render delay the
+            // sides reported in ReadOnlyProperties (bytes 11-12) —
+            // both aids are past their pipelines' fill time when the
+            // window elapses, and the two channels open at the same
+            // sample. The hold only ever DELAYS the first packet
+            // (send_audio re-checks the deadline per call); a Stop
+            // clears it.
+            inner.audio_hold_until = render_delay_hold_window(&inner);
             self.set_state(&mut inner, AudioState::Streaming);
             inner.stream_generation += 1;
             // The phone's post-Start volume write (the btsnoop
@@ -901,6 +958,9 @@ impl Device {
         {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             self.set_state(&mut inner, AudioState::Stopped);
+            // R13: a stop ends any pending render-delay hold — the
+            // next Start re-arms its own window.
+            inner.audio_hold_until = None;
         }
         self.notify_changed();
         self.process_deferred();
@@ -1095,6 +1155,17 @@ impl Device {
         if !sides_are_all(&inner, SideState::Streaming) {
             return false;
         }
+        // R13 — the render-delay hold: a freshly armed stream does
+        // not release audio before its hold deadline. The check is
+        // under the same lock the rest of the send path holds; once
+        // the window elapses the field is cleared here, so the
+        // steady-state cost is one Option read.
+        if let Some(deadline) = inner.audio_hold_until {
+            if std::time::Instant::now() < deadline {
+                return false;
+            }
+            inner.audio_hold_until = None;
+        }
         // The poll(POLLOUT) readiness check on every side socket.
         if !inner.sides.iter().all(|e| e.transport.poll_writable()) {
             return false;
@@ -1199,4 +1270,117 @@ pub fn side_props(device: &Device, path: &str) -> Option<AshaProps> {
         .iter()
         .find(|e| e.path == path)
         .map(|e| *e.transport.props())
+}
+
+/// Test-only construction of [`DeviceInner`] for the render-delay
+/// hold unit suite (the integrations build a real `Device` with the
+/// live transports; the hold arithmetic only needs the sides' props
+/// and the attached config).
+#[doc(hidden)]
+pub mod test_support {
+    use super::*;
+
+    /// The props a hold-test side reports.
+    #[derive(Default)]
+    pub struct HoldProps {
+        pub render_delay: u16,
+    }
+
+    /// One side whose transport answers every trait method with the
+    /// C++-shaped defaults and reports `props`.
+    struct HoldTransport {
+        props: AshaProps,
+        state: SideState,
+    }
+
+    impl crate::side::SideTransport for HoldTransport {
+        fn start(&mut self, _other_connected: bool, _volume: i8) -> bool {
+            self.state = SideState::WaitingForStream;
+            true
+        }
+        fn stop(&mut self) -> bool {
+            self.state = SideState::WaitingForStop;
+            true
+        }
+        fn update_other_connected(&mut self, _connected: bool) -> bool {
+            true
+        }
+        fn update_connection_parameters(&mut self, _interval: u8) -> bool {
+            true
+        }
+        fn set_stream_volume(&mut self, _volume: i8) {}
+        fn write_audio_frame(&mut self, _packet: &AudioPacket) -> WriteStatus {
+            WriteStatus::WriteOk
+        }
+        fn poll_writable(&self) -> bool {
+            true
+        }
+        fn state(&self) -> SideState {
+            self.state
+        }
+        fn set_state(&mut self, s: SideState) {
+            self.state = s;
+        }
+        fn props(&self) -> &AshaProps {
+            &self.props
+        }
+    }
+
+    /// The hold WINDOW for the given sides' props and policy, as a
+    /// duration (None = no hold). The integrations must not touch
+    /// `DeviceInner` (private); this is the whole surface they need.
+    pub fn hold_window_for(
+        props: &[HoldProps],
+        policy: crate::config::RenderDelayHold,
+    ) -> Option<std::time::Duration> {
+        let inner = device_inner_with_sides(props, policy);
+        render_delay_hold_window(&inner)
+            .map(|deadline| deadline.saturating_duration_since(std::time::Instant::now()))
+    }
+
+    /// A `DeviceInner` with `sides.len()` sides reporting the given
+    /// props, the given render-delay hold policy attached as the
+    /// shared config, and every other field at its default.
+    fn device_inner_with_sides(
+        props: &[HoldProps],
+        policy: crate::config::RenderDelayHold,
+    ) -> DeviceInner {
+        let config = SinkConfig {
+            render_delay_hold: policy,
+            ..SinkConfig::default()
+        };
+        let mut inner = DeviceInner {
+            state: AudioState::Stopped,
+            stream_generation: 0,
+            sides: props
+                .iter()
+                .enumerate()
+                .map(|(i, p)| SideEntry {
+                    path: format!("/side{i}"),
+                    transport: Box::new(HoldTransport {
+                        props: AshaProps {
+                            render_delay: p.render_delay,
+                            ..AshaProps::default()
+                        },
+                        state: SideState::Stopped,
+                    }),
+                    pending: None,
+                    rejected_starts: 0,
+                    start_epoch: 0,
+                    verified_socket_generation: 0,
+                })
+                .collect(),
+            encoder_left: Encoder::new(EncoderRate::RATE_64000),
+            encoder_right: Encoder::new(EncoderRate::RATE_64000),
+            audio_seq: 0,
+            deferred: Vec::new(),
+            due_stop_completions: Vec::new(),
+            audio_hold_until: None,
+            volume_left: -64,
+            volume_right: -64,
+            config: Some(Arc::new(Mutex::new(config))),
+        };
+        inner.audio_hold_until = None;
+        inner
+    }
 }

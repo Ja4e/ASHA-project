@@ -405,6 +405,7 @@
       "SECONDARY_MAX_ATTEMPTS": 10,
       "SECONDARY_BACKOFF_MULTIPLIER": 1.5,
       "SECONDARY_RETRY_ATTEMPTS": 2,
+      "IMMEDIATE_FIRST": true,
       "APPLY_GATT_ON_RECONNECT": true,
       "PARTIAL_RESTART_CLEAR_DEVICES": true,
       "PARTIAL_RESTART_CLEAR_PROCESSED": true,
@@ -559,15 +560,17 @@
       "KILL_EXISTING_DEADLINE": 10.0,
       "KILL_POLL_INTERVAL": 0.2,
       "KILL_RETRY_COUNT": 10,
-      "TERMINATE_WAIT_TIMEOUT": 3.0,
-      "POST_SIGKILL_WAIT_TIMEOUT": 2.0,
+      "TERMINATE_WAIT_TIMEOUT": 1.5,
+      "POST_SIGKILL_WAIT_TIMEOUT": 1.0,
       "PERSIST_ON_EXIT": false,
       "DRAIN_SELECT_CAP": 0.2,
       "SHUTDOWN_SIGNAL": "SIGINT",
-      "SHUTDOWN_GRACE_TIMEOUT": 5.0,
+      "SHUTDOWN_GRACE_TIMEOUT": 2.0,
+      "TERMINATE_WAIT": 1.5,
       "READER_DRAIN_TIMEOUT": 8.0,
       "SILENCE_HOLD_SECONDS": 30.0,
       "SILENCE_FOREVER": false,
+      "RENDER_DELAY_HOLD": "auto",
       "SINK": {
         "RUST_SINK_PRESERVE": false
       },
@@ -607,6 +610,8 @@
       "AD_LEGACY_ADVERTISING": true,
       "AD_INTERFACE_WAIT_TIMEOUT": 5.0,
       "USE_DBUS": false,
+      "RSSI_PAIRED": -127,
+      "RSSI_UNPAIRED": -127,
       "PAIR_BEFORE_CONNECT": false,
       "INIT_POLL_INTERVAL": 1.0,
       "INIT_POWERED_TIMEOUT": 30.0,
@@ -1714,7 +1719,12 @@
     "AUDIO.COMBINER_ENABLED": "AUDIO.COMBINER_ENABLED",
     "AUDIO.SHARING_ENABLED": "AUDIO.SHARING_ENABLED",
     "AUDIO.SHARING_COUNT": "AUDIO.SHARING_COUNT",
-    "AUDIO.COMBINER_TAKE_DEFAULT": "AUDIO.COMBINER_TAKE_DEFAULT"
+    "AUDIO.COMBINER_TAKE_DEFAULT": "AUDIO.COMBINER_TAKE_DEFAULT",
+    "ASHA.RENDER_DELAY_HOLD": "ASHA.SINK.RENDER.DELAY.HOLD",
+    "BT.RSSI_PAIRED": "BLUETOOTH.DEVICE.RSSI.PAIRED",
+    "BT.RSSI_UNPAIRED": "BLUETOOTH.DEVICE.RSSI.UNPAIRED",
+    "RECONN.IMMEDIATE_FIRST": "RECONNECT.WORKER.IMMEDIATE.FIRST",
+    "ASHA.TERMINATE_WAIT": "ASHA.SINK.TERMINATE.WAIT"
   },
   "pinned_change_class": {
     "APP.ALLOW_MAC_REPLACEMENT": "session_restart",
@@ -2431,7 +2441,12 @@
     "RECONN.PRESENCE_POKE_MIN_INTERVAL": "session_restart",
     "RECONN.MGMT_OBSERVER": "session_restart",
     "RECONN.BOND_RECOVERY_ENABLED": "session_restart",
-    "ASHA.RUST_SINK_PRESERVE": "session_restart"
+    "ASHA.RUST_SINK_PRESERVE": "session_restart",
+    "ASHA.RENDER_DELAY_HOLD": "session_restart",
+    "BT.RSSI_PAIRED": "backend_restart",
+    "BT.RSSI_UNPAIRED": "backend_restart",
+    "RECONN.IMMEDIATE_FIRST": "session_restart",
+    "ASHA.TERMINATE_WAIT": "session_restart"
   },
   "status": {
     "APP.DEFAULT_RETRY_INTERVAL": "reserved",
@@ -7397,6 +7412,21 @@
       "canonical_env_name": "ASHA_BLUETOOTH_CONNECTION_RECONNECT_SECONDARY_RETRY_ATTEMPTS"
     },
     {
+      "key": "RECONN.IMMEDIATE_FIRST",
+      "default": true,
+      "source_keys": [
+        "RECONNECT.WORKER.IMMEDIATE.FIRST",
+        "RECONN.IMMEDIATE_FIRST"
+      ],
+      "cli_dest": "reconn_immediate_first",
+      "cli_flag": "--reconn-immediate-first",
+      "env_name": "ASHA_RECONN_IMMEDIATE_FIRST",
+      "canonical_key": "RECONNECT.WORKER.IMMEDIATE.FIRST",
+      "canonical_cli_dest": "reconnect_worker_immediate_first",
+      "canonical_cli_flag": "--reconnect-worker-immediate-first",
+      "canonical_env_name": "ASHA_RECONNECT_WORKER_IMMEDIATE_FIRST"
+    },
+    {
       "key": "RECONN.APPLY_GATT_ON_RECONNECT",
       "default": true,
       "source_keys": [
@@ -9145,7 +9175,7 @@
     },
     {
       "key": "ASHA.TERMINATE_WAIT_TIMEOUT",
-      "default": 3.0,
+      "default": 1.5,
       "source_keys": [
         "ASHA.SINK.LIFECYCLE.TERMINATE_WAIT_TIMEOUT",
         "ASHA.TERMINATE_WAIT_TIMEOUT"
@@ -9160,7 +9190,7 @@
     },
     {
       "key": "ASHA.POST_SIGKILL_WAIT_TIMEOUT",
-      "default": 2.0,
+      "default": 1.0,
       "source_keys": [
         "ASHA.SINK.LIFECYCLE.POST_SIGKILL_WAIT_TIMEOUT",
         "ASHA.POST_SIGKILL_WAIT_TIMEOUT",
@@ -9221,7 +9251,7 @@
     },
     {
       "key": "ASHA.SHUTDOWN_GRACE_TIMEOUT",
-      "default": 5.0,
+      "default": 2.0,
       "source_keys": [
         "ASHA.SINK.LIFECYCLE.SHUTDOWN_GRACE_TIMEOUT",
         "ASHA.SHUTDOWN_GRACE_TIMEOUT"
@@ -9233,6 +9263,21 @@
       "canonical_cli_dest": "asha_sink_lifecycle_shutdown_grace_timeout",
       "canonical_cli_flag": "--asha-sink-lifecycle-shutdown-grace-timeout",
       "canonical_env_name": "ASHA_ASHA_SINK_LIFECYCLE_SHUTDOWN_GRACE_TIMEOUT"
+    },
+    {
+      "key": "ASHA.TERMINATE_WAIT",
+      "default": 1.5,
+      "source_keys": [
+        "ASHA.SINK.TERMINATE.WAIT",
+        "ASHA.TERMINATE_WAIT"
+      ],
+      "cli_dest": "asha_terminate_wait",
+      "cli_flag": "--asha-terminate-wait",
+      "env_name": "ASHA_ASHA_TERMINATE_WAIT",
+      "canonical_key": "ASHA.SINK.TERMINATE.WAIT",
+      "canonical_cli_dest": "asha_sink_terminate_wait",
+      "canonical_cli_flag": "--asha-sink-terminate-wait",
+      "canonical_env_name": "ASHA_ASHA_SINK_TERMINATE_WAIT"
     },
     {
       "key": "ASHA.READER_DRAIN_TIMEOUT",
@@ -9574,6 +9619,36 @@
       "canonical_cli_dest": "bluetooth_pairing_housekeeping_pair_before_connect",
       "canonical_cli_flag": "--bluetooth-pairing-housekeeping-pair-before-connect",
       "canonical_env_name": "ASHA_BLUETOOTH_PAIRING_HOUSEKEEPING_PAIR_BEFORE_CONNECT"
+    },
+    {
+      "key": "BT.RSSI_PAIRED",
+      "default": -127,
+      "source_keys": [
+        "BLUETOOTH.DEVICE.RSSI.PAIRED",
+        "BT.RSSI_PAIRED"
+      ],
+      "cli_dest": "bt_rssi_paired",
+      "cli_flag": "--bt-rssi-paired",
+      "env_name": "ASHA_BT_RSSI_PAIRED",
+      "canonical_key": "BLUETOOTH.DEVICE.RSSI.PAIRED",
+      "canonical_cli_dest": "bluetooth_device_rssi_paired",
+      "canonical_cli_flag": "--bluetooth-device-rssi-paired",
+      "canonical_env_name": "ASHA_BLUETOOTH_DEVICE_RSSI_PAIRED"
+    },
+    {
+      "key": "BT.RSSI_UNPAIRED",
+      "default": -127,
+      "source_keys": [
+        "BLUETOOTH.DEVICE.RSSI.UNPAIRED",
+        "BT.RSSI_UNPAIRED"
+      ],
+      "cli_dest": "bt_rssi_unpaired",
+      "cli_flag": "--bt-rssi-unpaired",
+      "env_name": "ASHA_BT_RSSI_UNPAIRED",
+      "canonical_key": "BLUETOOTH.DEVICE.RSSI.UNPAIRED",
+      "canonical_cli_dest": "bluetooth_device_rssi_unpaired",
+      "canonical_cli_flag": "--bluetooth-device-rssi-unpaired",
+      "canonical_env_name": "ASHA_BLUETOOTH_DEVICE_RSSI_UNPAIRED"
     },
     {
       "key": "BT.INIT_POLL_INTERVAL",
@@ -13106,6 +13181,21 @@
       "canonical_env_name": "ASHA_ASHA_SINK_SILENCE_FOREVER"
     },
     {
+      "key": "ASHA.RENDER_DELAY_HOLD",
+      "default": "auto",
+      "source_keys": [
+        "ASHA.SINK.RENDER.DELAY.HOLD",
+        "ASHA.RENDER_DELAY_HOLD"
+      ],
+      "cli_dest": "asha_render_delay_hold",
+      "cli_flag": "--asha-render-delay-hold",
+      "env_name": "ASHA_ASHA_RENDER_DELAY_HOLD",
+      "canonical_key": "ASHA.SINK.RENDER.DELAY.HOLD",
+      "canonical_cli_dest": "asha_sink_render_delay_hold",
+      "canonical_cli_flag": "--asha-sink-render-delay-hold",
+      "canonical_env_name": "ASHA_ASHA_SINK_RENDER_DELAY_HOLD"
+    },
+    {
       "key": "LOG.ZBUS_DEBUG",
       "default": false,
       "source_keys": [
@@ -16572,6 +16662,36 @@
       "type": "float",
       "min": 0,
       "max": 9223372036.0
+    },
+    "ASHA.RENDER_DELAY_HOLD": {
+      "type": "str",
+      "enum": [
+        "auto",
+        "off"
+      ],
+      "pattern": "^(auto|off|\\d{1,4})$",
+      "doc": "Render-delay hold policy: auto (the devices' reported render delay, the max across sides), off, or a fixed 0..1000 ms hold before the freshly armed stream releases its first audio packet."
+    },
+    "BT.RSSI_PAIRED": {
+      "type": "int",
+      "min": -127,
+      "max": 0,
+      "doc": "Minimum RSSI (-127..-1; 0 disables) that triggers auto-connection for a previously paired ASHA device observed advertising."
+    },
+    "BT.RSSI_UNPAIRED": {
+      "type": "int",
+      "min": -127,
+      "max": 0,
+      "doc": "Minimum RSSI (-127..-1; 0 disables) that triggers pairing+connection for a previously unseen ASHA device observed advertising."
+    },
+    "RECONN.IMMEDIATE_FIRST": {
+      "type": "bool",
+      "doc": "The reconnect worker's FIRST attempt runs immediately when the disconnect event lands (the 0x48-class case: the aid is still in range and bonded); later attempts keep the normal backoff. false restores the always-wait-first behavior."
+    },
+    "ASHA.TERMINATE_WAIT": {
+      "type": "float",
+      "min": 0.0,
+      "doc": "How long the terminate phase waits after SIGTERM before the force-kill signal. The default matches the accelerated teardown: a healthy sink exits on SIGINT in well under a second."
     }
   },
   "int_strict_keys": [

@@ -692,7 +692,13 @@ fn buffer_timed_gate() {
 #[test]
 fn device_sendaudio_gate() {
     let gate = Arc::new(ForwardingGate::new());
-    let device = Device::new("GateDevice", Some(Arc::clone(&gate)));
+    // render_delay_hold Off: this suite pins the GATE/readiness
+    // behavior, not the fresh-stream hold (render_delay_hold.rs).
+    let config = Arc::new(std::sync::Mutex::new(asha_sink::config::SinkConfig {
+        render_delay_hold: asha_sink::config::RenderDelayHold::Off,
+        ..asha_sink::config::SinkConfig::default()
+    }));
+    let device = Device::with_config("GateDevice", Some(Arc::clone(&gate)), config);
     let left = MockSideHandle::new(true, 1234);
     let right = MockSideHandle::new(false, 1234);
 
@@ -751,7 +757,11 @@ fn device_write_readiness_is_a_real_poll() {
     let gate = Arc::new(ForwardingGate::new());
 
     // Positive control: an empty socket is writable.
-    let device = Device::new("PollDevice", Some(Arc::clone(&gate)));
+    let config = Arc::new(std::sync::Mutex::new(asha_sink::config::SinkConfig {
+        render_delay_hold: asha_sink::config::RenderDelayHold::Off,
+        ..asha_sink::config::SinkConfig::default()
+    }));
+    let device = Device::with_config("PollDevice", Some(Arc::clone(&gate)), config);
     let side = SocketSide::new(true, 42);
     let handle = side.handle().clone();
     assert!(side.poll_writable());
@@ -763,7 +773,11 @@ fn device_write_readiness_is_a_real_poll() {
     assert_eq!(handle.frames(), 1);
 
     // Negative: fill the real kernel buffer until poll says no.
-    let device2 = Device::new("PollDeviceFull", Some(Arc::clone(&gate)));
+    let config = Arc::new(std::sync::Mutex::new(asha_sink::config::SinkConfig {
+        render_delay_hold: asha_sink::config::RenderDelayHold::Off,
+        ..asha_sink::config::SinkConfig::default()
+    }));
+    let device2 = Device::with_config("PollDeviceFull", Some(Arc::clone(&gate)), config);
     let side2 = SocketSide::new(true, 42);
     let handle2 = side2.handle().clone();
     side2.fill_until_not_writable();
@@ -782,7 +796,11 @@ fn device_write_readiness_is_a_real_poll() {
 fn device_write_readiness_refusal() {
     // Same early-return branch, driven through the writable flag.
     let gate = Arc::new(ForwardingGate::new());
-    let device = Device::new("PollDevice2", Some(Arc::clone(&gate)));
+    let config = Arc::new(std::sync::Mutex::new(asha_sink::config::SinkConfig {
+        render_delay_hold: asha_sink::config::RenderDelayHold::Off,
+        ..asha_sink::config::SinkConfig::default()
+    }));
+    let device = Device::with_config("PollDevice2", Some(Arc::clone(&gate)), config);
     let left = MockSideHandle::new(true, 42);
     device.add_side("left", left.clone().boxed());
     device.stream_start();
@@ -804,7 +822,11 @@ fn device_write_readiness_refusal() {
 #[test]
 fn device_partial_write_failures_do_not_advance_seq_unless_one_succeeds() {
     let gate = Arc::new(ForwardingGate::new());
-    let device = Device::new("Partial", Some(Arc::clone(&gate)));
+    let config = Arc::new(std::sync::Mutex::new(asha_sink::config::SinkConfig {
+        render_delay_hold: asha_sink::config::RenderDelayHold::Off,
+        ..asha_sink::config::SinkConfig::default()
+    }));
+    let device = Device::with_config("Partial", Some(Arc::clone(&gate)), config);
     let left = MockSideHandle::new(true, 42);
     let right = MockSideHandle::new(false, 42);
     device.add_side("left", left.clone().boxed());

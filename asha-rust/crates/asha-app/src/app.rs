@@ -2485,6 +2485,30 @@ impl Application {
         self.spawn_sink();
     }
 
+    /// The reconnect-RSSI scale's write-back: persist
+    /// `BT.RSSI_PAIRED` to the live config (the same volume/latency
+    /// persistence path). The value is clamped to the scale's range
+    /// (-127..=0; 0 disables the RSSI auto-connect). Runs on the
+    /// slider's worker thread — the save takes the config file lock.
+    pub fn gui_set_reconnect_rssi(self: &Arc<Self>, rssi: i64) {
+        let rssi = rssi.clamp(-127, 0);
+        let settings =
+            crate::persistence::VolumePersistenceSettings::from_resolver(&self.config.resolver);
+        self.logger
+            .info(&format!("[GUI] Reconnect RSSI threshold set to {rssi}"));
+        match crate::persistence::save_reconnect_rssi_to_config(&settings, &self.logger, rssi) {
+            Ok(true) => {}
+            Ok(false) => {
+                self.logger
+                    .info("[GUI] Reconnect RSSI not persisted (persistence disabled)");
+            }
+            Err(e) => {
+                self.logger
+                    .error(&format!("[GUI] Reconnect RSSI save failed: {e}"));
+            }
+        }
+    }
+
     /// `_on_session_timeout` (asha_monitor.py:1772-1789, /// S2-C): TIMEOUT_QS expired after a ready event — kill the stuck
     /// Session (it may still be alive; killing prevents an orphaned
     /// Child holding the PipeWire sink while a replacement starts) and
@@ -3238,6 +3262,19 @@ impl Application {
             backoff_multiplier: getf("RECONN.SECONDARY_BACKOFF_MULTIPLIER", 1.5),
             retry_attempts: geti("RECONN.SECONDARY_RETRY_ATTEMPTS", 2).max(0) as u32,
             retry_delay_s: getf("APP.RETRY_DELAY", 1.0),
+            // RECONN.IMMEDIATE_FIRST (default true): the worker's
+            // first attempt runs the moment the disconnect lands —
+            // the 0x48-class reconnect the field runs need.
+            immediate_first: r
+                .get(
+                    "RECONN.IMMEDIATE_FIRST",
+                    asha_config::TypeHint::Bool,
+                    None,
+                    None,
+                    None,
+                )
+                .as_bool()
+                .unwrap_or(true),
         };
         struct AppReconnectTransport {
             app: std::sync::Weak<Application>,
