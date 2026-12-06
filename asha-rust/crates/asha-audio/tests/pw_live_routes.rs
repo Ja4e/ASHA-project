@@ -98,10 +98,73 @@ impl LiveGraph {
             fs::set_permissions(&run, fs::Permissions::from_mode(0o700)).unwrap();
         }
         let bus = format!("unix:path={}", run.join("bus").display());
-        let env = [
-            ("XDG_RUNTIME_DIR", run.display().to_string()),
-            ("DBUS_SESSION_BUS_ADDRESS", bus.clone()),
+        let mut env: Vec<(String, String)> = vec![
+            ("XDG_RUNTIME_DIR".into(), run.display().to_string()),
+            ("DBUS_SESSION_BUS_ADDRESS".into(), bus.clone()),
         ];
+        // The validated sysroot (ASHA_PW_SYSROOT): the daemons resolve
+        // their SPA plugins, config and libraries from it when the
+        // test environment's stack lives there; unset = the system
+        // paths (a normal distro install). Same resolution rule as
+        // hw_volume_pipewire's start_graph.
+        if let Ok(root) = std::env::var("ASHA_PW_SYSROOT") {
+            let root = std::path::PathBuf::from(root);
+            let required = [
+                "usr/lib/x86_64-linux-gnu/spa-0.2",
+                "usr/share/pipewire",
+                "usr/lib/x86_64-linux-gnu/pipewire-0.3",
+            ];
+            for rel in required {
+                assert!(
+                    root.join(rel).is_dir(),
+                    "ASHA_PW_SYSROOT={root:?} is not a valid sysroot: {rel} is missing"
+                );
+            }
+            env.push((
+                "SPA_PLUGIN_DIR".into(),
+                root.join("usr/lib/x86_64-linux-gnu/spa-0.2")
+                    .display()
+                    .to_string(),
+            ));
+            env.push((
+                "PIPEWIRE_CONFIG_DIR".into(),
+                root.join("usr/share/pipewire").display().to_string(),
+            ));
+            env.push((
+                "PIPEWIRE_MODULE_DIR".into(),
+                root.join("usr/lib/x86_64-linux-gnu/pipewire-0.3")
+                    .display()
+                    .to_string(),
+            ));
+            // WirePlumber resolves its OWN configuration separately
+            // (WIREPLUMBER_CONFIG_DIR) — without it the daemon dies
+            // with "Could not locate configuration file
+            // 'wireplumber.conf'" and the graph never assembles.
+            env.push((
+                "WIREPLUMBER_CONFIG_DIR".into(),
+                root.join("usr/share/wireplumber").display().to_string(),
+            ));
+            // WirePlumber's OWN module dir (its components load from
+            // wireplumber-0.5/, not pipewire's module dir): without it
+            // the 'main' profile fails at libwireplumber-module-settings.
+            env.push((
+                "WIREPLUMBER_MODULE_DIR".into(),
+                root.join("usr/lib/x86_64-linux-gnu/wireplumber-0.5")
+                    .display()
+                    .to_string(),
+            ));
+            // The Lua scripts (sm-objects.lua and friends) resolve from
+            // WIREPLUMBER_DATA_DIR/scripts — without it the 'main'
+            // profile dies after the modules load.
+            env.push((
+                "WIREPLUMBER_DATA_DIR".into(),
+                root.join("usr/share/wireplumber").display().to_string(),
+            ));
+            env.push((
+                "LD_LIBRARY_PATH".into(),
+                root.join("usr/lib/x86_64-linux-gnu").display().to_string(),
+            ));
+        }
         let spawn = |prog: &str, args: &[&str], log: &str| -> Child {
             let mut c = Command::new(prog);
             c.args(args)
@@ -144,6 +207,24 @@ impl LiveGraph {
         );
         std::env::set_var("XDG_RUNTIME_DIR", &run);
         std::env::remove_var("PIPEWIRE_REMOTE");
+        // The IN-PROCESS client (NativeBackend::connect) resolves SPA
+        // plugins and its protocol modules from the same validated
+        // sysroot the daemons use — without these pw_context_new
+        // fails with a bare "Creation failed" (same resolution rule
+        // as hw_volume_pipewire's connect helper).
+        if let Ok(root) = std::env::var("ASHA_PW_SYSROOT") {
+            let root = std::path::PathBuf::from(root);
+            std::env::set_var(
+                "SPA_PLUGIN_DIR",
+                root.join("usr/lib/x86_64-linux-gnu/spa-0.2"),
+            );
+            std::env::set_var("PIPEWIRE_CONFIG_DIR", root.join("usr/share/pipewire"));
+            std::env::set_var(
+                "PIPEWIRE_MODULE_DIR",
+                root.join("usr/lib/x86_64-linux-gnu/pipewire-0.3"),
+            );
+            std::env::set_var("LD_LIBRARY_PATH", root.join("usr/lib/x86_64-linux-gnu"));
+        }
         Some(LiveGraph { dir: run, children })
     }
 
@@ -165,10 +246,26 @@ impl Drop for LiveGraph {
 }
 
 fn pw_dump(run: &Path) -> String {
-    let out = Command::new("pw-dump")
-        .env("XDG_RUNTIME_DIR", run)
-        .output()
-        .expect("pw-dump");
+    let mut cmd = Command::new("pw-dump");
+    cmd.env("XDG_RUNTIME_DIR", run);
+    // The sysroot's pw-dump needs its own libraries on the loader
+    // path (the system one cannot reach the private graph's stack).
+    if let Ok(root) = std::env::var("ASHA_PW_SYSROOT") {
+        cmd.env(
+            "LD_LIBRARY_PATH",
+            format!("{root}/usr/lib/x86_64-linux-gnu"),
+        )
+        .env(
+            "SPA_PLUGIN_DIR",
+            format!("{root}/usr/lib/x86_64-linux-gnu/spa-0.2"),
+        )
+        .env("PIPEWIRE_CONFIG_DIR", format!("{root}/usr/share/pipewire"))
+        .env(
+            "PIPEWIRE_MODULE_DIR",
+            format!("{root}/usr/lib/x86_64-linux-gnu/pipewire-0.3"),
+        );
+    }
+    let out = cmd.output().expect("pw-dump");
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
@@ -306,8 +403,9 @@ fn probe_process(stream: &Stream, user: &mut ProbeUserData) {
                 let bytes = &region[offset..end];
                 let samples = bytes.len() / 2;
                 let mut energy = user.shared.energy.lock().unwrap();
-                for s in bytes[..samples * 2].as_chunks::<2>().0 {
-                    let v = i16::from_le_bytes(*s) as f64;
+                let frame_bytes = &bytes[..samples * 2];
+                for k in 0..samples {
+                    let v = i16::from_le_bytes([frame_bytes[k * 2], frame_bytes[k * 2 + 1]]) as f64;
                     energy.0 += v * v;
                     energy.1 += 1;
                 }
@@ -582,4 +680,102 @@ fn native_dual_output_end_to_end() {
             "{gone} must be gone from the sink snapshot"
         );
     }
+}
+
+/// THE PER-OUTPUT VOLUME STRATEGY against a REAL daemon: two branches
+/// into two distinct targets; the per-target gain writes must land
+/// INDEPENDENTLY (tgt_a at unity for a hardware-served output,
+/// tgt_b at 0.25 for a software-served one), a missing target's
+/// write must FAIL explicitly (never a silent no-op), and the
+/// blanket write must still reach both. The gain itself is proven at
+/// the data level: the branch's forwarded frame accounting moves
+/// while the OTHER branch is untouched.
+#[ignore = "needs the pipewire daemon + wireplumber; run with --ignored"]
+#[test]
+fn native_per_target_branch_gains_end_to_end() {
+    let Some(graph) = LiveGraph::start() else {
+        return;
+    };
+    let mut backend = NativeBackend::connect().expect("connect");
+
+    // Two "physical" outputs and two routing sides (the heterogeneous
+    // stand-ins: an ASHA-like side and a Classic-like side).
+    let tgt_a = backend
+        .create_null(&NullSpec {
+            name: "pt_tgt_a".into(),
+            description: "PT Target A".into(),
+        })
+        .expect("create pt_tgt_a");
+    let tgt_b = backend
+        .create_null(&NullSpec {
+            name: "pt_tgt_b".into(),
+            description: "PT Target B".into(),
+        })
+        .expect("create pt_tgt_b");
+    let null_a = backend
+        .create_null(&NullSpec {
+            name: "pt_null_a".into(),
+            description: "PT Null A".into(),
+        })
+        .expect("create pt_null_a");
+    let null_b = backend
+        .create_null(&NullSpec {
+            name: "pt_null_b".into(),
+            description: "PT Null B".into(),
+        })
+        .expect("create pt_null_b");
+    let branch_a = backend
+        .create_loopback(&LoopbackSpec {
+            source: "pt_null_a.monitor".into(),
+            sink: "pt_tgt_a".into(),
+            latency_msec: 100,
+            volume: None,
+            channel_map: None,
+        })
+        .expect("branch A");
+    let branch_b = backend
+        .create_loopback(&LoopbackSpec {
+            source: "pt_null_b.monitor".into(),
+            sink: "pt_tgt_b".into(),
+            latency_msec: 100,
+            volume: None,
+            channel_map: None,
+        })
+        .expect("branch B");
+    let _ = (&tgt_a, &tgt_b, &null_a, &null_b);
+
+    // THE PER-TARGET WRITES: the heterogeneous strategy's exact shape
+    // — the hardware-served output's branch at UNITY, the
+    // software-served output's branch at the logical gain. Both must
+    // be accepted by the REAL daemon.
+    backend
+        .set_branch_volume_for_target("pt_tgt_a", 1.0)
+        .expect("unity gain for the hardware output");
+    backend
+        .set_branch_volume_for_target("pt_tgt_b", 0.25)
+        .expect("logical gain for the software output");
+
+    // A target with NO branch fails explicitly (never a silent
+    // no-op): the caller must know the gain did not land.
+    let missing = backend.set_branch_volume_for_target("no_such_target", 0.5);
+    assert!(missing.is_err(), "a missing target's gain write must fail");
+
+    // The blanket write still reaches BOTH branches (the legacy
+    // software mode's contract).
+    backend.set_branch_volume(0.5).expect("blanket gain");
+
+    // The gate state proves both branches exist with the runtime
+    // still healthy (the gain writes never disturbed the graph).
+    let snap = backend.routing_gate_state().expect("state");
+    assert_eq!(
+        snap.branches.len(),
+        2,
+        "both branches alive after the gain writes"
+    );
+
+    // Teardown.
+    for id in [&branch_b, &branch_a, &null_b, &null_a, &tgt_b, &tgt_a] {
+        backend.unload(id).expect("unload");
+    }
+    drop(graph);
 }

@@ -409,7 +409,12 @@
       "PARTIAL_RESTART_CLEAR_DEVICES": true,
       "PARTIAL_RESTART_CLEAR_PROCESSED": true,
       "TOTAL_TIMEOUT": 30.0,
-      "ASYNC_TIMEOUT_BUFFER": 5.0
+      "ASYNC_TIMEOUT_BUFFER": 5.0,
+      "PRIMARY_ENABLED": false,
+      "PERSISTENT_RECOVERY": true,
+      "PRESENCE_POKE_MIN_INTERVAL": 3.0,
+      "MGMT_OBSERVER": true,
+      "BOND_RECOVERY_ENABLED": false
     },
     "DELAY": {
       "CONNECTION_ENABLED": false,
@@ -562,7 +567,11 @@
       "SHUTDOWN_GRACE_TIMEOUT": 5.0,
       "READER_DRAIN_TIMEOUT": 8.0,
       "SILENCE_HOLD_SECONDS": 30.0,
-      "SILENCE_FOREVER": false
+      "SILENCE_FOREVER": false,
+      "SINK": {
+        "RUST_SINK_PRESERVE": false
+      },
+      "RUST_SINK_PRESERVE": false
     },
     "ASHA_BUILD": {
       "LOCK_TIMEOUT": 300.0,
@@ -1305,6 +1314,12 @@
     "RECONN.PARTIAL_RESTART_CLEAR_PROCESSED": "BLUETOOTH.CONNECTION.RECONNECT.PARTIAL_RESTART_CLEAR_PROCESSED",
     "RECONN.SECONDARY_BACKOFF_MULTIPLIER": "BLUETOOTH.CONNECTION.RECONNECT.SECONDARY_BACKOFF_MULTIPLIER",
     "RECONN.SECONDARY_ENABLED": "BLUETOOTH.CONNECTION.RECONNECT.SECONDARY_ENABLED",
+    "RECONN.PRIMARY_ENABLED": "BLUETOOTH.CONNECTION.RECONNECT.PRIMARY_ENABLED",
+    "RECONN.PERSISTENT_RECOVERY": "BLUETOOTH.CONNECTION.RECONNECT.PERSISTENT_RECOVERY",
+    "RECONN.PRESENCE_POKE_MIN_INTERVAL": "BLUETOOTH.CONNECTION.RECONNECT.PRESENCE_POKE_MIN_INTERVAL",
+    "RECONN.MGMT_OBSERVER": "BLUETOOTH.CONNECTION.RECONNECT.MGMT_OBSERVER",
+    "RECONN.BOND_RECOVERY_ENABLED": "BLUETOOTH.CONNECTION.RECONNECT.BOND_RECOVERY_ENABLED",
+    "ASHA.RUST_SINK_PRESERVE": "ASHA.SINK.RUST_SINK_PRESERVE",
     "RECONN.SECONDARY_INITIAL_DELAY": "BLUETOOTH.CONNECTION.RECONNECT.SECONDARY_INITIAL_DELAY",
     "RECONN.SECONDARY_MAX_ATTEMPTS": "BLUETOOTH.CONNECTION.RECONNECT.SECONDARY_MAX_ATTEMPTS",
     "RECONN.SECONDARY_MAX_DELAY": "BLUETOOTH.CONNECTION.RECONNECT.SECONDARY_MAX_DELAY",
@@ -2410,7 +2425,13 @@
     "AUDIO.COMBINER_ENABLED": "live",
     "AUDIO.SHARING_ENABLED": "live",
     "AUDIO.SHARING_COUNT": "live",
-    "AUDIO.COMBINER_TAKE_DEFAULT": "live"
+    "AUDIO.COMBINER_TAKE_DEFAULT": "live",
+    "RECONN.PRIMARY_ENABLED": "session_restart",
+    "RECONN.PERSISTENT_RECOVERY": "session_restart",
+    "RECONN.PRESENCE_POKE_MIN_INTERVAL": "session_restart",
+    "RECONN.MGMT_OBSERVER": "session_restart",
+    "RECONN.BOND_RECOVERY_ENABLED": "session_restart",
+    "ASHA.RUST_SINK_PRESERVE": "session_restart"
   },
   "status": {
     "APP.DEFAULT_RETRY_INTERVAL": "reserved",
@@ -13243,7 +13264,7 @@
       "cli_dest": "output_volume_mode",
       "cli_flag": "--output-volume-mode",
       "env_name": "ASHA_AUDIO_OUTPUT_VOLUME_MODE",
-      "doc": "The combined physical-output volume mode: auto (hardware when both targets verify, else the identical software gain), hardware (identical verified node volume on both targets), software (the identical branch gain on both branches, hardware pinned at maximum), system (the desktop/system volume authority owns the volume: the application observes the default sink, mirrors it to every additional shared output and keeps its own gain at unity — standard PipeWire/PulseAudio interfaces, no desktop-specific dependency).",
+      "doc": "The combined physical-output volume mode: auto (hardware when both targets verify, else the identical software gain), hardware (identical verified node volume on both targets), software (the identical branch gain on both branches, hardware pinned at maximum), system (the desktop/system volume authority owns the volume: the application observes the default sink, mirrors it to every additional shared output and keeps its own gain at unity — standard PipeWire/PulseAudio interfaces, no desktop-specific dependency). NOTE: with AUDIO.BACKEND native, `hardware` ALSO activates the GNOME hardware-volume bridge: GNOME's sink-volume slider is translated to ASHA GATT volume writes on BOTH aids simultaneously (one request fans out to every connected device) and the confirmed volume is published back with the software gain pinned at unity. The bridge follows the topology: it watches the combined sink when the audio combiner runs, and the direct asha_<hisync> node otherwise (the watch restarts on topology transitions). If the watched surface never becomes available the bridge stays down and the software path continues unchanged (the fallback). Opt-in; the default remains software until real-hardware validation.",
       "canonical_key": "AUDIO.OUTPUT_VOLUME_MODE",
       "canonical_cli_dest": "output_volume_mode",
       "canonical_cli_flag": "--output-volume-mode",
@@ -13471,6 +13492,96 @@
       "canonical_cli_dest": "audio_sharing_count",
       "canonical_cli_flag": "--audio-sharing-count",
       "canonical_env_name": "ASHA_AUDIO_SHARING_COUNT"
+    },
+    {
+      "key": "RECONN.PRIMARY_ENABLED",
+      "default": false,
+      "source_keys": [
+        "BLUETOOTH.CONNECTION.RECONNECT.PRIMARY_ENABLED",
+        "RECONN.PRIMARY_ENABLED"
+      ],
+      "cli_dest": "reconn_primary_enabled",
+      "cli_flag": "--reconn-primary-enabled",
+      "env_name": "ASHA_RECONN_PRIMARY_ENABLED",
+      "canonical_key": "BLUETOOTH.CONNECTION.RECONNECT.PRIMARY_ENABLED",
+      "canonical_cli_dest": "bluetooth_connection_reconnect_primary_enabled",
+      "canonical_cli_flag": "--bluetooth-connection-reconnect-primary_enabled",
+      "canonical_env_name": "ASHA_BLUETOOTH_CONNECTION_RECONNECT_PRIMARY_ENABLED"
+    },
+    {
+      "key": "RECONN.PERSISTENT_RECOVERY",
+      "default": true,
+      "source_keys": [
+        "BLUETOOTH.CONNECTION.RECONNECT.PERSISTENT_RECOVERY",
+        "RECONN.PERSISTENT_RECOVERY"
+      ],
+      "cli_dest": "reconn_persistent_recovery",
+      "cli_flag": "--reconn-persistent-recovery",
+      "env_name": "ASHA_RECONN_PERSISTENT_RECOVERY",
+      "canonical_key": "BLUETOOTH.CONNECTION.RECONNECT.PERSISTENT_RECOVERY",
+      "canonical_cli_dest": "bluetooth_connection_reconnect_persistent_recovery",
+      "canonical_cli_flag": "--bluetooth-connection-reconnect-persistent_recovery",
+      "canonical_env_name": "ASHA_BLUETOOTH_CONNECTION_RECONNECT_PERSISTENT_RECOVERY"
+    },
+    {
+      "key": "RECONN.PRESENCE_POKE_MIN_INTERVAL",
+      "default": 3.0,
+      "source_keys": [
+        "BLUETOOTH.CONNECTION.RECONNECT.PRESENCE_POKE_MIN_INTERVAL",
+        "RECONN.PRESENCE_POKE_MIN_INTERVAL"
+      ],
+      "cli_dest": "reconn_presence_poke_min_interval",
+      "cli_flag": "--reconn-presence-poke-min-interval",
+      "env_name": "ASHA_RECONN_PRESENCE_POKE_MIN_INTERVAL",
+      "canonical_key": "BLUETOOTH.CONNECTION.RECONNECT.PRESENCE_POKE_MIN_INTERVAL",
+      "canonical_cli_dest": "bluetooth_connection_reconnect_presence_poke_min_interval",
+      "canonical_cli_flag": "--bluetooth-connection-reconnect-presence_poke_min_interval",
+      "canonical_env_name": "ASHA_BLUETOOTH_CONNECTION_RECONNECT_PRESENCE_POKE_MIN_INTERVAL"
+    },
+    {
+      "key": "RECONN.MGMT_OBSERVER",
+      "default": true,
+      "source_keys": [
+        "BLUETOOTH.CONNECTION.RECONNECT.MGMT_OBSERVER",
+        "RECONN.MGMT_OBSERVER"
+      ],
+      "cli_dest": "reconn_mgmt_observer",
+      "cli_flag": "--reconn-mgmt-observer",
+      "env_name": "ASHA_RECONN_MGMT_OBSERVER",
+      "canonical_key": "BLUETOOTH.CONNECTION.RECONNECT.MGMT_OBSERVER",
+      "canonical_cli_dest": "bluetooth_connection_reconnect_mgmt_observer",
+      "canonical_cli_flag": "--bluetooth-connection-reconnect-mgmt_observer",
+      "canonical_env_name": "ASHA_BLUETOOTH_CONNECTION_RECONNECT_MGMT_OBSERVER"
+    },
+    {
+      "key": "RECONN.BOND_RECOVERY_ENABLED",
+      "default": false,
+      "source_keys": [
+        "BLUETOOTH.CONNECTION.RECONNECT.BOND_RECOVERY_ENABLED",
+        "RECONN.BOND_RECOVERY_ENABLED"
+      ],
+      "cli_dest": "reconn_bond_recovery_enabled",
+      "cli_flag": "--reconn-bond-recovery-enabled",
+      "env_name": "ASHA_RECONN_BOND_RECOVERY_ENABLED",
+      "canonical_key": "BLUETOOTH.CONNECTION.RECONNECT.BOND_RECOVERY_ENABLED",
+      "canonical_cli_dest": "bluetooth_connection_reconnect_bond_recovery_enabled",
+      "canonical_cli_flag": "--bluetooth-connection-reconnect-bond_recovery_enabled",
+      "canonical_env_name": "ASHA_BLUETOOTH_CONNECTION_RECONNECT_BOND_RECOVERY_ENABLED"
+    },
+    {
+      "key": "ASHA.RUST_SINK_PRESERVE",
+      "default": false,
+      "source_keys": [
+        "ASHA.SINK.RUST_SINK_PRESERVE",
+        "ASHA.RUST_SINK_PRESERVE"
+      ],
+      "cli_dest": "asha_rust_sink_preserve",
+      "cli_flag": "--asha-rust-sink-preserve",
+      "env_name": "ASHA_ASHA_RUST_SINK_PRESERVE",
+      "canonical_key": "ASHA.SINK.RUST_SINK_PRESERVE",
+      "canonical_cli_dest": "asha_sink_rust_sink_preserve",
+      "canonical_cli_flag": "--asha-sink-rust_sink_preserve",
+      "canonical_env_name": "ASHA_ASHA_SINK_RUST_SINK_PRESERVE"
     }
   ],
   "schema": {
@@ -16441,6 +16552,26 @@
     },
     "AUDIO.COMBINER_TAKE_DEFAULT": {
       "type": "bool"
+    },
+    "RECONN.PRIMARY_ENABLED": {
+      "type": "bool"
+    },
+    "RECONN.PERSISTENT_RECOVERY": {
+      "type": "bool"
+    },
+    "RECONN.MGMT_OBSERVER": {
+      "type": "bool"
+    },
+    "RECONN.BOND_RECOVERY_ENABLED": {
+      "type": "bool"
+    },
+    "ASHA.RUST_SINK_PRESERVE": {
+      "type": "bool"
+    },
+    "RECONN.PRESENCE_POKE_MIN_INTERVAL": {
+      "type": "float",
+      "min": 0,
+      "max": 9223372036.0
     }
   },
   "int_strict_keys": [

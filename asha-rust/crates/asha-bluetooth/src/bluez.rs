@@ -60,6 +60,12 @@ pub enum PropValue {
     Double(f64),
     Bytes(Vec<u8>),
     StrList(Vec<String>),
+    /// A `a{sv}` dictionary (BlueZ's `ServiceData` /
+    /// `ManufacturerData` shape: a string key → a variant). Values
+    /// keep the nested variant's own shape through the same
+    /// [`PropValue`] grammar; a value this grammar cannot hold parses
+    /// as [`PropValue::Other`].
+    Dict(Vec<(String, PropValue)>),
     Other,
 }
 
@@ -249,6 +255,12 @@ pub struct BluezDevice {
     pub paired: bool,
     pub rssi: i16,
     pub characteristics: Vec<CharacteristicInfo>,
+    /// The ASHA Service Data advertisement, when the device's
+    /// advertisement carries one (R2): the side/binaural bits and the
+    /// 4-byte HiSyncId prefix — recognition BEFORE any connection.
+    /// This is a probable identity, never a verified one (the GATT
+    /// ReadOnlyProperties read stays the verification).
+    pub asha_advert: Option<crate::asha_advert::AshaAdvert>,
 }
 
 impl BluezDevice {
@@ -296,6 +308,9 @@ impl BluezDevice {
                 })
                 .unwrap_or(0),
             characteristics: Vec::new(),
+            // R2: parse the ASHA Service Data when the advertisement
+            // carried one (None without / not an ASHA advert).
+            asha_advert: crate::asha_advert::advert_of_service_data(props),
         }
     }
 
@@ -346,6 +361,23 @@ fn parse_value(v: &Value<'_>) -> PropValue {
             _ => PropValue::Other,
         },
         Value::U8(b) => PropValue::Uint(*b as u32),
+        // A variant wrapper (a{sv} values, e.g. ServiceData payloads):
+        // parse the INNER value — the variant itself carries no data.
+        Value::Value(inner) => parse_value(inner),
+        // a{sv}: BlueZ's ServiceData / ManufacturerData. The dict is
+        // keyed by the 16-bit UUID string ("fdf0" for the ASHA
+        // service data) with the payload as a nested variant.
+        // NOTE: the key must convert through TryInto<String> — a
+        // Value's Display quotes strings ("fdf0" with quotes), which
+        // would never match a plain UUID lookup.
+        Value::Dict(d) => PropValue::Dict(
+            d.iter()
+                .map(|(k, v)| {
+                    let key: String = k.try_into().unwrap_or_default();
+                    (key, parse_value(v))
+                })
+                .collect(),
+        ),
         _ => PropValue::Other,
     }
 }

@@ -35,7 +35,12 @@ const TITLE: &str = "ASHA GUI Reopen LiveGraph";
 const LEFT_MAC: &str = "11:22:33:44:55:66";
 
 fn bin(name: &str) -> String {
-    let p = format!("{}/../../target/release/{name}", env!("CARGO_MANIFEST_DIR"));
+    // CARGO_TARGET_DIR overrides the workspace's default `target/`
+    // (CI and sandbox builds redirect it); the release binary lives
+    // under the OVERRIDE when set, the default path otherwise.
+    let target_root = std::env::var("CARGO_TARGET_DIR")
+        .unwrap_or_else(|_| format!("{}/../../target", env!("CARGO_MANIFEST_DIR")));
+    let p = format!("{target_root}/release/{name}");
     assert!(Path::new(&p).exists(), "{p} missing; cargo build --release");
     p
 }
@@ -103,7 +108,9 @@ impl Instance {
     /// ASHA.TARGET_DIR points the app at the built asha-sink-app (the
     /// sink is otherwise only found on PATH).
     fn spawn(config: &Path, lock_dir: &Path, bus_addr: &str) -> Self {
-        let target_dir = format!("{}/../../target/release", env!("CARGO_MANIFEST_DIR"));
+        let target_dir = std::env::var("CARGO_TARGET_DIR")
+            .unwrap_or_else(|_| format!("{}/../../target", env!("CARGO_MANIFEST_DIR")))
+            + "/release";
         let mut app = Command::new(bin("asha-manager"))
             .args([
                 "--config",
@@ -269,7 +276,9 @@ fn gui_close_reopen_never_touches_the_sink_process() {
     std::fs::write(
         &config,
         serde_json::json!({
-            "APP": { "PRIMARY_DEVICES": ["LeftAid"], "SECONDARY_DEVICES": ["RightAid"] }
+            "APP": { "PRIMARY_DEVICES": ["LeftAid"], "SECONDARY_DEVICES": ["RightAid"] },
+            "AUDIO": { "ROUTING": { "SINK_WAIT_TIMEOUT": "static:1.0" } },
+            "AUDIO": { "ROUTING": { "SINK_WAIT_TIMEOUT": "static:1.0" } }
         })
         .to_string(),
     )

@@ -122,6 +122,11 @@ impl PactlRunner for SharedRunner {
         }
         String::new()
     }
+    fn try_run(&mut self, args: &[String]) -> Result<String, ()> {
+        // The scripted double never fails; a FAILING command is
+        // modeled only by the gate tests in routing.rs.
+        Ok(self.run(args))
+    }
 }
 
 fn dual_combiner() -> Combiner {
@@ -477,6 +482,11 @@ impl PactlRunner for DescribingRunner {
             return "alsa_output.pci-0000_00_1f.3\n".into();
         }
         String::new()
+    }
+    fn try_run(&mut self, args: &[String]) -> Result<String, ()> {
+        // The scripted double never fails; a FAILING command is
+        // modeled only by the gate tests in routing.rs.
+        Ok(self.run(args))
     }
 }
 

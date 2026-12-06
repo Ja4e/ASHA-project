@@ -51,6 +51,12 @@ pub struct Resolver {
 struct ResolverInner {
     /// mac (lowercase) → device object path (positive cache only).
     device_paths: HashMap<String, String>,
+    /// mac (lowercase) → when the device path in
+    /// [`ResolverInner::device_paths`] was OBSERVED (a fresh
+    /// GetManagedObjects pass), for R3's candidate freshness: an
+    /// object-path RPA older than the freshness window must not
+    /// outrank the identity fallbacks.
+    device_path_seen: HashMap<String, std::time::Instant>,
     /// (epoch, device path) → uuid (lowercase) → characteristic path.
     characteristic_paths: HashMap<(u64, String), HashMap<String, String>>,
     /// GetManagedObjects call counter (cache-behavior tests).
@@ -101,6 +107,15 @@ impl Resolver {
     /// production failure this probe order fixes; the Python manager's
     /// busctl invocation always used "/"). Both spellings are tried,
     /// root first; the winner is cached until the next BlueZ restart.
+    /// The manager's blocking bus connection (the consumers that
+    /// execute property/method calls on the SAME connection — e.g.
+    /// the media-transport watcher's Volume reads/writes). None
+    /// never happens in practice (the connection outlives the
+    /// resolver); the Option keeps the accessor honest.
+    pub fn blocking_connection(&self) -> Option<zbus::blocking::Connection> {
+        Some(self.conn.clone())
+    }
+
     pub fn managed_objects(&self) -> zbus::Result<ManagedObjects> {
         let cached = self.inner.lock().unwrap().om_path;
         let mut first_err = None;
@@ -225,10 +240,25 @@ impl Resolver {
             // DBUS.CACHE_MAX_SIZE (64): the clear-on-overflow guard.
             if inner.device_paths.len() > self.settings.cache_max_size {
                 inner.device_paths.clear();
+                inner.device_path_seen.clear();
             }
-            inner.device_paths.insert(key, resolved.clone());
+            inner.device_paths.insert(key.clone(), resolved.clone());
+            inner.device_path_seen.insert(key, Instant::now());
         }
         Some(resolved)
+    }
+
+    /// When the device's currently cached object path was observed
+    /// (R3's freshness signal): `None` when the path is not cached.
+    /// The age is measured from the GetManagedObjects pass that
+    /// filled the cache entry, not from anything the caller did.
+    pub fn device_path_age(&self, mac: &str) -> Option<std::time::Duration> {
+        let key = mac.trim().to_ascii_lowercase();
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner
+            .device_path_seen
+            .get(&key)
+            .map(|seen| Instant::now().saturating_duration_since(*seen))
     }
 
     /// The rate-limited GetManagedObjects-failure warning (the
@@ -309,6 +339,7 @@ impl Resolver {
         let mut inner = self.inner.lock().unwrap();
         if inner.device_paths.get(&key).map(String::as_str) == Some(path) {
             inner.device_paths.remove(&key);
+            inner.device_path_seen.remove(&key);
             true
         } else {
             false
@@ -387,6 +418,7 @@ impl Resolver {
     pub fn invalidate_all(&self) -> u64 {
         let mut inner = self.inner.lock().unwrap();
         inner.device_paths.clear();
+        inner.device_path_seen.clear();
         inner.characteristic_paths.clear();
         // A new BlueZ owner may serve the ObjectManager at a different
         // path than the last one: re-probe.

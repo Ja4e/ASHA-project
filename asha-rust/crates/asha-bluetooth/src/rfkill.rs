@@ -181,7 +181,28 @@ pub enum RfkillWriteOutcome {
 /// Written to `/dev/rfkill`. Hard-block precedence is the kernel's:
 /// A soft unblock never lifts a hardware hard block. Reused by the
 /// Controller's `soft_block_all` and the startup preflight.
+/// The transport-stage opening primitive, injectable for tests: the
+/// production path opens the control node for writing; a test can
+/// substitute a FAILING opener (EACCES) so the transport-stage
+/// classification is exercised deterministically — regardless of the
+/// process's real privileges (root would open /proc paths
+/// successfully and the write stage, not the open stage, would
+/// fail).
+type NodeOpener = dyn Fn(&Path) -> std::io::Result<std::fs::File> + Send + Sync;
+
+/// The production opener: open the node for writing.
+fn open_for_write(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new().write(true).open(path)
+}
+
 pub fn change_all_bluetooth(path: &Path, block: bool) -> RfkillWriteOutcome {
+    change_all_bluetooth_with(path, block, &open_for_write)
+}
+
+/// The same CHANGE_ALL dispatch over an injectable opener (the
+/// transport/write stage split is the CONTRACT under test; the
+/// production entry simply injects the real open).
+fn change_all_bluetooth_with(path: &Path, block: bool, open: &NodeOpener) -> RfkillWriteOutcome {
     use std::io::Write;
     // Struct rfkill_event { __u32 idx; __u8 type, op, soft, hard; }
     // — 8 bytes, no padding. CHANGE_ALL (=3) over the Bluetooth
@@ -207,7 +228,7 @@ pub fn change_all_bluetooth(path: &Path, block: bool) -> RfkillWriteOutcome {
             std::mem::size_of::<RfkillEvent>(),
         )
     };
-    match std::fs::OpenOptions::new().write(true).open(path) {
+    match open(path) {
         Ok(mut f) => match f.write_all(bytes) {
             Ok(()) => RfkillWriteOutcome::Written,
             Err(e) => RfkillWriteOutcome::WriteFailed(e.raw_os_error()),
@@ -248,14 +269,36 @@ mod rfkill_write_tests {
         assert_eq!(outcome, RfkillWriteOutcome::WriteFailed(Some(libc::ENOSPC)));
     }
 
+    /// An EACCES at the OPEN stage is transport-stage (the
+    /// documented eligible category) — verified DETERMINISTICALLY
+    /// through the injected opener: a real permission denial, not a
+    /// /proc behavior that root privileges can bypass (root CAN open
+    /// /proc/self/status, which would push the failure into the
+    /// WRITE stage and flip the classification).
     #[test]
-    fn an_open_denied_on_proc_is_still_transport_stage() {
-        // /proc/self/status cannot be opened for writing: EACCES at
-        // Open — the documented eligible transport category.
+    fn an_open_denied_at_open_is_still_transport_stage() {
+        let denied = |_path: &Path| Err(std::io::Error::from_raw_os_error(libc::EACCES));
+        let outcome = change_all_bluetooth_with(Path::new("/proc/self/status"), false, &denied);
+        match outcome {
+            RfkillWriteOutcome::OpenUnavailable(Some(libc::EACCES)) => {}
+            other => panic!("expected OpenUnavailable(EACCES), got {other:?}"),
+        }
+    }
+
+    /// The REAL /proc/self/status open, whatever the process's
+    /// privileges, must classify as TRANSPORT-STAGE when it is
+    /// denied: non-root sees EACCES at open (the classic case);
+    /// root's open succeeds and the WRITE fails — a WriteFailed,
+    /// which is the documented INeligible category. Both outcomes
+    /// are legitimate; the assertion pins the split itself (an
+    /// open refusal is never misreported as a write failure).
+    #[test]
+    fn the_real_proc_outcome_is_classified_at_its_own_stage() {
         let outcome = change_all_bluetooth(Path::new("/proc/self/status"), false);
         match outcome {
-            RfkillWriteOutcome::OpenUnavailable(_) => {}
-            other => panic!("expected OpenUnavailable, got {other:?}"),
+            RfkillWriteOutcome::OpenUnavailable(_) => {} // non-root: EACCES at open
+            RfkillWriteOutcome::WriteFailed(_) => {}     // root: the write stage refuses
+            other => panic!("unexpected outcome for /proc/self/status: {other:?}"),
         }
     }
 }

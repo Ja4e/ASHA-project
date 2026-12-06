@@ -17,7 +17,12 @@ use std::time::{Duration, Instant};
 static PROCESS_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn bin(name: &str) -> String {
-    let p = format!("{}/../../target/release/{name}", env!("CARGO_MANIFEST_DIR"));
+    // CARGO_TARGET_DIR overrides the workspace's default `target/`
+    // (CI and sandbox builds redirect it); the release binary lives
+    // under the OVERRIDE when set, the default path otherwise.
+    let target_root = std::env::var("CARGO_TARGET_DIR")
+        .unwrap_or_else(|_| format!("{}/../../target", env!("CARGO_MANIFEST_DIR")));
+    let p = format!("{target_root}/release/{name}");
     assert!(Path::new(&p).exists(), "{p} missing; cargo build --release");
     p
 }
@@ -139,7 +144,7 @@ fn gui_starts_reopens_on_second_instance_and_shuts_down_cleanly() {
     let config = root.join("config.json");
     std::fs::write(
         &config,
-        serde_json::json!({"APP": {"PRIMARY_DEVICES": ["LeftAid"], "SECONDARY_DEVICES": ["RightAid"]}}).to_string(),
+        serde_json::json!({"APP": {"PRIMARY_DEVICES": ["LeftAid"], "SECONDARY_DEVICES": ["RightAid"]}, "AUDIO": {"ROUTING": {"SINK_WAIT_TIMEOUT": "static:1.0"}}}).to_string(),
     )
     .unwrap();
     let (mut bus, addr) = mock_bus();
@@ -202,7 +207,7 @@ fn a_gui_that_cannot_start_never_stops_the_session() {
     let config = root.join("config.json");
     std::fs::write(
         &config,
-        serde_json::json!({"APP": {"PRIMARY_DEVICES": ["LeftAid"], "SECONDARY_DEVICES": ["RightAid"]}}).to_string(),
+        serde_json::json!({"APP": {"PRIMARY_DEVICES": ["LeftAid"], "SECONDARY_DEVICES": ["RightAid"]}, "AUDIO": {"ROUTING": {"SINK_WAIT_TIMEOUT": "static:1.0"}}}).to_string(),
     )
     .unwrap();
     let (mut bus, addr) = mock_bus();

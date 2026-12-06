@@ -37,12 +37,15 @@ dependencies = [
  "asha-core",
  "asha-gui",
  "asha-hardware",
+ "asha-mock-bluez",
  "asha-protocol",
  "libc",
  "regex",
+ "serde",
  "serde_json",
  "tempfile",
  "tracing",
+ "zbus",
 ]
 
 [[package]]

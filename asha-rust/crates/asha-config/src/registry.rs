@@ -278,8 +278,18 @@ mod tests {
         // the earlier 699 pin predated them)
         // + the dual-output keys (AUDIO.DUAL_BARRIER,
         // AUDIO.OUTPUT_VOLUME_MODE, AUDIO.OUTPUT_VOLUME_DEFAULT).
-        assert_eq!(REGISTRY.options.len(), 709);
-        assert_eq!(REGISTRY.schema.len(), 709);
+        // 709 = 703 + the six event-driven-recovery keys
+        // (RECONN.PRIMARY_ENABLED, RECONN.PERSISTENT_RECOVERY,
+        // RECONN.PRESENCE_POKE_MIN_INTERVAL, RECONN.MGMT_OBSERVER,
+        // RECONN.BOND_RECOVERY_ENABLED, ASHA.RUST_SINK_PRESERVE —
+        // the 2026-12-02 recovery phase).
+        // 715 = 709 + the six event-driven-recovery keys
+        // (RECONN.PRIMARY_ENABLED, RECONN.PERSISTENT_RECOVERY,
+        // RECONN.PRESENCE_POKE_MIN_INTERVAL, RECONN.MGMT_OBSERVER,
+        // RECONN.BOND_RECOVERY_ENABLED, ASHA.RUST_SINK_PRESERVE —
+        // the 2026-12-02 recovery phase).
+        assert_eq!(REGISTRY.options.len(), 715);
+        assert_eq!(REGISTRY.schema.len(), 715);
         assert!(!REGISTRY.canonical.is_empty());
     }
 

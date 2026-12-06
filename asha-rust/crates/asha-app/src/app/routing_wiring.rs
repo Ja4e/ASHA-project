@@ -39,6 +39,11 @@ pub struct RoutingWiring {
     /// Backend (its registry listener) rather than the `pactl
     /// Subscribe` subscriber.
     pub native_events: bool,
+    /// A shared-context handle to the native backend when it was
+    /// selected (None on legacy): the hardware-volume bridge's
+    /// transport. Same underlying connection as every factory clone.
+    #[cfg(feature = "pipewire")]
+    pub native_handle: Option<asha_audio::pw::NativeBackend>,
     /// Set when the selected mode REFUSED to start any backend
     /// (`native-only`/`fail` policy): audio routing stays disabled for
     /// The session — never retried in a loop.
@@ -141,11 +146,20 @@ impl RoutingWiring {
         };
         // The native attempt: without the `pipewire` feature the
         // selection layer receives the explicit "not compiled in"
-        // error and applies the fallback policy to it.
+        // error and applies the fallback policy to it. The concrete
+        // backend is CLONED BEFORE BOXING (every clone shares the one
+        // context) and stashed here: the hardware-volume bridge needs
+        // the backend's own typed methods (`watch_node_props`,
+        // `set_node_hardware_volume`), which the trait does not carry.
+        #[cfg(feature = "pipewire")]
+        let native_stash: Arc<Mutex<Option<asha_audio::pw::NativeBackend>>> =
+            Arc::new(Mutex::new(None));
         #[cfg(feature = "pipewire")]
         let attempt_native = || {
-            asha_audio::pw::NativeBackend::connect()
-                .map(|backend| Box::new(backend) as Box<dyn RoutingBackend>)
+            asha_audio::pw::NativeBackend::connect().map(|backend| {
+                *native_stash.lock().unwrap() = Some(backend.clone());
+                Box::new(backend) as Box<dyn RoutingBackend>
+            })
         };
         #[cfg(not(feature = "pipewire"))]
         let attempt_native = || {
@@ -171,42 +185,77 @@ impl RoutingWiring {
                 )) as Box<dyn RoutingBackend>
             }) as Factory
         };
-        let (note, make_backend, native_events, disabled): (SelectionNote, Factory, bool, bool) =
-            match select_backend(mode, policy, make_legacy, attempt_native) {
-                Ok((backend, note)) => {
-                    if note.chosen == "legacy-pactl" {
-                        (note, legacy_factory, false, false)
-                    } else {
-                        // The native backend: one context, shared by
-                        // Every per-side instance the factory hands
-                        // Out.
-                        let handle = backend
+        // One intermediate struct (NOT a tuple): the pipewire-gated
+        // native_handle field shifts no positions when the feature is
+        // off.
+        struct Chosen {
+            note: SelectionNote,
+            make_backend: Factory,
+            native_events: bool,
+            #[cfg(feature = "pipewire")]
+            native_handle: Option<asha_audio::pw::NativeBackend>,
+            disabled: bool,
+        }
+        let chosen = match select_backend(mode, policy, make_legacy, attempt_native) {
+            Ok((backend, note)) => {
+                if note.chosen == "legacy-pactl" {
+                    Chosen {
+                        note,
+                        make_backend: legacy_factory,
+                        native_events: false,
+                        #[cfg(feature = "pipewire")]
+                        native_handle: None,
+                        disabled: false,
+                    }
+                } else {
+                    // The native backend: one context, shared by
+                    // every per-side instance the factory hands out.
+                    let handle = backend
+                        .shared_handle()
+                        .expect("the native backend provides shared handles");
+                    // The concrete clone stashed by the attempt
+                    // closure above (None only when the feature is
+                    // off — this arm exists only when it is on).
+                    #[cfg(feature = "pipewire")]
+                    let native_handle = native_stash.lock().unwrap().take();
+                    let shared = Arc::new(Mutex::new(handle));
+                    let make = Box::new(move || {
+                        shared
+                            .lock()
+                            .unwrap()
                             .shared_handle()
-                            .expect("the native backend provides shared handles");
-                        let shared = Arc::new(Mutex::new(handle));
-                        let make = Box::new(move || {
-                            shared
-                                .lock()
-                                .unwrap()
-                                .shared_handle()
-                                .expect("the native backend provides shared handles")
-                        }) as Factory;
-                        (note, make, true, false)
+                            .expect("the native backend provides shared handles")
+                    }) as Factory;
+                    Chosen {
+                        note,
+                        make_backend: make,
+                        native_events: true,
+                        #[cfg(feature = "pipewire")]
+                        native_handle,
+                        disabled: false,
                     }
                 }
-                Err(reason) => {
-                    logger.error(&format!("Audio routing backend refused: {reason}"));
-                    logger.error(
-                        "Audio routing is DISABLED for this session (AUDIO.NATIVE_FALLBACK_POLICY; no automatic retry)",
-                    );
-                    let note = SelectionNote {
+            }
+            Err(reason) => {
+                logger.error(&format!("Audio routing backend refused: {reason}"));
+                logger.error(
+                    "Audio routing is DISABLED for this session (AUDIO.NATIVE_FALLBACK_POLICY; no automatic retry)",
+                );
+                Chosen {
+                    note: SelectionNote {
                         chosen: "none",
                         fell_back_from: Some("native-pipewire"),
                         reason: Some(reason),
-                    };
-                    (note, legacy_factory, false, true)
+                    },
+                    make_backend: legacy_factory,
+                    native_events: false,
+                    #[cfg(feature = "pipewire")]
+                    native_handle: None,
+                    disabled: true,
                 }
-            };
+            }
+        };
+        let note = chosen.note;
 
         // The selection log line (: "clear logging
         // Identifying the selected backend and fallback reason").
@@ -229,9 +278,11 @@ impl RoutingWiring {
             mode,
             routing_mode,
             note,
-            make_backend: Arc::new(make_backend),
-            native_events,
-            disabled,
+            make_backend: Arc::new(chosen.make_backend),
+            native_events: chosen.native_events,
+            #[cfg(feature = "pipewire")]
+            native_handle: chosen.native_handle,
+            disabled: chosen.disabled,
         })
     }
 }

@@ -107,6 +107,24 @@ pub enum ReadFailureClass {
     Other,
 }
 
+/// The ServicesResolved outcome of a [`GattClient::ensure_connected_reported`]:
+/// the fresh-resolution verdict for R8/R12 recovery verification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServicesResolution {
+    /// ServicesResolved flipped to true AFTER a connect this
+    /// call: a fresh, trustworthy resolution.
+    Fresh,
+    /// The device was already connected AND resolved before this
+    /// call: kept as-is (a healthy re-entry, not a new connect).
+    AlreadyResolved,
+    /// ServicesResolved never turned true within the wait: the
+    /// GATT layer is NOT ready (the old behavior logged and
+    /// continued; R12 verification treats this as NOT recovered).
+    Unresolved,
+    /// The property was unreadable: no evidence either way.
+    Unknown,
+}
+
 impl GattClient {
     /// Classify a failed characteristic read by the configured error
     /// Suffixes (the rendered failure embeds the D-Bus error name).
@@ -303,7 +321,18 @@ impl GattClient {
     /// Attempts, 1 s apart) and the ServicesResolved wait mirror the
     /// Old cycle's re-establish half exactly.
     pub fn ensure_connected(&self, mac: &str) -> Result<(), String> {
-        if self.device_connected_probe(mac) != Some(true) {
+        self.ensure_connected_reported(mac).map(|_| ())
+    }
+
+    /// [`Self::ensure_connected`] with the R8/R12 verdict: whether
+    /// the ServicesResolved that (may) have been observed is FRESH
+    /// (arrived after this call's Connect), stale-but-healthy
+    /// (already connected+resolved on entry), or missing.
+    pub fn ensure_connected_reported(&self, mac: &str) -> Result<ServicesResolution, String> {
+        let connected_on_entry = self.device_connected_probe(mac) == Some(true);
+        let resolved_on_entry =
+            connected_on_entry && self.device_bool_property(mac, "ServicesResolved") == Some(true);
+        if !connected_on_entry {
             let mut last_err = String::new();
             // The Connect result is authoritative (the property flip
             // Is asynchronous on the real bus).
@@ -328,19 +357,36 @@ impl GattClient {
                 return Err(format!("bluez Connect failed: {last_err}"));
             }
         }
+        // A device that entered connected AND resolved needs no new
+        // resolution — but a device we just CONNECTED must flip
+        // ServicesResolved to true NOW: a value that was already
+        // true from the previous connection is not evidence of a
+        // fresh GATT session (the monitor invalidates cached handles
+        // on exactly that transition for the same reason).
+        if resolved_on_entry {
+            self.resolver.forget_device_path(mac);
+            return Ok(ServicesResolution::AlreadyResolved);
+        }
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
         loop {
             match self.device_bool_property(mac, "ServicesResolved") {
-                Some(true) => break,
+                Some(true) => {
+                    self.resolver.forget_device_path(mac);
+                    return Ok(ServicesResolution::Fresh);
+                }
                 Some(false) => {}
                 None => {
                     tracing::warn!("side {mac}: ServicesResolved unreadable; continuing");
-                    break;
+                    self.resolver.forget_device_path(mac);
+                    return Ok(ServicesResolution::Unknown);
                 }
             }
             if std::time::Instant::now() >= deadline {
-                tracing::warn!("side {mac}: ServicesResolved never turned true; continuing");
-                break;
+                tracing::warn!(
+                    "side {mac}: ServicesResolved never turned true within 15 s;                      the GATT layer is not ready"
+                );
+                self.resolver.forget_device_path(mac);
+                return Ok(ServicesResolution::Unresolved);
             }
             // BTP.SERVICES_RESOLVED_POLL_INTERVAL (0.2): the poll
             // Cadence (previously a hardcoded 200 ms).
@@ -348,8 +394,6 @@ impl GattClient {
                 self.settings.services_resolved_poll_interval_s,
             ));
         }
-        self.resolver.forget_device_path(mac);
-        Ok(())
     }
 
     /// Write a characteristic (`gatt_write` / `gatt_write_manual`).

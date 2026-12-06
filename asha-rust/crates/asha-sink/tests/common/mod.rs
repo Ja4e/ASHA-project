@@ -10,7 +10,7 @@
 use std::sync::{Arc, Mutex};
 
 use asha_sink::audio::{AudioPacket, WriteStatus};
-use asha_sink::side::{AshaProps, SideState, SideTransport};
+use asha_sink::side::{AshaProps, CocFacts, SideState, SideTransport};
 
 /// Which transport call (`MockSide::Call`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +55,19 @@ pub struct MockSideInner {
     /// Every payload written, in order (end-to-end G.722 verification).
     pub payloads: Vec<[u8; 160]>,
     pub seqs: Vec<u8>,
+    /// R12 simulation: the mock's CoC-socket generation counter, in
+    /// the GLOBAL-domain the real `BluezSide`'s lives in (starts at
+    /// 1, not 0 — so the regression that compared it against the
+    /// device's per-stream session counter is reproducible here).
+    pub coc_generation: u64,
+    /// When true, the mock reports CoC facts (connected, MTU 512) at
+    /// `coc_generation`; false keeps the trait default (no facts —
+    /// the pre-R12 behavior most of the suite relies on).
+    pub report_coc_facts: bool,
+    /// When Some, `coc_facts` reports THIS generation instead of the
+    /// live `coc_generation` — the genuinely-stale-facts case (facts
+    /// cached from a superseded socket).
+    pub stale_fact_generation: Option<u64>,
 }
 
 /// The mock side: clone the handle for the test, box a clone for the
@@ -92,12 +105,60 @@ impl MockSideHandle {
                 last_payload: [0; 160],
                 payloads: Vec::new(),
                 seqs: Vec::new(),
+                coc_generation: 1,
+                report_coc_facts: false,
+                stale_fact_generation: None,
             })),
         }
     }
 
     pub fn boxed(self) -> Box<dyn SideTransport> {
         Box::new(self)
+    }
+
+    /// R12 simulation: start reporting CoC facts at the CURRENT
+    /// generation (the way a real BluezSide does once its socket is
+    /// established).
+    pub fn enable_coc_facts(&self) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.report_coc_facts = true;
+    }
+
+    /// R12 simulation: simulate a CoC reconnect — the socket is
+    /// rebuilt, so the generation moves on (the old facts are
+    /// superseded from now on).
+    pub fn simulate_coc_reconnect(&self) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.coc_generation += 1;
+        inner.report_coc_facts = true;
+    }
+
+    /// R12 simulation: make the transport report the facts of a
+    /// PREVIOUS socket (`stale_generation`) instead of its current
+    /// one — the genuinely-stale case (the facts were cached from
+    /// the dead socket while the transport moved on). The device's
+    /// gate must refuse until facts naming the live socket return.
+    pub fn simulate_stale_coc_facts(&self, stale_generation: u64) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.stale_fact_generation = Some(stale_generation);
+        inner.report_coc_facts = true;
+    }
+
+    /// R12 simulation: stop overriding the facts' generation (back to
+    /// reporting the live socket's own).
+    pub fn clear_stale_coc_facts(&self) {
+        self.inner.lock().unwrap().stale_fact_generation = None;
+    }
+
+    /// The mock's current CoC-socket generation (the test's domain
+    /// arithmetic oracle).
+    pub fn coc_generation_domain(&self) -> u64 {
+        self.inner.lock().unwrap().coc_generation
+    }
+
+    /// How many audio frames the side received.
+    pub fn frames_written(&self) -> usize {
+        self.inner.lock().unwrap().frames
     }
 
     pub fn called(&self, c: Call) -> bool {
@@ -237,6 +298,34 @@ impl SideTransport for MockSideHandle {
 
     fn props(&self) -> &AshaProps {
         &self.props
+    }
+
+    fn coc_facts(&self, frame_bytes: usize) -> Option<CocFacts> {
+        let inner = self.inner.lock().unwrap();
+        inner.report_coc_facts.then(|| CocFacts {
+            connected: true,
+            snd_mtu: Some(512),
+            frame_bytes,
+            // The stale-facts override models a cached snapshot from
+            // a superseded socket; otherwise the live socket's own
+            // generation travels with the facts (the atomic snapshot
+            // contract).
+            generation: inner.stale_fact_generation.unwrap_or(inner.coc_generation),
+        })
+    }
+
+    /// R12 simulation: the real `reconnect_coc` path — the socket is
+    /// REPLACED through the device's `stream_reconnect_coc()` (the
+    /// same entry point the zombie recovery drives), so the
+    /// generation bump and the device-side record re-stamp happen
+    /// under the same device lock exactly like production. The stale
+    /// override survives the rebuild (a cached snapshot of the dead
+    // socket keeps being reported) until `clear_stale_coc_facts`.
+    fn reconnect_coc(&mut self) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        inner.coc_generation += 1;
+        inner.report_coc_facts = true;
+        true
     }
 }
 

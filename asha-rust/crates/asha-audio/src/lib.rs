@@ -55,12 +55,19 @@ pub mod combiner;
 pub mod device_registry;
 pub mod g722;
 pub mod lifecycle;
+pub mod output_strategy;
 pub mod packet_loss;
 pub mod pulse_subscribe;
 #[cfg(feature = "pipewire")]
 pub mod pw;
 #[cfg(feature = "pipewire")]
 pub mod pw_branch;
+/// The GNOME-to-ASHA hardware volume bridge: mapping, per-device
+/// requested/confirmed arbitration, echo suppression and the unity
+/// guard. NOT feature-gated: the mapping and the state machine are
+/// plain data (only the PipeWire transport lives behind the feature),
+/// so tests and the app's non-pipewire builds still see them.
+pub mod pw_bridge;
 #[cfg(feature = "pipewire")]
 pub mod pw_pod;
 pub mod routing;

@@ -138,12 +138,71 @@ pub enum VolumeMechanism {
     HardwareBoth,
     /// The identical in-process branch gain on both branches.
     SoftwareBoth,
+    /// PER-OUTPUT strategies (the heterogeneous topology): each
+    /// physical output carries its own hardware-or-software policy —
+    /// hardware-usable outputs hold verified device volume with the
+    /// branch gain at unity, software-served outputs carry their own
+    /// branch gain. The per-output detail lives in the strategy
+    /// engine's report ([`OutputVolumeController::output_report`]).
+    Mixed {
+        hardware: Vec<String>,
+        software: Vec<String>,
+    },
     /// The legacy pactl sink-volume path (verified per call by the
     /// backend's readback; hardware vs software is not
     /// distinguishable through pactl).
     LegacySinkVolume,
     /// The last apply failed (no change reached the outputs).
     Failed(String),
+}
+
+/// THE HARDWARE DISPATCH SEAM (P0.1): the per-output strategy
+/// path's hardware actions must reach their PHYSICAL devices. The
+/// controller cannot know a sink's MAC or protocol — the application
+/// wiring does (the device lifecycle registry and the bluetooth
+/// manager). This trait is that wiring: one call per dispatched
+/// hardware write, keyed by the SINK identity the strategy engine
+/// works in.
+///
+/// The implementation OWNS the asynchronous protocol operation:
+///   * it resolves the sink to its physical device (MAC),
+///   * executes the write through the device's protocol backend
+///     (ASHA GATT / AVRCP / VCS),
+///   * reports the result back through
+///     [`OutputVolumeController::confirm_output_hardware`] quoting
+///     the operation identity it was handed (the strict P0.2 match
+///     rejects a late or mismatched completion),
+///   * a dispatch failure (unknown sink, no device, spawn failure)
+///     resolves as a FAILED completion — the pending operation is
+///     never left dangling.
+///
+/// There is deliberately NO second volume authority here: the
+/// dispatcher executes what the strategy engine computed, nothing
+/// more (requirement P0.1 #10).
+/// The dispatcher's completion channel type (the boxed twin the
+/// controller stores alongside the dispatcher): the EXACT ORIGINAL
+/// operation identity plus the protocol verdict (P0.1) — never a
+/// sink name the controller would have to resolve back to the
+/// CURRENT pending operation.
+pub type DispatcherCompletion = Box<
+    dyn Fn(
+            &asha_audio::output_strategy::HardwareOpId,
+            &asha_audio::output_strategy::HardwareWriteResult,
+        ) + Send
+        + Sync,
+>;
+
+pub trait HardwareDispatcher: Send + Sync {
+    /// Dispatch one hardware write. Called OFF the controller's
+    /// caller thread is NOT required (the apply path is already on a
+    /// worker); the implementation may block for the protocol write
+    /// or hand it to its own workers — but it MUST eventually report
+    /// the completion (or resolve it failed).
+    ///
+    /// Returns Err when the sink cannot even be resolved to a device
+    /// (the controller resolves that dispatch as failed immediately
+    /// — a logged action is not a dispatched operation).
+    fn dispatch(&self, action: &asha_audio::output_strategy::OutputAction) -> Result<(), String>;
 }
 
 /// The controller's current status (the GUI reads this).
@@ -436,6 +495,73 @@ pub struct OutputVolumeController {
     logger: Logger,
     /// Whether the legacy mechanism was already noted.
     legacy_noted: Mutex<bool>,
+    /// The PER-OUTPUT strategy engine (the heterogeneous topology's
+    /// volume authority: one strategy per physical output, derived
+    /// from the capability registry through [`Self::note_output`]).
+    strategy: Mutex<asha_audio::output_strategy::OutputStrategyEngine>,
+    /// The per-output capability feed the strategy reads (sink ->
+    /// (category, usability, device scale)); refreshed by the
+    /// application's lifecycle hooks, never by the strategy itself.
+    capabilities: Mutex<std::collections::BTreeMap<String, OutputCapabilityNote>>,
+    /// The per-sink CONNECTION GENERATION feed (sink -> the device
+    /// lifecycle's generation): frozen into every dispatched
+    /// hardware operation's identity (P0.2). A disconnect/reconnect
+    /// bumps the generation; the stale completion is rejected.
+    generations: Mutex<std::collections::BTreeMap<String, u64>>,
+    /// THE HARDWARE DISPATCH SEAM (P0.1): how dispatched hardware
+    /// actions reach their physical devices. None when the
+    /// application wired no dispatcher (the legacy/backend-only
+    /// configurations): hardware actions then resolve FAILED —
+    /// logged-but-not-dispatched is a defect the mechanism reports
+    /// honestly, never a silent no-op success.
+    hardware_dispatcher: Mutex<Option<Arc<dyn HardwareDispatcher>>>,
+    /// The per-output completion callback: how a dispatcher reports
+    /// a finished hardware write back into THIS controller without
+    /// needing a reference cycle (the controller hands the callback
+    /// to the wiring when it installs the dispatcher). The default
+    /// is None — no dispatcher installed, nothing to report.
+    completion_sink: Mutex<Option<DispatcherCompletion>>,
+}
+
+/// One output's capability, as the application reports it to the
+/// controller (from the bluetooth crate's CapabilityRegistry +
+/// DeviceCategory discovery).
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutputCapabilityNote {
+    /// The output's transport category.
+    pub category: asha_audio::output_strategy::OutputCategory,
+    /// Whether the device's hardware volume is usable NOW.
+    pub usability: asha_audio::output_strategy::HardwareVolumeUsability,
+    /// The device's own volume scale (min, max, step) — None when
+    /// unknown or software-served.
+    pub scale: Option<(i32, i32, i32)>,
+}
+
+/// The DEFAULT-SINK lookup's distinct outcomes — failure is never
+/// conflated with a genuine absence (the audit's finding 3: a backend
+/// error must not masquerade as "no default sink").
+#[derive(Debug, Clone, PartialEq)]
+pub enum DefaultSinkOutcome {
+    /// The default sink was discovered (its name).
+    Discovered(String),
+    /// The backend answered: there IS no default sink.
+    Absent,
+    /// The backend lookup itself failed (the error, preserved).
+    Failed(String),
+}
+
+/// The default sink OBSERVATION's distinct outcomes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ObservationOutcome {
+    /// Observed (the full observation).
+    Observed(asha_audio::routing::SinkObservation),
+    /// The backend answered: the sink carries no observable volume
+    /// surface (a legitimate no-observation).
+    Unavailable,
+    /// The observation itself failed (the error, preserved).
+    Failed(String),
+    /// No observation was attempted (no default sink was resolved).
+    NotAttempted,
 }
 
 /// One system-authority observation: what the default sink carries and
@@ -444,8 +570,14 @@ pub struct OutputVolumeController {
 pub struct SystemVolumeSnapshot {
     /// The observed default sink's name.
     pub default_sink: Option<String>,
+    /// The default-sink LOOKUP outcome (discovered / genuinely absent
+    /// / failed) — failure is distinguishable from absence.
+    pub default_sink_outcome: DefaultSinkOutcome,
     /// The observation itself (linear + mute + hardware flag).
     pub observation: Option<asha_audio::routing::SinkObservation>,
+    /// The OBSERVATION outcome (observed / unavailable / failed / not
+    /// attempted) — the full six-state contract of one pass.
+    pub observation_outcome: ObservationOutcome,
     /// The effective percent on the PULSE CUBIC display scale (what
     /// the desktop's own slider would show for this linear).
     pub cubic_percent: Option<u32>,
@@ -478,6 +610,30 @@ struct SystemAuthorityState {
     /// Whether the branch unity gain was (re-)enforced for the
     /// current epoch.
     unity_epoch: u64,
+    /// The route probe's user-visible degradation notice (None =
+    /// healthy): set when a probe genuinely FAILED, cleared by the
+    /// next successful probe, never set for an absent default sink.
+    /// See [`SystemVolumeAuthority::note_probe_outcome`].
+    route_probe_diagnostic: Option<RouteProbeDiagnostic>,
+}
+
+/// The route probe's user-facing diagnostic state: the notice text
+/// (stable wording — ordinary users see this, never a Rust debug
+/// dump), the epoch it was recorded under (a stale async completion
+/// of an older epoch can neither overwrite nor resurrect it) and
+/// whether it was already PUBLISHED (an identical persistent failure
+/// is logged again for troubleshooting but not re-notified — the
+/// anti-spam guard).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouteProbeDiagnostic {
+    /// The user-visible notice (no internal debug representations).
+    pub message: String,
+    /// The observation epoch the notice was recorded under.
+    pub epoch: u64,
+    /// Whether the notice was already surfaced to the user (the
+    /// anti-spam guard: an identical repeat stays visible but is not
+    /// re-published).
+    pub published: bool,
 }
 
 impl SystemVolumeAuthority {
@@ -490,6 +646,7 @@ impl SystemVolumeAuthority {
                 targets: Vec::new(),
                 last: None,
                 unity_epoch: u64::MAX,
+                route_probe_diagnostic: None,
             }),
         })
     }
@@ -532,7 +689,74 @@ impl SystemVolumeAuthority {
             return None;
         }
         st.last = Some(snapshot.clone());
+        self.note_probe_outcome_locked(&mut st, &snapshot);
         Some(snapshot)
+    }
+
+    /// Record the route probe's diagnostic outcome from one
+    /// committed snapshot. A genuine failure (the default-sink lookup
+    /// errored, or the observation of a resolved sink errored) sets
+    /// the user-visible notice; a healthy pass — including a genuine
+    /// ABSENT default sink, which is an expected condition, not a
+    /// failure — clears it. The notice is deduplicated: an identical
+    /// persistent failure keeps the visible state but is not marked
+    /// for re-publication (the anti-spam guard); a CHANGED failure
+    /// or a fresh failure after a healthy pass is published again.
+    fn note_probe_outcome_locked(
+        &self,
+        st: &mut SystemAuthorityState,
+        snapshot: &SystemVolumeSnapshot,
+    ) {
+        let failure = probe_failure_text(snapshot);
+        match failure {
+            None => {
+                if st.route_probe_diagnostic.is_some() {
+                    self.logger
+                        .info("[system-VOLUME] route probe healthy again; clearing the notice");
+                }
+                st.route_probe_diagnostic = None;
+            }
+            Some(message) => {
+                let unchanged = st
+                    .route_probe_diagnostic
+                    .as_ref()
+                    .is_some_and(|d| d.message == message);
+                if unchanged {
+                    // Still visible (the field stays), NOT re-notified.
+                    // The log keeps the troubleshooting trail.
+                    self.logger.warn(&format!(
+                        "[system-VOLUME] route probe still failing: {message}"
+                    ));
+                } else {
+                    self.logger.warn(&format!(
+                        "[system-VOLUME] route probe failed: {message} — surfacing the notice"
+                    ));
+                    st.route_probe_diagnostic = Some(RouteProbeDiagnostic {
+                        message,
+                        epoch: st.epoch,
+                        published: false,
+                    });
+                }
+            }
+        }
+    }
+
+    /// The current route-probe diagnostic (the GUI's read model):
+    /// `None` when the probe is healthy (or nothing was probed yet).
+    pub fn probe_diagnostic(&self) -> Option<RouteProbeDiagnostic> {
+        self.state.lock().unwrap().route_probe_diagnostic.clone()
+    }
+
+    /// Mark the current diagnostic as published (the anti-spam
+    /// guard's consumption side): the caller publishes the notice
+    /// once per distinct failure; a repeat of the SAME failure is not
+    /// re-published. A no-op when the diagnostic was already
+    /// published or was cleared in the meantime.
+    pub fn mark_probe_diagnostic_published(&self) {
+        let mut st = self.state.lock().unwrap();
+        if let Some(d) = st.route_probe_diagnostic.as_mut() {
+            d.published = true;
+        }
     }
 
     fn observe_inner(&self, epoch: u64, targets: &[String]) -> Option<SystemVolumeSnapshot> {
@@ -554,10 +778,44 @@ impl SystemVolumeAuthority {
                 }
             }
         }
-        let default_sink = backend.default_sink().ok().flatten();
-        let observation = match &default_sink {
-            Some(name) => backend.observe_sink(name).ok().flatten(),
-            None => None,
+        // The audit's finding 3: a backend FAILURE is never conflated
+        // with a genuine ABSENCE. Both lookups keep their three
+        // outcomes distinct; failures are logged (once per pass — the
+        // caller pokes on events, not on a timer) and carried into
+        // the snapshot for the consumers to see.
+        let default_sink_outcome = match backend.default_sink() {
+            Ok(Some(name)) => DefaultSinkOutcome::Discovered(name),
+            Ok(None) => DefaultSinkOutcome::Absent,
+            Err(e) => {
+                self.logger.warn(&format!(
+                    "[system-VOLUME] default-sink lookup failed: {e} — reported as a failure, not as an absence"
+                ));
+                DefaultSinkOutcome::Failed(e)
+            }
+        };
+        let default_sink = match &default_sink_outcome {
+            DefaultSinkOutcome::Discovered(name) => Some(name.clone()),
+            _ => None,
+        };
+        let observation_outcome = match &default_sink {
+            Some(name) => match backend.observe_sink(name) {
+                Ok(Some(obs)) => ObservationOutcome::Observed(obs),
+                Ok(None) => ObservationOutcome::Unavailable,
+                Err(e) => {
+                    self.logger.warn(&format!(
+                        "[system-VOLUME] observation of {name} failed: {e} — reported as a failure, not as an absence"
+                    ));
+                    ObservationOutcome::Failed(e)
+                }
+            },
+            // No default sink resolved (absent or failed): nothing to
+            // observe. The two remain distinguishable through
+            // `default_sink_outcome`.
+            None => ObservationOutcome::NotAttempted,
+        };
+        let observation = match &observation_outcome {
+            ObservationOutcome::Observed(obs) => Some(*obs),
+            _ => None,
         };
         let mut mirrors = Vec::new();
         if let Some(obs) = observation.as_ref() {
@@ -588,10 +846,47 @@ impl SystemVolumeAuthority {
             .map(|o| asha_audio::routing::linear_to_cubic_percent(o.linear));
         Some(SystemVolumeSnapshot {
             default_sink,
+            default_sink_outcome,
             observation,
+            observation_outcome,
             cubic_percent,
             mirrors,
         })
+    }
+}
+
+/// The route probe's USER-FACING failure text for one committed
+/// snapshot: `None` when the probe is healthy — including a genuinely
+/// ABSENT default sink (an expected condition, never a failure) and a
+/// resolved sink that carries no volume surface (a legitimate
+/// no-observation). A genuine failure produces one stable,
+/// user-readable sentence: the underlying backend text is quoted as
+/// the detail (it already reads as a plain message — "connection
+/// refused", "no such sink" — never a Rust debug dump), and the
+/// sentence tells the user what actually stopped working.
+pub fn probe_failure_text(snapshot: &SystemVolumeSnapshot) -> Option<String> {
+    match &snapshot.default_sink_outcome {
+        DefaultSinkOutcome::Failed(detail) => Some(format!(
+            "The default audio output could not be looked up ({detail}); \
+             the output volume is not being tracked. Switching outputs or \
+             restarting the audio server should clear this."
+        )),
+        // An absent default sink is EXPECTED (a fresh audio server, a
+        // headless session): not a failure, no notice.
+        DefaultSinkOutcome::Absent => None,
+        DefaultSinkOutcome::Discovered(name) => match &snapshot.observation_outcome {
+            ObservationOutcome::Failed(detail) => Some(format!(
+                "The default audio output '{name}' could not be read ({detail}); \
+                 its volume state is unknown until the next audio event."
+            )),
+            // A listed sink with no volume surface and a successful
+            // observation are both healthy.
+            ObservationOutcome::Observed(_) | ObservationOutcome::Unavailable => None,
+            // Not attempted only happens when no default sink resolved —
+            // the Discovered arm cannot reach it, but stay honest: no
+            // notice without a failure.
+            ObservationOutcome::NotAttempted => None,
+        },
     }
 }
 
@@ -646,6 +941,11 @@ impl OutputVolumeController {
             }),
             logger,
             legacy_noted: Mutex::new(false),
+            strategy: Mutex::new(asha_audio::output_strategy::OutputStrategyEngine::new()),
+            capabilities: Mutex::new(std::collections::BTreeMap::new()),
+            generations: Mutex::new(std::collections::BTreeMap::new()),
+            hardware_dispatcher: Mutex::new(None),
+            completion_sink: Mutex::new(None),
         })
     }
 
@@ -664,7 +964,157 @@ impl OutputVolumeController {
             }),
             logger,
             legacy_noted: Mutex::new(false),
+            strategy: Mutex::new(asha_audio::output_strategy::OutputStrategyEngine::new()),
+            capabilities: Mutex::new(std::collections::BTreeMap::new()),
+            generations: Mutex::new(std::collections::BTreeMap::new()),
+            hardware_dispatcher: Mutex::new(None),
+            completion_sink: Mutex::new(None),
         })
+    }
+
+    /// Report one output's capability (the application's lifecycle
+    /// hook: DeviceReady / capability refresh / disconnect). The
+    /// per-output strategy follows on the NEXT apply — capabilities
+    /// are input, never applied mid-round. A sink not (yet) in the
+    /// targets still gets its note (it may join later).
+    pub fn note_output(&self, sink: &str, note: OutputCapabilityNote) {
+        let mut caps = self.capabilities.lock().unwrap();
+        let first = !caps.contains_key(sink);
+        caps.insert(sink.to_owned(), note.clone());
+        if first {
+            self.logger.info(&format!(
+                "[OUTPUT-VOLUME] output {sink} capability: {:?} / {:?}",
+                note.category, note.usability
+            ));
+        }
+        // Register with the strategy engine (idempotent; a refresh
+        // preserves the volume state).
+        self.strategy.lock().unwrap().register(
+            asha_audio::output_strategy::OutputId {
+                sink: sink.to_owned(),
+                category: note.category,
+            },
+            note.usability,
+        );
+    }
+
+    /// P3 — note that one output's hardware writes route through the
+    /// PIPEWIRE-MEDIATED node-volume surface (the wiring verified a
+    /// HARDWARE-flagged route volume with a volumeStep on the
+    /// output's node): sets the pw-node protocol override AND the
+    /// ControlSupported availability on the engine.
+    pub fn note_pw_mediated(&self, sink: &str) {
+        self.strategy.lock().unwrap().note_pw_mediated(sink);
+    }
+
+    /// P3 — the PipeWire-mediated surface went away (node lost its
+    /// hardware route / PipeWire restart): clear the override and
+    /// apply the caller's ownership verdict.
+    pub fn clear_pw_mediated(
+        &self,
+        sink: &str,
+        availability: asha_audio::output_strategy::ControlAvailability,
+    ) {
+        self.strategy
+            .lock()
+            .unwrap()
+            .clear_pw_mediated(sink, availability);
+    }
+
+    /// Note one output's ACTUAL control availability (the P1.4
+    /// capability feed: the ownership-aware refinement — the strategy
+    /// engine re-derives its mechanism from ACTUAL control
+    /// availability, not property presence). A CHANGING availability
+    /// under an outstanding write invalidates it (the engine's
+    /// pending-op gate).
+    pub fn note_control_availability(
+        &self,
+        sink: &str,
+        availability: asha_audio::output_strategy::ControlAvailability,
+    ) {
+        self.strategy
+            .lock()
+            .unwrap()
+            .note_control_availability(sink, availability);
+    }
+
+    /// An output left the topology (its branch is gone): drop its
+    /// capability note and its strategy state. The survivors are
+    /// untouched.
+    pub fn forget_output(&self, sink: &str) {
+        self.capabilities.lock().unwrap().remove(sink);
+        self.generations.lock().unwrap().remove(sink);
+        self.strategy.lock().unwrap().unregister(sink);
+    }
+
+    /// Record one output's CURRENT connection generation (the
+    /// device lifecycle's per-device counter, keyed by the sink the
+    /// device's audio routes into). Every dispatched hardware
+    /// operation freezes the generation at dispatch time; a
+    /// completion from a different generation (a disconnect/reconnect
+    /// in between) is rejected by the strict identity match (P0.2).
+    ///
+    /// A generation CHANGE under an outstanding operation INVALIDATES
+    /// it (the device disconnected and reconnected between dispatch
+    /// and completion — the operation belongs to the dead
+    /// connection): the pending op is cleared, so the late completion
+    /// finds nothing to match and is rejected with zero side effects.
+    pub fn note_output_generation(&self, sink: &str, generation: u64) {
+        let changed = {
+            let mut generations = self.generations.lock().unwrap();
+            let changed = generations.get(sink).copied() != Some(generation);
+            generations.insert(sink.to_owned(), generation);
+            changed
+        };
+        if changed {
+            let pending = self.strategy.lock().unwrap().pending_operation(sink);
+            if pending.is_some() {
+                self.strategy.lock().unwrap().invalidate_output(sink);
+                self.logger.info(&format!(
+                    "[OUTPUT-VOLUME] {sink} connection generation moved to {generation}: the \
+                     outstanding hardware operation (gen {}) is invalidated — its late \
+                     completion will be rejected",
+                    pending
+                        .map(|op| op.connection_generation)
+                        .unwrap_or(generation)
+                ));
+            }
+        }
+    }
+
+    /// Drop one output's generation note (the device left: its
+    /// generation mapping goes with it, exactly like the capability
+    /// note in [`Self::forget_output`]).
+    pub fn forget_output_generation(&self, sink: &str) {
+        self.generations.lock().unwrap().remove(sink);
+    }
+
+    /// Install the HARDWARE DISPATCHER (P0.1): the wiring's seam for
+    /// turning per-output hardware actions into real protocol writes
+    /// (ASHA GATT / AVRCP / VCS). `completion` is the reporting
+    /// channel back into this controller — the dispatcher calls it
+    /// with `(sink, confirmed)`; the controller completes the
+    /// CURRENT pending operation for that sink through the strict
+    /// identity match.
+    pub fn install_hardware_dispatcher(
+        &self,
+        dispatcher: Arc<dyn HardwareDispatcher>,
+        completion: DispatcherCompletion,
+    ) {
+        *self.completion_sink.lock().unwrap() = Some(completion);
+        *self.hardware_dispatcher.lock().unwrap() = Some(dispatcher);
+    }
+
+    /// The per-output strategy report (the GUI/diagnostic view: every
+    /// output's mechanism, status, requested/confirmed values).
+    pub fn output_report(&self) -> Vec<asha_audio::output_strategy::OutputVolumeState> {
+        self.strategy
+            .lock()
+            .unwrap()
+            .outputs()
+            .into_iter()
+            .cloned()
+            .collect()
     }
 
     /// The current targets (the wiring sets them after every
@@ -773,6 +1223,49 @@ impl OutputVolumeController {
             }
         }
         let previous_percent = self.state.lock().unwrap().percent;
+        // P1.1 — THE SYSTEM TRANSITION: entering System mode must
+        // issue NO hardware writes, NO branch-volume writes and NO
+        // competing application volume mutation. The transition is
+        // therefore NOT an apply: the desktop's own control already
+        // governs the outputs (nothing to move), the strategy
+        // engine's pending hardware operations are invalidated (the
+        // mode change superseded them — a late completion is
+        // rejected), and the mode commits directly. Leaving System
+        // (to Software/Hardware/Auto) is a normal apply under the
+        // new mode (the transition below).
+        if new_mode == VolumeMode::System {
+            {
+                let caps = self.capabilities.lock().unwrap().clone();
+                let generations = self.generations.lock().unwrap().clone();
+                let mut backend = (self.make_backend)();
+                let mut engine = self.strategy.lock().unwrap();
+                // The engine's System round: zero writes, pending ops
+                // invalidated, the diagnostic states refreshed.
+                let _ = engine.apply(
+                    backend.as_mut(),
+                    asha_audio::output_strategy::StrategyMode::System,
+                    asha_audio::routing::percent_to_linear(previous_percent),
+                    |sink| caps.get(sink).and_then(|c| c.scale),
+                    |sink| generations.get(sink).copied().unwrap_or(0),
+                );
+            }
+            self.mode.store(new_mode as u8, Ordering::Relaxed);
+            self.logger.info(
+                "volume-control mode transitioned to System: the desktop owns the output \
+                 volume; the application writes nothing (pending hardware operations \
+                 invalidated)",
+            );
+            let st = self.state.lock().unwrap();
+            return Ok(OutputVolumeStatus {
+                percent: st.percent,
+                mechanism: st.mechanism.clone(),
+                read_only: true,
+                observed_muted: st
+                    .system
+                    .as_ref()
+                    .and_then(|g| g.observation.as_ref().map(|o| o.muted)),
+            });
+        }
         // The transition applies the LAST volume under the NEW mode;
         // only a fully consistent result commits the mode — a failure
         // rolls back to the previous mode's volume state.
@@ -826,6 +1319,19 @@ impl OutputVolumeController {
         }
         let mut backend = (self.make_backend)();
         let linear = asha_audio::routing::percent_to_linear(percent);
+        // THE PER-OUTPUT STRATEGY PATH: when the capability feed knows
+        // about the outputs (the heterogeneous topology — any mix of
+        // ASHA, Classic and LE Audio), each output gets its OWN
+        // policy through the strategy engine instead of the identical
+        // both-targets policy below. Outputs WITHOUT a note keep the
+        // legacy path (no behavioral change for the pure-ASHA default
+        // and the legacy backend, which has no per-target branch
+        // gain anyway).
+        let caps = self.capabilities.lock().unwrap().clone();
+        let known: Vec<&String> = targets.iter().filter(|t| caps.contains_key(*t)).collect();
+        if !caps.is_empty() && known.len() == targets.len() {
+            return self.apply_mixed(mode, &mut *backend, linear, percent, &caps);
+        }
         match mode {
             VolumeMode::Hardware => self.apply_hardware(&mut *backend, targets, linear, percent),
             VolumeMode::Software => self.apply_software(&mut *backend, targets, linear),
@@ -859,6 +1365,219 @@ impl OutputVolumeController {
             },
         };
         probe.targets.iter().all(|t| t.node_verified && t.hardware)
+    }
+
+    /// The PER-OUTPUT apply path (the heterogeneous topology). The
+    /// strategy engine computes each output's policy; the branch
+    /// gains land synchronously and verifiably; the hardware writes
+    /// are dispatched through the installed
+    /// [`HardwareDispatcher`] (P0.1) — a REAL protocol operation per
+    /// action, never a log line. Without a dispatcher the hardware
+    /// actions resolve FAILED immediately (honest reporting, never a
+    /// silent no-op). The mechanism reports the per-output split
+    /// honestly — partial failure is never global success.
+    fn apply_mixed(
+        &self,
+        mode: VolumeMode,
+        backend: &mut dyn asha_audio::routing::RoutingBackend,
+        linear: f32,
+        percent: u32,
+        caps: &std::collections::BTreeMap<String, OutputCapabilityNote>,
+    ) -> VolumeMechanism {
+        use asha_audio::output_strategy::StrategyMode;
+        // P1.1 — THE SYSTEM CONTRACT at the controller level: System
+        // mode never reaches this point (apply() refuses it and
+        // set_mode(System) never calls apply_with); if a future
+        // caller routes it here anyway, the engine's System early
+        // return guarantees ZERO writes. The mapping below therefore
+        // has exactly two arms.
+        let strategy_mode = match mode {
+            VolumeMode::Software => StrategyMode::Software,
+            VolumeMode::Hardware | VolumeMode::Auto => StrategyMode::Hardware,
+            VolumeMode::System => StrategyMode::System,
+        };
+        let generations = self.generations.lock().unwrap().clone();
+        let (actions, report) = {
+            let mut engine = self.strategy.lock().unwrap();
+            engine.apply(
+                backend,
+                strategy_mode,
+                linear,
+                |sink| caps.get(sink).and_then(|c| c.scale),
+                |sink| generations.get(sink).copied().unwrap_or(0),
+            )
+        };
+        // THE DISPATCH (P0.1): every hardware action goes to the
+        // installed dispatcher — the application's protocol seam
+        // that resolves the sink to its physical device and executes
+        // the write (ASHA GATT / AVRCP / VCS). A dispatch that
+        // cannot even be handed off (no dispatcher, a resolution
+        // error) resolves as a FAILED completion NOW: the pending
+        // operation is never left dangling and the mechanism never
+        // reports an un-dispatched action as success.
+        if !actions.is_empty() {
+            let dispatcher = self.hardware_dispatcher.lock().unwrap().clone();
+            match dispatcher {
+                Some(dispatcher) => {
+                    for action in &actions {
+                        if let Some(op) = &action.op {
+                            match dispatcher.dispatch(action) {
+                                Ok(()) => {
+                                    self.logger.info(&format!(
+                                        "[OUTPUT-VOLUME] {} dispatched: hardware raw {} via \
+                                         {} (op #{}, generation {}) — branch gain held at unity",
+                                        op.sink,
+                                        op.requested_raw,
+                                        op.protocol,
+                                        op.op_seq,
+                                        op.connection_generation
+                                    ));
+                                }
+                                Err(e) => {
+                                    // Resolve the dispatch as FAILED:
+                                    // the write never happened; the
+                                    // output's state must say so.
+                                    self.logger.warn(&format!(
+                                        "[OUTPUT-VOLUME] {} hardware dispatch FAILED ({}): \
+                                         the write never happened; the branch stays at unity \
+                                         and the device's own level governs",
+                                        op.sink, e
+                                    ));
+                                    self.complete_op(
+                                        op,
+                                        &asha_audio::output_strategy::HardwareWriteResult::DispatchFailed(e),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                None => {
+                    // No dispatcher installed (the legacy
+                    // configuration): the actions resolve FAILED —
+                    // logged-but-not-dispatched is a defect the
+                    // mechanism reports honestly, never a silent
+                    // success (requirement P0.1).
+                    let sinks: Vec<String> = actions
+                        .iter()
+                        .filter_map(|a| a.op.as_ref().map(|op| op.sink.clone()))
+                        .collect();
+                    self.logger.warn(&format!(
+                        "[OUTPUT-VOLUME] no hardware dispatcher installed: {} hardware \
+                         action(s) cannot reach their devices ({}) — resolving them failed",
+                        sinks.len(),
+                        sinks.join(", ")
+                    ));
+                    for action in &actions {
+                        if let Some(op) = &action.op {
+                            self.complete_op(
+                                op,
+                                &asha_audio::output_strategy::HardwareWriteResult::DispatchFailed(
+                                    "no hardware dispatcher installed".into(),
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let hardware: Vec<String> = report
+            .outputs
+            .iter()
+            .filter(|o| o.mechanism == asha_audio::output_strategy::OutputMechanism::HardwareUnity)
+            .map(|o| o.output.sink.clone())
+            .collect();
+        let software: Vec<String> = report
+            .outputs
+            .iter()
+            .filter(|o| o.mechanism == asha_audio::output_strategy::OutputMechanism::SoftwareGain)
+            .map(|o| o.output.sink.clone())
+            .collect();
+        let failed = report.failed_outputs();
+        if !failed.is_empty() {
+            let names: Vec<String> = failed.iter().map(|o| o.output.sink.clone()).collect();
+            self.logger.warn(&format!(
+                "[OUTPUT-VOLUME] per-output volume failed on {} (the other outputs keep their \
+                 levels; no global fallback)",
+                names.join(", ")
+            ));
+        }
+        self.logger.info(&format!(
+            "{percent}% applied as per-output strategies: {} hardware ({}), {} software ({})",
+            hardware.len(),
+            hardware.join(","),
+            software.len(),
+            software.join(",")
+        ));
+        VolumeMechanism::Mixed { hardware, software }
+    }
+
+    /// Complete one dispatched hardware operation through the strict
+    /// identity match (the dispatcher's reporting channel and the
+    /// failed-dispatch resolution both land here). The completion
+    /// carries the EXACT ORIGINAL operation identity (P0.1) — the
+    /// engine's gate rejects a superseded, generation-mismatched,
+    /// wrong-protocol or removed operation with zero side effects.
+    fn complete_op(
+        &self,
+        op: &asha_audio::output_strategy::HardwareOpId,
+        result: &asha_audio::output_strategy::HardwareWriteResult,
+    ) {
+        let verdict = result.clone();
+        if let Some(state) = self.strategy.lock().unwrap().confirm_hardware(op, result) {
+            if result.is_confirmed() {
+                self.logger.info(&format!(
+                    "[OUTPUT-VOLUME] {} hardware volume confirmed at raw {} (op #{})",
+                    op.sink, op.requested_raw, op.op_seq
+                ));
+            } else {
+                self.logger.warn(&format!(
+                    "[OUTPUT-VOLUME] {} hardware volume write NOT confirmed (raw {}, op #{}): \
+                     {} — the branch gain stays at unity and the device's own level governs; \
+                     the next request retries",
+                    op.sink,
+                    op.requested_raw,
+                    op.op_seq,
+                    verdict.label()
+                ));
+            }
+            let _ = state;
+        } else {
+            // A stale completion (superseded, generation-mismatched,
+            // wrong protocol, or no pending operation): rejected
+            // with zero side effects — logged so the operator can
+            // see the late write happened at the protocol level.
+            self.logger.debug(&format!(
+                "[OUTPUT-VOLUME] {} stale hardware completion dropped (op #{}, generation {}) — \
+                 it matches no outstanding operation",
+                op.sink, op.op_seq, op.connection_generation
+            ));
+        }
+    }
+
+    /// A dispatched per-output hardware write completed (the
+    /// dispatcher's reporting channel calls this with the ORIGINAL
+    /// operation identity and the protocol verdict — the P0.1
+    /// completion contract). The controller NEVER looks up the
+    /// current pending operation: the old
+    /// `confirm_output_hardware(sink, confirmed)` reconstruction let
+    /// an old completion confirm a newer request; that path is gone.
+    pub fn on_hardware_completion(
+        &self,
+        op: &asha_audio::output_strategy::HardwareOpId,
+        result: &asha_audio::output_strategy::HardwareWriteResult,
+    ) {
+        self.complete_op(op, result);
+    }
+
+    /// The dispatcher's lane-progress report (P0.2 serialization
+    /// diagnostics): the engine's per-output queue state, for the
+    /// GUI's Output Volume frame.
+    pub fn on_lane_progress(&self, sink: &str, queued: usize, busy: bool) {
+        self.strategy
+            .lock()
+            .unwrap()
+            .note_lane_progress(sink, queued, busy);
     }
 
     /// Hardware mode: identical VERIFIED node volume on both targets.

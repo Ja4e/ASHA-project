@@ -188,6 +188,22 @@ pub trait SideTransport: Send {
     fn update_other_connected(&mut self, connected: bool) -> bool;
     /// Send the connection-parameter update notice.
     fn update_connection_parameters(&mut self, interval: u8) -> bool;
+    /// R12: the LE CoC transport facts for the stream-ready gate, as
+    /// ONE ATOMIC SNAPSHOT: the socket's connect state, its negotiated
+    /// MTU when the kernel reports it, and the generation of the exact
+    /// socket instance those facts describe. The generation travels
+    /// WITH the facts (never read through a second method) so a socket
+    /// replacement cannot interleave between the two reads — the
+    /// tautology fix: a separate "current generation" read from the
+    /// same live transport is always equal to the facts' generation
+    /// and can detect nothing, while two reads split by a reconnect
+    /// can produce a decision for a socket that no longer exists.
+    /// `None` (the default) = this transport cannot report CoC facts
+    /// and the gate keeps its R7 behavior exactly.
+    fn coc_facts(&self, _frame_bytes: usize) -> Option<CocFacts> {
+        None
+    }
+
     /// Set the stream volume (-128..=0; the ACP Start volume byte and
     /// The volume characteristic, plus the persisted config item).
     fn set_stream_volume(&mut self, volume: i8);
@@ -233,4 +249,280 @@ pub trait SideTransport: Send {
 /// (`Side::Right`).
 pub fn is_right(props: &AshaProps) -> bool {
     props.capabilities & CAPABILITY_RIGHT_SIDE != 0
+}
+
+/// R7 (the BlueCaster reconnection investigation): the stream-ready
+/// verdict before an ACP Start is issued. The mandatory transport
+/// requirements the ASHA specification demands:
+/// * the GATT service is resolved (the side's props were READ — a
+///   side without props never got past setup);
+/// * the mandatory characteristic handles exist (the side carries
+///   its PSM: read from LE_PSM_OUT);
+/// * the L2CAP CoC is established (the socket is connected);
+/// * the transport reports itself writable (the poll(POLLOUT)
+///   readiness the C++ checks before every send).
+///
+/// OPTIONAL link optimizations (the 2M PHY, the forced 20 ms
+/// interval) are deliberately NOT part of the verdict: an aid that
+/// streams on the 1M PHY at a system-negotiated interval still
+/// streams — refusing to start over a missing optimization would
+/// trade a working stream for nothing (BlueCaster tolerates the
+/// controller refusing the 2M PHY the same way).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamReadiness {
+    /// The mandatory transport requirements all hold: Start may be
+    /// issued.
+    pub ready: bool,
+    /// What was missing (empty when ready) — for the log line.
+    pub missing: &'static str,
+}
+
+/// The LE CoC transport facts R12 verifies in addition to the R7
+/// mandatory set. Built by the transport owner (the L2CAP socket's
+/// connected/writable state plus the negotiated options); the frame
+/// size is the ASHA G.722 audio frame the socket must be able to
+/// carry (a negotiated MTU smaller than one frame can never stream).
+///
+/// R12's generation discipline: `generation` identifies the exact
+/// socket instance these facts describe, read ATOMICICALLY with the
+/// connect/MTU state (one method returns the whole snapshot, so a
+/// socket replacement can never interleave between the generation
+/// read and the fact read). The CALLER holds the generation the
+/// side's readiness was last VERIFIED against and compares the two
+/// itself — which is why the transport must never be asked for a
+/// "current" generation separately: two independent reads of a
+/// mutable transport can be split by a reconnect, and when both come
+/// from the same live transport they are tautologically equal (the
+/// review's finding — the guard could never fire).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CocFacts {
+    /// The socket completed its connect (SO_ERROR == 0): an
+    /// ESTABLISHED CoC, not a pending or failed one.
+    pub connected: bool,
+    /// The negotiated BT_SNDMTU, when the socket can report it.
+    pub snd_mtu: Option<u16>,
+    /// The ASHA audio frame size (the minimum viable MTU).
+    pub frame_bytes: usize,
+    /// The socket generation this fact set was read in: a fact set
+    /// read for a DIFFERENT (older) socket than the one Start will
+    /// write to is stale and must refuse.
+    pub generation: u64,
+}
+
+impl StreamReadiness {
+    /// The check over the facts a side owns. Pure: no I/O, no
+    /// clocks — the caller reads the transport state and passes it
+    /// in, so the gate is unit-testable.
+    pub fn check(
+        props_read: bool,
+        psm: Option<u16>,
+        coc_connected: bool,
+        transport_writable: bool,
+    ) -> Self {
+        Self::check_coc(props_read, psm, coc_connected, transport_writable, None, 0)
+    }
+
+    /// The R12 gate: the R7 mandatory set PLUS the LE CoC transport
+    /// verification. `coc` carries the socket facts (an atomic
+    /// snapshot that includes the generation of the socket instance it
+    /// describes); `None` preserves the R7 behavior exactly (no CoC
+    /// verification available — the plain CoC-connected flag in
+    /// `coc_connected` was all we had). `verified_generation` is the
+    /// socket generation the side's readiness was last VERIFIED in
+    /// (0 = never verified — a fresh side): the gate accepts only
+    /// facts that describe the SAME socket the device last verified
+    /// and is about to Start on. MTU verification is mandatory when
+    /// the facts are available: a socket that cannot carry one audio
+    /// frame cannot stream, and Start would only stall. A MISSING MTU
+    /// report (None) does not block: some kernels/controllers do not
+    /// expose the option, and the R7 contract (never block on
+    /// unavailable evidence) holds.
+    pub fn check_coc(
+        props_read: bool,
+        psm: Option<u16>,
+        coc_connected: bool,
+        transport_writable: bool,
+        coc: Option<CocFacts>,
+        verified_generation: u64,
+    ) -> Self {
+        // The R7 mandatory order first (unchanged).
+        if !props_read {
+            return Self {
+                ready: false,
+                missing: "ReadOnlyProperties not read (GATT unresolved)",
+            };
+        }
+        if psm.is_none() || psm == Some(0) {
+            return Self {
+                ready: false,
+                missing: "LE_PSM_OUT missing (mandatory characteristic)",
+            };
+        }
+        // R12: the stale-socket guard. The socket the facts describe
+        // must be the socket the device last verified and Start will
+        // write to — a replacement socket (a reconnect installed a
+        // new generation) invalidates the verified readiness exactly
+        // once, until the fresh socket's facts are verified.
+        if let Some(f) = coc {
+            if f.generation != verified_generation {
+                return Self {
+                    ready: false,
+                    missing: "the CoC facts belong to a superseded socket (stale readiness)",
+                };
+            }
+        }
+        if !coc_connected {
+            return Self {
+                ready: false,
+                missing: "L2CAP CoC not established",
+            };
+        }
+        if let Some(f) = coc {
+            if !f.connected {
+                return Self {
+                    ready: false,
+                    missing: "the CoC socket never completed its connect",
+                };
+            }
+            if let Some(mtu) = f.snd_mtu {
+                if (mtu as usize) < f.frame_bytes {
+                    return Self {
+                        ready: false,
+                        missing: "the negotiated CoC MTU is smaller than one audio frame",
+                    };
+                }
+            }
+        }
+        if !transport_writable {
+            return Self {
+                ready: false,
+                missing: "transport not writable (POLLOUT)",
+            };
+        }
+        Self {
+            ready: true,
+            missing: "",
+        }
+    }
+}
+
+#[cfg(test)]
+mod r12_tests {
+    use super::*;
+
+    // ------------------ R12: the CoC readiness gate ------------------
+
+    fn facts(connected: bool, snd_mtu: Option<u16>, generation: u64) -> Option<CocFacts> {
+        Some(CocFacts {
+            connected,
+            snd_mtu,
+            frame_bytes: 167,
+            generation,
+        })
+    }
+
+    #[test]
+    fn r12_a_valid_coc_with_an_adequate_mtu_is_ready() {
+        let v =
+            StreamReadiness::check_coc(true, Some(0x21), true, true, facts(true, Some(512), 5), 5);
+        assert!(v.ready, "{}", v.missing);
+    }
+
+    #[test]
+    fn r12_a_missing_mtu_report_does_not_block() {
+        // Some kernels do not expose BT_SNDMTU: the R7 contract
+        // (never block on unavailable evidence) holds.
+        let v = StreamReadiness::check_coc(true, Some(1), true, true, facts(true, None, 5), 5);
+        assert!(v.ready, "{}", v.missing);
+    }
+
+    #[test]
+    fn r12_an_mtu_smaller_than_one_audio_frame_refuses() {
+        let v = StreamReadiness::check_coc(true, Some(1), true, true, facts(true, Some(100), 5), 5);
+        assert!(!v.ready);
+        assert!(v.missing.contains("MTU"));
+    }
+
+    #[test]
+    fn r12_an_unconnected_socket_refuses_even_when_the_flag_says_connected() {
+        // The socket never completed its connect: the CoC flag may
+        // be a stale readiness (R12's stale-socket discipline).
+        let v =
+            StreamReadiness::check_coc(true, Some(1), true, true, facts(false, Some(512), 5), 5);
+        assert!(!v.ready);
+        assert!(v.missing.contains("never completed"));
+    }
+
+    #[test]
+    fn r12_stale_socket_facts_from_an_older_generation_refuse() {
+        // The facts describe the PREVIOUS socket (a reconnect built
+        // generation 5 while the verified readiness is generation 4):
+        // stale readiness must not survive.
+        let v = StreamReadiness::check_coc(true, Some(1), true, true, facts(true, Some(512), 5), 4);
+        assert!(!v.ready);
+        assert!(v.missing.contains("superseded socket"));
+    }
+
+    #[test]
+    fn r12_the_verified_epoch_zero_never_blocks_a_fresh_side() {
+        // A fresh side (never verified, epoch 0) reporting facts for
+        // generation 0 must pass — and so must ANY first generation,
+        // because the device stamps the verified epoch from the
+        // transport's OWN snapshot before comparing (the
+        // different-domains deadlock never returns).
+        let v = StreamReadiness::check_coc(true, Some(1), true, true, facts(true, Some(512), 1), 1);
+        assert!(v.ready, "{}", v.missing);
+    }
+
+    #[test]
+    fn r12_no_coc_facts_preserves_the_r7_behavior_exactly() {
+        // None = the transport cannot report CoC facts: the plain
+        // R7 checks decide, unchanged.
+        assert!(StreamReadiness::check_coc(true, Some(1), true, true, None, 0).ready);
+        assert!(!StreamReadiness::check_coc(true, Some(1), false, true, None, 0).ready);
+        // And the legacy check() maps to the same verdicts.
+        assert!(StreamReadiness::check(true, Some(1), true, true).ready);
+        assert!(!StreamReadiness::check(true, Some(1), true, false).ready);
+    }
+
+    #[test]
+    fn r12_the_mandatory_r7_order_is_unchanged_under_the_rich_gate() {
+        // props/PSM/CoC/writable still refuse in the same order,
+        // with or without facts.
+        assert!(StreamReadiness::check_coc(
+            false,
+            Some(1),
+            true,
+            true,
+            facts(true, Some(512), 5),
+            5
+        )
+        .missing
+        .contains("ReadOnlyProperties"));
+        assert!(
+            StreamReadiness::check_coc(true, None, true, true, facts(true, Some(512), 5), 5)
+                .missing
+                .contains("LE_PSM_OUT")
+        );
+        assert!(StreamReadiness::check_coc(
+            true,
+            Some(1),
+            false,
+            true,
+            facts(true, Some(512), 5),
+            5
+        )
+        .missing
+        .contains("CoC not established"));
+        assert!(StreamReadiness::check_coc(
+            true,
+            Some(1),
+            true,
+            false,
+            facts(true, Some(512), 5),
+            5
+        )
+        .missing
+        .contains("writable"));
+    }
 }

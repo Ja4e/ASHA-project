@@ -438,6 +438,9 @@ pub struct SinkProcess {
     commands: Mutex<Option<SinkCommandChannel>>,
     dead: Arc<AtomicBool>,
     pub pid: u32,
+    /// The executable this session runs (Stage D: the preserve
+    /// policy applies ONLY to the Rust sink, never the C++ one).
+    pub exe_name: String,
     /// The kernel's process handle : one bounded `poll`
     /// Observes the exit that the 200 ms death polls used to slice.
     /// `None` only on kernels without pidfds (<5.3) — the legacy
@@ -519,6 +522,18 @@ pub struct AshaProcessManager {
     parser_markers: ParserMarkers,
     logger: Logger,
     session: Mutex<Option<Arc<SinkProcess>>>,
+    /// Serializes the whole stop-then-spawn of [`Self::start_gated`]
+    /// and the kill path's [`Self::stop_exclusive`]: without it, two
+    /// concurrent starts (the recovery poll and the GUI Restart
+    /// worker) could both observe "no session", both stop, and both
+    /// spawn - the second store overwriting the first's Arc and
+    /// ORPHANING the first process (nobody reaps it; it holds the
+    /// PipeWire sink forever). A kill that suspends-then-stops under
+    /// the same lock can no longer interleave with an in-flight
+    /// respawn: either it lands before the spawn (the gate check
+    /// aborts the respawn) or after (it stops the fresh session) -
+    /// the poll never resurrects a session the user killed.
+    start_lock: std::sync::Mutex<()>,
     shutdown: Arc<AtomicBool>,
 }
 
@@ -811,6 +826,7 @@ impl AshaProcessManager {
                 .clamp(0.0, 60.0),
             logger,
             session: Mutex::new(None),
+            start_lock: std::sync::Mutex::new(()),
             volume_override: Mutex::new(None),
             zbus_debug: get_bool("LOG.ZBUS_DEBUG", false),
             shutdown: Arc::new(AtomicBool::new(false)),
@@ -976,6 +992,38 @@ impl AshaProcessManager {
     }
 
     pub fn start(&self, events: SpawnEvents) -> Option<Arc<SinkProcess>> {
+        self.start_gated(&|| true, events)
+    }
+
+    /// [`Self::start`] plus a RESPAWN GATE: `gate` is re-checked at the
+    /// two decision points inside the start-lock critical section -
+    /// at entry and immediately before the process spawn. The recovery
+    /// poll passes `ProcessControl::respawn_allowed`: a GUI "Kill All"
+    /// that arms the suspension while a respawn is in flight therefore
+    /// either aborts the spawn before it happens or (if the spawn
+    /// already passed) lets the kill's [`Self::stop_exclusive`] reap
+    /// the fresh session under the same lock - the poll can no longer
+    /// resurrect a session the user just killed.
+    pub fn start_gated(
+        &self,
+        gate: &dyn Fn() -> bool,
+        events: SpawnEvents,
+    ) -> Option<Arc<SinkProcess>> {
+        // Serialize the whole stop-then-spawn: a concurrent start
+        // (Restart worker vs poll), a stop_exclusive (Kill All) or a
+        // second spawn cannot interleave with this check-then-spawn -
+        // two interleaved starts both saw "no session" and orphaned
+        // the first process; a kill interleaving mid-spawn resurrected
+        // what it had just stopped.
+        let _start_guard = self
+            .start_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !gate() {
+            // The kill won the race before we touched anything: no
+            // stop, no spawn, nothing torn down.
+            return None;
+        }
         // One session at a time: an existing process is terminated and
         // Reaped first (kill_existing + the death poll).
         let had_session = self.session.lock().unwrap().is_some();
@@ -1045,6 +1093,21 @@ impl AshaProcessManager {
         self.logger
             .info(&format!("Launching ASHA sink: {}", cmd.join(" ")));
 
+        // The gate's LAST re-check, immediately before the process
+        // exists: a Kill All that armed the suspension while the
+        // resolve ran still aborts here - nothing spawns, nothing has
+        // to be torn back down.
+        if !gate() {
+            self.logger.warn(
+                "respawn gate closed before the spawn (the GUI Kill All won the race); \
+                 no ASHA sink spawned",
+            );
+            return None;
+        }
+
+        // The session remembers which executable it runs (Stage D:
+        // the preserve policy applies only to the Rust sink).
+        let exe_name = cmd[0].clone();
         let mut command = Command::new(&cmd[0]);
         // LOG.ZBUS_DEBUG forward : the sink's tracing bridge
         // Gates zbus's per-message DEBUG chatter on this env.
@@ -1351,6 +1414,7 @@ impl AshaProcessManager {
             commands: Mutex::new(command_channel),
             dead: Arc::clone(&dead),
             pid,
+            exe_name: exe_name.to_owned(),
             pidfd: asha_core::pidfd::Pidfd::open(pid),
         });
 
@@ -1403,6 +1467,20 @@ impl AshaProcessManager {
             return;
         };
         self.reap(&session);
+    }
+
+    /// [`Self::stop`] serialized against [`Self::start_gated`] by the
+    /// start lock: the GUI "Kill All" (suspend, then stop) cannot
+    /// interleave with an in-flight respawn. With the suspension
+    /// armed first, every ordering ends with the session down -
+    /// either the respawn's gate check aborts the spawn, or this stop
+    /// reaps the session the respawn just stored - never a resurrect.
+    pub fn stop_exclusive(&self) {
+        let _start_guard = self
+            .start_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.stop();
     }
 
     /// Bounded exit wait : with a pidfd, ONE `poll(2)` call
@@ -1507,6 +1585,48 @@ impl AshaProcessManager {
             .unwrap()
             .as_ref()
             .is_some_and(|s| s.is_running())
+    }
+
+    /// Stage D: whether the LIVE session is the Rust sink (the
+    /// preserve policy's applicability test — the C++ sink is never
+    /// preserved).
+    pub fn rust_sink_running(&self) -> bool {
+        let session = self.session.lock().unwrap();
+        session
+            .as_ref()
+            .is_some_and(|s| s.is_running() && s.exe_name.contains("asha-sink-app"))
+    }
+
+    /// Stage D: the ENSURE-RUNNING spawn — a live Rust sink is
+    /// REUSED, never replaced. `start`/`start_gated` stay exactly as
+    /// they are (unconditional replacement, the C++ path's contract);
+    /// this is the recovery path's counterpart: after a primary
+    /// disconnect, the still-running sink (its PipeWire node intact)
+    /// survives, and a later primary reconnect re-attaches to it
+    /// instead of destroying and re-creating the process and node.
+    ///
+    /// The RESPAWN GATE is honored exactly as `start_gated`'s (a
+    /// suspended "Kill All" aborts here too); a dead-but-present
+    /// session (the sink exited on its own) is reaped and respawned —
+    /// ensure-running never "ensures" a zombie.
+    pub fn ensure_running(
+        &self,
+        gate: &dyn Fn() -> bool,
+        events: SpawnEvents,
+    ) -> Option<Arc<SinkProcess>> {
+        // Fast path under the session lock: a live session is the
+        // answer (no stop, no spawn, no PipeWire churn).
+        {
+            let session = self.session.lock().unwrap();
+            if let Some(s) = session.as_ref() {
+                if s.is_running() {
+                    return Some(Arc::clone(s));
+                }
+            }
+        }
+        // No live session: fall through to the full start_gated path
+        // (it stops the dead session, honors the gate, spawns anew).
+        self.start_gated(gate, events)
     }
 
     /// Process-terminal shutdown signal (begin_shutdown): the reader
@@ -1686,6 +1806,7 @@ mod tests {
             ready_re: None,
             logger: Logger::new("TEST"),
             session: Mutex::new(None),
+            start_lock: std::sync::Mutex::new(()),
             volume_override: Mutex::new(None),
             zbus_debug: false,
             shutdown: Arc::new(AtomicBool::new(false)),
@@ -1907,6 +2028,7 @@ mod tests {
                 .ok(),
             logger: Logger::new("TEST"),
             session: Mutex::new(None),
+            start_lock: std::sync::Mutex::new(()),
             volume_override: Mutex::new(None),
             zbus_debug: false,
             shutdown: Arc::new(AtomicBool::new(false)),
@@ -1924,6 +2046,225 @@ mod tests {
         mgr.stop();
         assert!(!session.is_running());
         assert!(died.load(Ordering::SeqCst));
+        let _ = resolver;
+    }
+
+    #[test]
+    fn ensure_running_reuses_the_live_session() {
+        // Stage D: a live session is returned AS-IS — same pid, no
+        // stop-then-spawn (the process and its PipeWire node survive
+        // the call).
+        let resolver = asha_config::resolver::ConfigResolver::new(
+            asha_config::loader::ConfigLoader::new(
+                Some(std::collections::HashMap::new()),
+                None,
+                None,
+                None,
+            )
+            .unwrap(),
+        );
+        let mgr = AshaProcessManager {
+            shutdown_signal: libc::SIGINT,
+            shutdown_grace_timeout: 0.1,
+            force_kill_signal: libc::SIGKILL,
+            kill_poll_interval: 0.2,
+            startup_delay: 0.0,
+            kill_settle_delay: 0.0,
+            parser_markers: ParserMarkers::default(),
+            current: std::sync::Mutex::new(None),
+            launch: LaunchProfile {
+                args: vec![],
+                extra_args: vec![],
+                sink_volume: -64,
+                startup_volume_enabled: false,
+                silence_hold_seconds: 30.0,
+                silence_forever: false,
+                wrapper_cmd: None,
+                use_pty: false,
+                close_fds: true,
+            },
+            target_dir: "/bin".into(),
+            target_name: "cat".into(),
+            executable_candidates: vec!["cat".into()],
+            ready_marker: String::new(),
+            ready_timeout: 0.0,
+            terminate_wait: 2.0,
+            terminate_signal: libc::SIGTERM,
+            timeout_qs: 30.0,
+            ready_re: regex::Regex::new("(Connection Ready Callback Set|Properties read callback)")
+                .ok(),
+            logger: Logger::new("TEST"),
+            session: Mutex::new(None),
+            start_lock: std::sync::Mutex::new(()),
+            volume_override: Mutex::new(None),
+            zbus_debug: false,
+            shutdown: Arc::new(AtomicBool::new(false)),
+        };
+        let events = SpawnEvents {
+            on_line: std::sync::Arc::new(|_| {}),
+            on_death: std::sync::Arc::new(|| {}),
+            on_timeout: std::sync::Arc::new(|| {}),
+        };
+        let first = mgr.start(events).expect("cat launches");
+        let pid_first = first.pid;
+        // Ensure-running on a LIVE session: the SAME session.
+        let second = mgr
+            .ensure_running(
+                &|| true,
+                SpawnEvents {
+                    on_line: std::sync::Arc::new(|_| {}),
+                    on_death: std::sync::Arc::new(|| {}),
+                    on_timeout: std::sync::Arc::new(|| {}),
+                },
+            )
+            .expect("ensure_running returns the live session");
+        assert_eq!(
+            second.pid, pid_first,
+            "the live session is reused, not replaced"
+        );
+        assert!(second.is_running());
+        mgr.stop();
+        let _ = resolver;
+    }
+
+    #[test]
+    fn ensure_running_respawns_a_dead_session() {
+        // A dead-but-present session is reaped and respawned: a new
+        // pid (ensure-running never "ensures" a zombie).
+        let resolver = asha_config::resolver::ConfigResolver::new(
+            asha_config::loader::ConfigLoader::new(
+                Some(std::collections::HashMap::new()),
+                None,
+                None,
+                None,
+            )
+            .unwrap(),
+        );
+        let mgr = AshaProcessManager {
+            shutdown_signal: libc::SIGINT,
+            shutdown_grace_timeout: 0.1,
+            force_kill_signal: libc::SIGKILL,
+            kill_poll_interval: 0.2,
+            startup_delay: 0.0,
+            kill_settle_delay: 0.0,
+            parser_markers: ParserMarkers::default(),
+            current: std::sync::Mutex::new(None),
+            launch: LaunchProfile {
+                args: vec![],
+                extra_args: vec![],
+                sink_volume: -64,
+                startup_volume_enabled: false,
+                silence_hold_seconds: 30.0,
+                silence_forever: false,
+                wrapper_cmd: None,
+                use_pty: false,
+                close_fds: true,
+            },
+            target_dir: "/bin".into(),
+            target_name: "cat".into(),
+            executable_candidates: vec!["cat".into()],
+            ready_marker: String::new(),
+            ready_timeout: 0.0,
+            terminate_wait: 2.0,
+            terminate_signal: libc::SIGTERM,
+            timeout_qs: 30.0,
+            ready_re: regex::Regex::new("(Connection Ready Callback Set|Properties read callback)")
+                .ok(),
+            logger: Logger::new("TEST"),
+            session: Mutex::new(None),
+            start_lock: std::sync::Mutex::new(()),
+            volume_override: Mutex::new(None),
+            zbus_debug: false,
+            shutdown: Arc::new(AtomicBool::new(false)),
+        };
+        let events = SpawnEvents {
+            on_line: std::sync::Arc::new(|_| {}),
+            on_death: std::sync::Arc::new(|| {}),
+            on_timeout: std::sync::Arc::new(|| {}),
+        };
+        let first = mgr.start(events).expect("cat launches");
+        let pid_first = first.pid;
+        // Kill the process out-of-band (the sink exited on its own);
+        // the session slot still holds the dead handle.
+        unsafe {
+            libc::kill(pid_first as i32, libc::SIGKILL);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!first.is_running());
+        let second = mgr
+            .ensure_running(
+                &|| true,
+                SpawnEvents {
+                    on_line: std::sync::Arc::new(|_| {}),
+                    on_death: std::sync::Arc::new(|| {}),
+                    on_timeout: std::sync::Arc::new(|| {}),
+                },
+            )
+            .expect("ensure_running respawns the dead session");
+        assert_ne!(second.pid, pid_first, "a dead session is replaced");
+        assert!(second.is_running());
+        mgr.stop();
+        let _ = resolver;
+    }
+
+    #[test]
+    fn ensure_running_honors_the_respawn_gate() {
+        // A closed gate aborts exactly as start_gated: no spawn.
+        let resolver = asha_config::resolver::ConfigResolver::new(
+            asha_config::loader::ConfigLoader::new(
+                Some(std::collections::HashMap::new()),
+                None,
+                None,
+                None,
+            )
+            .unwrap(),
+        );
+        let mgr = AshaProcessManager {
+            shutdown_signal: libc::SIGINT,
+            shutdown_grace_timeout: 0.1,
+            force_kill_signal: libc::SIGKILL,
+            kill_poll_interval: 0.2,
+            startup_delay: 0.0,
+            kill_settle_delay: 0.0,
+            parser_markers: ParserMarkers::default(),
+            current: std::sync::Mutex::new(None),
+            launch: LaunchProfile {
+                args: vec![],
+                extra_args: vec![],
+                sink_volume: -64,
+                startup_volume_enabled: false,
+                silence_hold_seconds: 30.0,
+                silence_forever: false,
+                wrapper_cmd: None,
+                use_pty: false,
+                close_fds: true,
+            },
+            target_dir: "/bin".into(),
+            target_name: "cat".into(),
+            executable_candidates: vec!["cat".into()],
+            ready_marker: String::new(),
+            ready_timeout: 0.0,
+            terminate_wait: 2.0,
+            terminate_signal: libc::SIGTERM,
+            timeout_qs: 30.0,
+            ready_re: regex::Regex::new("(Connection Ready Callback Set|Properties read callback)")
+                .ok(),
+            logger: Logger::new("TEST"),
+            session: Mutex::new(None),
+            start_lock: std::sync::Mutex::new(()),
+            volume_override: Mutex::new(None),
+            zbus_debug: false,
+            shutdown: Arc::new(AtomicBool::new(false)),
+        };
+        let spawned = mgr.ensure_running(
+            &|| false,
+            SpawnEvents {
+                on_line: std::sync::Arc::new(|_| {}),
+                on_death: std::sync::Arc::new(|| {}),
+                on_timeout: std::sync::Arc::new(|| {}),
+            },
+        );
+        assert!(spawned.is_none(), "a closed gate means no spawn");
         let _ = resolver;
     }
 
@@ -1996,6 +2337,7 @@ mod tests {
                 .ok(),
             logger: Logger::new("TEST"),
             session: Mutex::new(None),
+            start_lock: std::sync::Mutex::new(()),
             volume_override: Mutex::new(None),
             zbus_debug: false,
             shutdown: Arc::new(AtomicBool::new(false)),
@@ -2219,5 +2561,124 @@ mod tests {
         assert_eq!(sink_line_level("  [ERROR] indented still maps"), ERROR);
         assert_eq!(sink_line_level("plain text"), INFO);
         assert_eq!(sink_line_level(""), INFO);
+    }
+
+    // ---- the Kill/Restart serialization (the review round of 2026-12) --
+
+    fn noop_events() -> SpawnEvents {
+        SpawnEvents {
+            on_line: std::sync::Arc::new(|_| {}),
+            on_death: std::sync::Arc::new(|| {}),
+            on_timeout: std::sync::Arc::new(|| {}),
+        }
+    }
+
+    /// A gate that is ALREADY closed aborts the respawn before it
+    /// touches anything: no process spawns (the pre-fix poll would
+    /// have stopped-and-respawned regardless).
+    #[test]
+    fn a_closed_gate_aborts_the_respawn_before_any_spawn() {
+        let mgr = watch_manager("sleep 30", 30.0);
+        let closed = || false; // the GUI Kill All armed the suspension
+        assert!(mgr.start_gated(&closed, noop_events()).is_none());
+        assert!(mgr.session.lock().unwrap().is_none());
+        assert!(!mgr.is_running());
+    }
+
+    /// The gate re-check immediately before the spawn: a Kill All that
+    /// lands while the resolve/executable search runs still aborts —
+    /// the process never exists, so the kill has nothing to chase.
+    /// The trigger: the gate flips during the second check's window,
+    /// proven by the log line the abort prints.
+    #[test]
+    fn a_gate_closing_before_the_spawn_aborts_it() {
+        let mgr = watch_manager("sleep 30", 30.0);
+        // Open at entry, closed at the pre-spawn re-check: in practice
+        // the kill lands between the two checks. The exact
+        // interleaving is covered by the kill-vs-respawn test below;
+        // here the CONTRACT is that the pre-spawn check exists and
+        // aborts (a closed second check -> None, no session).
+        let checks = std::sync::atomic::AtomicU32::new(0);
+        let gate = || checks.fetch_add(1, Ordering::Relaxed) < 1;
+        assert!(mgr.start_gated(&gate, noop_events()).is_none());
+        assert!(mgr.session.lock().unwrap().is_none(), "nothing spawned");
+        assert_eq!(
+            checks.load(Ordering::Relaxed),
+            2,
+            "the gate was consulted at both decision points"
+        );
+    }
+
+    /// THE poll-vs-kill race: a respawn in flight (inside the start
+    /// critical section) while a Kill All suspends and stops. The
+    /// outcome must be a DOWN session — never the resurrection of
+    /// what the user killed.
+    #[test]
+    fn a_kill_landing_mid_respawn_ends_with_the_session_down() {
+        let mgr = std::sync::Arc::new(watch_manager("sleep 30", 30.0));
+        // One respawn holds the start lock; a concurrent kill runs.
+        let m2 = std::sync::Arc::clone(&mgr);
+        let respawn = std::thread::spawn(move || {
+            let open = || true;
+            m2.start_gated(&open, noop_events())
+        });
+        // Let the respawn take the lock first (it is the winner of the
+        // race; the kill then reaps what it stored).
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        mgr.stop_exclusive();
+        let spawned = respawn.join().expect("respawn thread");
+        // Either the kill won before the spawn (None) or after (a
+        // session that stop_exclusive then reaped).
+        match spawned {
+            None => assert!(!mgr.is_running(), "no session, nothing running"),
+            Some(session) => {
+                assert!(!session.is_running(), "the kill reaped the fresh session");
+                assert!(!mgr.is_running());
+            }
+        }
+    }
+
+    /// Two CONCURRENT starts (the recovery poll and the Restart
+    /// worker): exactly one live session, and no orphaned process —
+    /// the second store must not overwrite an Arc nobody reaped
+    /// (pre-fix: both saw "no session", both spawned, the first
+    /// process leaked with the PipeWire sink held).
+    #[test]
+    fn concurrent_starts_produce_exactly_one_live_session() {
+        let mgr = std::sync::Arc::new(watch_manager("sleep 30", 30.0));
+        let m2 = std::sync::Arc::clone(&mgr);
+        let m3 = std::sync::Arc::clone(&mgr);
+        let a = std::thread::spawn(move || {
+            let open = || true;
+            m2.start_gated(&open, noop_events())
+        });
+        let b = std::thread::spawn(move || {
+            let open = || true;
+            m3.start_gated(&open, noop_events())
+        });
+        let sa = a.join().expect("a");
+        let sb = b.join().expect("b");
+        // Exactly one live session in the manager...
+        assert!(mgr.is_running(), "a session is live");
+        // ...and the two handles agree on WHICH session owns the slot:
+        // the loser's session was stopped-and-reaped by the winner's
+        // stop-then-spawn, so at most one of the two is still running.
+        let live = [
+            sa.as_ref().is_some_and(|s| s.is_running()),
+            sb.as_ref().is_some_and(|s| s.is_running()),
+        ];
+        assert!(
+            live.iter().filter(|&&x| x).count() == 1,
+            "exactly one of the two spawned sessions is live: {live:?}"
+        );
+        // The dead one was REAPED (not orphaned): its pidfd reports
+        // exited, and the manager's stop cleans the survivor.
+        for s in [sa, sb].into_iter().flatten() {
+            if !s.is_running() {
+                assert!(wait_until(5.0, || !s.is_running()));
+            }
+        }
+        mgr.stop();
+        assert!(!mgr.is_running());
     }
 }

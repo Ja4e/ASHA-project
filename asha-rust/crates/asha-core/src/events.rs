@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Ja4e
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The 22 typed events (`core/events.py`).
+//! The 23 typed events (`core/events.py` + the Rust-side RouteProbeDegraded).
 //!
 //! Python models these as dataclasses with a `name` class attribute; the
 //! Rust equivalent is one enum whose `name()` returns the identical wire
@@ -156,6 +156,17 @@ pub enum Event {
         message: String,
         generation: i64,
     },
+    /// The system-volume authority's route probe FAILED (the default
+    /// sink could not be looked up, or its observation errored): the
+    /// user-visible degradation notice. An ABSENT default sink is
+    /// normal and never publishes this; only a genuine failure does.
+    /// An empty `message` marks "the probe is healthy again" (the
+    /// previous notice is cleared). Published with the observation's
+    /// epoch so the GUI can drop a stale async completion.
+    RouteProbeDegraded {
+        message: String,
+        epoch: u64,
+    },
 }
 
 impl Event {
@@ -185,6 +196,7 @@ impl Event {
             Event::GattOperationResult(_) => "GattOperationResult",
             Event::GattAppliedValueUpdated { .. } => "GattAppliedValueUpdated",
             Event::AshaStreamControlState { .. } => "AshaStreamControlState",
+            Event::RouteProbeDegraded { .. } => "RouteProbeDegraded",
         }
     }
 }
@@ -218,7 +230,7 @@ mod tests {
             .name(),
             "AshaStreamControlState"
         );
-        // All 22 events carry distinct names.
+        // All 23 events carry distinct names.
         let events = [
             Event::LatencyAdjusted {
                 asha_latency: 0,
@@ -288,6 +300,10 @@ mod tests {
                 mac: String::new(),
                 message: String::new(),
                 generation: 0,
+            },
+            Event::RouteProbeDegraded {
+                message: String::new(),
+                epoch: 0,
             },
         ];
         let mut names: Vec<&str> = events.iter().map(Event::name).collect();

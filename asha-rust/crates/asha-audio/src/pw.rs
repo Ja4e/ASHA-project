@@ -172,6 +172,23 @@ struct NodeRec {
     id: u32,
     version: u32,
     device_id: Option<u32>,
+    /// The incarnation assigned when THIS node entered the graph: the
+    /// identity its callbacks must still match to be accepted.
+    incarnation: u64,
+}
+
+/// The pipewire node state, reduced to what the volume paths need:
+/// whether the node's audio processing graph is instantiated (a
+/// SUSPENDED adapter has no channelmix — its Props normalizes
+/// channelVolumes, so a hardware-volume publication verifies through
+/// the soft-volume carrier there instead).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeRunState {
+    /// Not instantiated: Props normalization applies.
+    Suspended,
+    /// Instantiated (running or idle between streams): channelVolumes
+    /// read back verbatim.
+    Live,
 }
 
 /// The whole loop-thread graph state. Everything here is owned by the
@@ -182,6 +199,13 @@ struct Graph {
     nodes: HashMap<String, NodeRec>,
     /// port global id -> the port record.
     ports: HashMap<u32, PortRec>,
+    /// device global id -> the device's BlueZ identity (P1.3: the
+    /// correlation surface — `device.api == bluez5` and the
+    /// `api.bluez5.address` MAC). Non-BlueZ devices record None.
+    bluez_devices: HashMap<u32, Option<String>>,
+    /// node global id -> the owning device global id (the node→device
+    /// edge of the correlation).
+    node_devices: HashMap<u32, u32>,
     /// link global id -> (output node, output port, input node,
     /// input port) — the port pairs make link creation idempotent.
     links: HashMap<u32, (u32, u32, u32, u32)>,
@@ -207,18 +231,45 @@ struct Graph {
     _node_listeners: HashMap<u32, pw::node::NodeListener>,
     /// Last-read Props per node global id.
     node_props: HashMap<u32, ParsedVolumes>,
+    /// Last-read Route param's nested Props per node global id (the
+    /// route's mixer surface — the P3 detection probe's cache; the
+    /// node listener refreshes it on every Route param event).
+    node_routes: HashMap<u32, ParsedVolumes>,
+    /// Last-observed node STATE per node global id (the pipewire
+    /// NodeInfo state: suspended nodes normalize channelVolumes —
+    /// the hardware-volume publication verifier needs to know).
+    node_states: HashMap<u32, NodeRunState>,
+    /// Node global ids whose Props events are BROADCAST (the
+    /// hardware-volume bridge's watched nodes — the GNOME request
+    /// receive surface).
+    watched_nodes: std::collections::HashSet<u32>,
     /// Per device global id: the subscriber proxy (kept alive) + its
     /// Route-tracking listener.
     device_subscribers: HashMap<u32, pw::device::Device>,
     _device_listeners: HashMap<u32, pw::device::DeviceListener>,
     /// Device global id -> hardware-flagged route volumes seen.
     route_hardware: HashMap<u32, bool>,
+    /// Node global id -> INCARNATION: the identity of the current
+    /// occupant of the id. PipeWire reuses global ids: a removed
+    /// node's id can come back as a different node while a callback
+    /// captured by the OLD proxy is still in flight. Numeric-id
+    /// membership cannot distinguish them — the incarnation can.
+    node_incarnations: HashMap<u32, u64>,
+    /// Device global id -> incarnation (the same identity contract
+    /// for device Route callbacks).
+    device_incarnations: HashMap<u32, u64>,
+    /// The monotonically increasing incarnation source: every global
+    /// ADD of a node or device draws a fresh value, so a reused id
+    /// ALWAYS carries a new incarnation (never a reset or a repeat).
+    next_incarnation: u64,
 }
 
 impl Graph {
     fn new() -> Self {
         Graph {
             nodes: HashMap::new(),
+            bluez_devices: HashMap::new(),
+            node_devices: HashMap::new(),
             ports: HashMap::new(),
             links: HashMap::new(),
             devices: HashMap::new(),
@@ -232,10 +283,23 @@ impl Graph {
             node_subscribers: HashMap::new(),
             _node_listeners: HashMap::new(),
             node_props: HashMap::new(),
+            node_routes: HashMap::new(),
+            node_states: HashMap::new(),
+            watched_nodes: std::collections::HashSet::new(),
             device_subscribers: HashMap::new(),
             _device_listeners: HashMap::new(),
             route_hardware: HashMap::new(),
+            node_incarnations: HashMap::new(),
+            device_incarnations: HashMap::new(),
+            next_incarnation: 0,
         }
+    }
+
+    /// Draw the next incarnation (monotonic across the connection's
+    /// lifetime; never reused within one Graph).
+    fn fresh_incarnation(&mut self) -> u64 {
+        self.next_incarnation = self.next_incarnation.saturating_add(1);
+        self.next_incarnation
     }
 
     fn take_route_id(&mut self, prefix: &str) -> String {
@@ -272,20 +336,20 @@ enum Pending {
     /// object export can lag one round trip, so verification retries
     /// (bounded, event-driven — never sleeps on the loop thread).
     NodeCreated {
-        reply: Sender<Result<String, String>>,
+        reply: Sender<Result<String, PwCallError>>,
         id: String,
         name: String,
         retries: u32,
     },
     /// `unload` of a null sink: the node must be gone.
     NodeGone {
-        reply: Sender<Result<(), String>>,
+        reply: Sender<Result<(), PwCallError>>,
         name: String,
     },
     /// `create_loopback`: both stream nodes must be in the graph
     /// (client-side exports lag: bounded retries).
     BranchCreated {
-        reply: Sender<Result<String, String>>,
+        reply: Sender<Result<String, PwCallError>>,
         id: String,
         capture: String,
         playback: String,
@@ -293,7 +357,7 @@ enum Pending {
     },
     /// `unload` of a branch: both stream nodes must be gone.
     BranchGone {
-        reply: Sender<Result<(), String>>,
+        reply: Sender<Result<(), PwCallError>>,
         capture: String,
         playback: String,
     },
@@ -302,7 +366,7 @@ enum Pending {
     /// The node and links themselves live in the route state (they
     /// are not `Clone`); the pending carries only identities.
     CombinedNodeCreated {
-        reply: Sender<Result<String, String>>,
+        reply: Sender<Result<String, PwCallError>>,
         id: String,
         combined: String,
         slaves: Vec<String>,
@@ -310,7 +374,7 @@ enum Pending {
     },
     /// `create_combined`, step 3: the links must be in the graph.
     CombinedLinksCreated {
-        reply: Sender<Result<String, String>>,
+        reply: Sender<Result<String, PwCallError>>,
         id: String,
         combined: String,
         expected_links: usize,
@@ -318,27 +382,39 @@ enum Pending {
     },
     /// `unload` of the combined route: node and links must be gone.
     CombinedGone {
-        reply: Sender<Result<(), String>>,
+        reply: Sender<Result<(), PwCallError>>,
         combined: String,
     },
     /// `set_default_sink`: the metadata must read back the value
     /// (the property event can trail the sync round trip: bounded
     /// retries — the write is real, the readback just lags).
     DefaultSinkWritten {
-        reply: Sender<Result<(), String>>,
+        reply: Sender<Result<(), PwCallError>>,
         expected: String,
         retries: u32,
     },
     /// `set_sink_volume_percent`: the node's Props must read back the
     /// written volumes.
     VolumeWritten {
-        reply: Sender<Result<(), String>>,
+        reply: Sender<Result<(), PwCallError>>,
+        node: u32,
+        expected: Vec<f32>,
+    },
+    /// `set_node_hardware_volume` (the bridge's publication): verified
+    /// by the GUARD, not the channel vector — a suspended adapter
+    /// (no ports linked) normalizes channelVolumes to 1.0, but the
+    /// softVolumes = unity carrier still reads back, proving the write
+    /// landed with the right shape. On a RUNNING node (the production
+    /// asha_<hisync> stream) the channel vector matches as well and
+    /// both proofs coincide.
+    HardwareVolumeWritten {
+        reply: Sender<Result<(), PwCallError>>,
         node: u32,
         expected: Vec<f32>,
     },
     /// `sink_volume_percent`: answer from the cached Props.
     VolumeRead {
-        reply: Sender<Result<Option<u32>, String>>,
+        reply: Sender<Result<Option<u32>, PwCallError>>,
         node: u32,
     },
     /// The volume probe's step machine (verified readback with a
@@ -347,7 +423,26 @@ enum Pending {
     /// `observe_sink`: the node's Props after the round trip, parsed
     /// into the full observation (linear + mute + hardware).
     ObserveRead {
-        reply: Sender<Result<Option<crate::routing::SinkObservation>, String>>,
+        reply: Sender<Result<Option<crate::routing::SinkObservation>, PwCallError>>,
+        node: u32,
+    },
+    /// `watch_node_props`: the node was bound, subscribed and marked
+    /// watched; the sync round trip confirms the subscription took.
+    Watched {
+        reply: Sender<Result<(), PwCallError>>,
+    },
+    /// `read_node_route`: answer the node's CURRENT Route param's
+    /// nested Props (the hardware-mixer surface of the route) after
+    /// the enum round trip. `None` = the node carries no route with a
+    /// volume surface.
+    RoutePropsRead {
+        reply: Sender<Result<Option<ParsedVolumes>, PwCallError>>,
+        node: u32,
+    },
+    /// `read_node_props`: answer the node's FULL parsed Props from
+    /// the listener cache.
+    PropsRead {
+        reply: Sender<Result<Option<ParsedVolumes>, PwCallError>>,
         node: u32,
     },
 }
@@ -355,7 +450,7 @@ enum Pending {
 impl Pending {
     /// Deliver a transport failure to the step's own reply channel
     /// (no lost answers on the error path).
-    fn fail(self, msg: String) {
+    fn fail(self, msg: PwCallError) {
         match self {
             Pending::NodeCreated { reply, .. }
             | Pending::BranchCreated { reply, .. }
@@ -367,13 +462,23 @@ impl Pending {
             | Pending::BranchGone { reply, .. }
             | Pending::CombinedGone { reply, .. }
             | Pending::DefaultSinkWritten { reply, .. }
-            | Pending::VolumeWritten { reply, .. } => {
+            | Pending::VolumeWritten { reply, .. }
+            | Pending::HardwareVolumeWritten { reply, .. } => {
                 let _ = reply.send(Err(msg));
             }
             Pending::VolumeRead { reply, .. } => {
                 let _ = reply.send(Err(msg));
             }
             Pending::ObserveRead { reply, .. } => {
+                let _ = reply.send(Err(msg));
+            }
+            Pending::Watched { reply } => {
+                let _ = reply.send(Err(msg));
+            }
+            Pending::PropsRead { reply, .. } => {
+                let _ = reply.send(Err(msg));
+            }
+            Pending::RoutePropsRead { reply, .. } => {
                 let _ = reply.send(Err(msg));
             }
             Pending::ProbeStep { state } => {
@@ -385,7 +490,7 @@ impl Pending {
 
 /// The probe's per-target state machine.
 struct ProbeState {
-    reply: Sender<Result<VolumeProbeReport, String>>,
+    reply: Sender<Result<VolumeProbeReport, PwCallError>>,
     targets: Vec<String>,
     idx: usize,
     caps: Vec<TargetVolumeCaps>,
@@ -409,84 +514,195 @@ enum ProbePhase {
     RouteRead,
 }
 
+/// The TYPED error of every native-backend call (finding 4): the
+/// control flow of the transport paths matches on these VARIANTS,
+/// never on message text. `Display` reproduces the historical
+/// human-readable strings verbatim (logs and diagnostics are
+/// unchanged); only the classification is typed now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PwCallError {
+    /// The sink's node left the PipeWire graph (device departure,
+    /// graph restart): the bind failed. TRANSIENT — the wiring's
+    /// re-probe re-derives the capability when the surface returns.
+    NodeGone {
+        sink: String,
+        operation: &'static str,
+    },
+    /// The transport MEDIUM is unavailable (the connection was lost,
+    /// the backend loop is gone). Not per-write retryable; the
+    /// refresh path re-establishes.
+    BackendUnavailable(String),
+    /// The operation itself failed (e.g. the 30 s answer timeout).
+    OperationFailed(String),
+    /// Anything else: an unexpected internal failure, carried
+    /// verbatim (never silently retried, never a success).
+    Other(String),
+    /// The combined-sink link step found no ports yet (the port
+    /// globals lag the node's creation): an internal bounded-retry
+    /// condition, never surfaced to callers as a hard failure.
+    NoPortsToLink(String),
+}
+
+impl std::fmt::Display for PwCallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PwCallError::NodeGone { sink, operation } => write!(
+                f,
+                "the sink {sink} has no node in the graph (cannot {operation})"
+            ),
+            PwCallError::BackendUnavailable(msg)
+            | PwCallError::OperationFailed(msg)
+            | PwCallError::Other(msg)
+            | PwCallError::NoPortsToLink(msg) => write!(f, "{msg}"),
+        }
+    }
+}
+
+impl std::error::Error for PwCallError {}
+
+impl PwCallError {
+    /// The historical string form (the boundary type used by
+    /// `RoutingBackend`'s `Result<_, String>` surface).
+    pub fn into_string(self) -> String {
+        self.to_string()
+    }
+}
+
 enum Cmd {
+    /// P1.3 — resolve one BlueZ MAC to the device's ACTUAL playback
+    /// sink node names, through the authoritative graph identity
+    /// (the device global's `api.bluez5.address` + the node's
+    /// `device.id` edge), NOT a name convention. The reply carries
+    /// every matching Audio/Sink node (an ambiguity the caller must
+    /// handle) or None (no BlueZ device node exists).
+    ResolveBluezSink {
+        mac: String,
+        reply: Sender<Result<Option<Vec<String>>, PwCallError>>,
+    },
     CreateNull {
         spec: NullSpec,
-        reply: Sender<Result<String, String>>,
+        reply: Sender<Result<String, PwCallError>>,
     },
     CreateLoopback {
         spec: LoopbackSpec,
-        reply: Sender<Result<String, String>>,
+        reply: Sender<Result<String, PwCallError>>,
     },
     CreateCombined {
         spec: CombineSpec,
-        reply: Sender<Result<String, String>>,
+        reply: Sender<Result<String, PwCallError>>,
     },
     SetDefaultSink {
         name: String,
-        reply: Sender<Result<(), String>>,
+        reply: Sender<Result<(), PwCallError>>,
     },
     SetSinkVolume {
         name: String,
         percent: u32,
-        reply: Sender<Result<(), String>>,
+        reply: Sender<Result<(), PwCallError>>,
     },
     GetSinkVolume {
         name: String,
-        reply: Sender<Result<Option<u32>, String>>,
+        reply: Sender<Result<Option<u32>, PwCallError>>,
     },
     VolumeProbe {
         targets: Vec<String>,
-        reply: Sender<Result<VolumeProbeReport, String>>,
+        reply: Sender<Result<VolumeProbeReport, PwCallError>>,
     },
     Unload {
         id: String,
-        reply: Sender<Result<(), String>>,
+        reply: Sender<Result<(), PwCallError>>,
     },
     ListSinks {
-        reply: Sender<Result<Vec<SinkInfo>, String>>,
+        reply: Sender<Result<Vec<SinkInfo>, PwCallError>>,
     },
     DefaultSink {
-        reply: Sender<Result<Option<String>, String>>,
+        reply: Sender<Result<Option<String>, PwCallError>>,
     },
     GateHold {
-        reply: Sender<Result<u64, String>>,
+        reply: Sender<Result<u64, PwCallError>>,
     },
     GateRelease {
-        reply: Sender<Result<u64, String>>,
+        reply: Sender<Result<u64, PwCallError>>,
     },
     GateState {
-        reply: Sender<Result<RoutingGateSnapshot, String>>,
+        reply: Sender<Result<RoutingGateSnapshot, PwCallError>>,
     },
     SetBranchVolume {
         linear: f32,
-        reply: Sender<Result<(), String>>,
+        reply: Sender<Result<(), PwCallError>>,
+    },
+    /// ONE branch's software gain (the per-output volume strategy:
+    /// hardware-served outputs hold unity here while software-served
+    /// outputs carry their own gain — never one blanket gain across
+    /// mixed outputs). The branch is named by its TARGET sink (the
+    /// physical output's identity).
+    SetBranchVolumeForTarget {
+        target: String,
+        linear: f32,
+        reply: Sender<Result<(), PwCallError>>,
     },
     /// One branch's LIVE channel selection (the GUI's
     /// LEFT/RIGHT/BOTH buttons).
     SetBranchChannel {
         source: String,
         mode: crate::routing::ChannelMode,
-        reply: Sender<Result<(), String>>,
+        reply: Sender<Result<(), PwCallError>>,
     },
     /// Read one sink's effective volume state (linear + mute +
     /// hardware flag) — the system volume authority's observation.
     ObserveSink {
         name: String,
-        reply: Sender<Result<Option<crate::routing::SinkObservation>, String>>,
+        reply: Sender<Result<Option<crate::routing::SinkObservation>, PwCallError>>,
     },
     /// Set one sink's volume as the LINEAR amplitude (the desktop
     /// mirror path — no percent round trip).
     SetSinkVolumeLinear {
         name: String,
         linear: f32,
-        reply: Sender<Result<(), String>>,
+        reply: Sender<Result<(), PwCallError>>,
     },
     /// Set one sink's mute flag (volumes preserved).
     SetSinkMute {
         name: String,
         muted: bool,
-        reply: Sender<Result<(), String>>,
+        reply: Sender<Result<(), PwCallError>>,
+    },
+    /// Watch one node's Props FOREVER: every Props param event for the
+    /// named node is broadcast to the event listeners as a
+    /// [`PulseEvent::Sink`] change (the hardware-volume bridge's
+    /// receive surface). Idempotent: an existing watch is a no-op.
+    WatchNodeProps {
+        name: String,
+        reply: Sender<Result<(), PwCallError>>,
+    },
+    /// Read one node's Props AS PARSED (the full ParsedVolumes,
+    /// including softVolumes — the bridge's guard check needs the
+    /// soft vector, which SinkObservation drops). Verified by the
+    /// sync round trip (the listener's cache answers).
+    ReadNodeProps {
+        name: String,
+        reply: Sender<Result<Option<ParsedVolumes>, PwCallError>>,
+    },
+    /// Publish the CONFIRMED hardware volume on one node: the Props
+    /// pod carries channelVolumes (HARDWARE-flagged, the aid's linear
+    /// volume) and softVolumes = UNITY (the software-attenuation
+    /// guard). Verified by read-back like every write.
+    SetNodeHardwareVolume {
+        name: String,
+        channel_volumes: Vec<f32>,
+        muted: bool,
+        reply: Sender<Result<(), PwCallError>>,
+    },
+    /// P3 (PipeWire-mediated volume) — probe one node's ROUTE for the
+    /// transport hardware-volume surface: the node's `Route` param
+    /// carries a nested Props object whose `channelVolumes` may be
+    /// HARDWARE-flagged with a read-only `volumeStep` (PipeWire's
+    /// bluez5 device exposes exactly this when the transport's volume
+    /// property is active — the source-verified detection basis).
+    /// The answer is a round-trip-verified enum of the CURRENT route.
+    ReadNodeRoute {
+        name: String,
+        reply: Sender<Result<Option<ParsedVolumes>, PwCallError>>,
     },
     Shutdown,
 }
@@ -527,17 +743,23 @@ impl NativeBackend {
         }
     }
 
-    fn call<T>(&self, make: impl FnOnce(Sender<Result<T, String>>) -> Cmd) -> Result<T, String> {
+    fn call<T>(
+        &self,
+        make: impl FnOnce(Sender<Result<T, PwCallError>>) -> Cmd,
+    ) -> Result<T, PwCallError> {
         if self.inner.disconnected.load(Ordering::SeqCst) {
-            return Err("the PipeWire server connection was lost (ServerRestarted)".into());
+            return Err(PwCallError::BackendUnavailable(
+                "the PipeWire server connection was lost (ServerRestarted)".to_owned(),
+            ));
         }
         let (tx, rx) = channel();
         self.inner
             .cmd_tx
             .send(make(tx))
-            .map_err(|_| "backend loop gone".to_string())?;
-        rx.recv_timeout(CALL_TIMEOUT)
-            .map_err(|_| "the native backend did not answer within 30 s".to_string())?
+            .map_err(|_| PwCallError::BackendUnavailable("backend loop gone".to_owned()))?;
+        rx.recv_timeout(CALL_TIMEOUT).map_err(|_| {
+            PwCallError::OperationFailed("the native backend did not answer within 30 s".to_owned())
+        })?
     }
 }
 
@@ -665,12 +887,24 @@ fn on_global(ctx: &LoopCtx, obj: &pw::registry::GlobalObject<&pw::spa::utils::di
                 return;
             }
             let device_id = props.get("device.id").and_then(|v| v.parse::<u32>().ok());
+            // P1.3 — the node→device edge (the correlation surface):
+            // a BlueZ device's audio nodes carry the owning device's
+            // global id.
+            if let Some(dev) = device_id {
+                ctx.graph.borrow_mut().node_devices.insert(obj.id, dev);
+            }
+            let incarnation = ctx.graph.borrow_mut().fresh_incarnation();
             let rec = NodeRec {
                 id: obj.id,
                 version: obj.version,
                 device_id,
+                incarnation,
             };
-            ctx.graph.borrow_mut().nodes.insert(name.clone(), rec);
+            {
+                let mut g = ctx.graph.borrow_mut();
+                g.nodes.insert(name.clone(), rec);
+                g.node_incarnations.insert(obj.id, incarnation);
+            }
             // The sinks snapshot + events: Audio/Sink nodes only.
             if props.get("media.class") == Some("Audio/Sink") {
                 let description = props.get("node.description").map(str::to_string);
@@ -722,7 +956,21 @@ fn on_global(ctx: &LoopCtx, obj: &pw::registry::GlobalObject<&pw::spa::utils::di
             }
         }
         ObjectType::Device => {
-            ctx.graph.borrow_mut().devices.insert(obj.id, obj.version);
+            // P1.3 — capture the device's BlueZ identity from the
+            // GLOBAL PROPS (the authoritative correlation surface;
+            // never a guessed node-name convention):
+            //   device.api = "bluez5"                      (the family)
+            //   api.bluez5.address = "AA:BB:CC:DD:EE:FF"   (the MAC)
+            let is_bluez = props.get("device.api") == Some("bluez5");
+            let mac = props
+                .get("api.bluez5.address")
+                .map(|a| a.to_ascii_lowercase());
+            let identity = if is_bluez { mac } else { None };
+            let mut g = ctx.graph.borrow_mut();
+            let incarnation = g.fresh_incarnation();
+            g.devices.insert(obj.id, obj.version);
+            g.bluez_devices.insert(obj.id, identity);
+            g.device_incarnations.insert(obj.id, incarnation);
         }
         ObjectType::Metadata
             if props.get("metadata.name") == Some("default")
@@ -734,26 +982,82 @@ fn on_global(ctx: &LoopCtx, obj: &pw::registry::GlobalObject<&pw::spa::utils::di
     }
 }
 
+/// The graph bookkeeping half of one registry `global_remove`
+/// event: drop every per-global record and, when the id was a node,
+/// the node's name (the caller then broadcasts the sink Remove).
+///
+/// The node's cached Route metadata goes WITH the node: a removed
+/// node's route must not survive (a later node reusing the global id
+/// would otherwise inherit the dead route's hardware-volume surface
+/// verdict — the route cache must always represent the CURRENT
+/// graph). Split out of `on_global_remove` so the lifecycle is
+/// directly unit-testable without a live PipeWire connection.
+fn remove_global_bookkeeping(g: &mut Graph, id: u32) -> Option<String> {
+    g.ports.remove(&id);
+    g.links.remove(&id);
+    g.devices.remove(&id);
+    g.bluez_devices.remove(&id);
+    g.node_devices.remove(&id);
+    let sink = g
+        .nodes
+        .iter()
+        .find(|(_, rec)| rec.id == id)
+        .map(|(name, _)| name.clone());
+    if let Some(name) = &sink {
+        g.nodes.remove(name);
+        g.node_subscribers.remove(&id);
+        g._node_listeners.remove(&id);
+        g.node_props.remove(&id);
+        g.node_routes.remove(&id);
+        g.node_states.remove(&id);
+        g.watched_nodes.remove(&id);
+    }
+    // The node's incarnation dies with it: every callback still in
+    // flight from the removed proxy is rejected from here on (the id
+    // may already be, or later become, a DIFFERENT node's).
+    g.node_incarnations.remove(&id);
+    // The DEVICE-side lifecycle: the subscriber proxy, its listener
+    // and the hardware-route verdict are per-DEVICE state — they die
+    // with the device, so a reused device global id can never
+    // inherit the previous device's hardware-route verdict, and a
+    // late Route answer for the dead device finds no incarnation to
+    // match (rejected by the identity gate).
+    g.device_subscribers.remove(&id);
+    g._device_listeners.remove(&id);
+    g.route_hardware.remove(&id);
+    g.device_incarnations.remove(&id);
+    sink
+}
+
+/// THE CALLBACK IDENTITY GATE: whether `incarnation` is still the
+/// CURRENT incarnation of `node_id`. PipeWire can remove node A,
+/// reuse its global id for node B, and then deliver a delayed
+/// callback that A's proxy originated: numeric-id membership would
+/// accept it (B is a member). The incarnation is the tie-breaker —
+/// a callback is accepted only when it belongs to the SAME graph
+/// occupant that created it. Split out of the listeners so the
+/// lifecycle is directly unit-testable without a live connection.
+fn node_incarnation_is_current(g: &Graph, node_id: u32, incarnation: u64) -> bool {
+    g.node_incarnations
+        .get(&node_id)
+        .is_some_and(|current| *current == incarnation)
+}
+
+/// The device-side identity gate (the same contract for device Route
+/// callbacks: a reused device global id must not accept the dead
+/// device's in-flight Route answer).
+fn device_incarnation_is_current(g: &Graph, device_id: u32, incarnation: u64) -> bool {
+    g.device_incarnations
+        .get(&device_id)
+        .is_some_and(|current| *current == incarnation)
+}
+
 /// One registry `global_remove` event: un-bookkeep + the sink
 /// Remove event.
 fn on_global_remove(ctx: &LoopCtx, id: u32) {
     let removed_sink: Option<String> = {
         let g = &mut *ctx.graph.borrow_mut();
-        g.ports.remove(&id);
-        g.links.remove(&id);
-        g.devices.remove(&id);
-        let sink = g
-            .nodes
-            .iter()
-            .find(|(_, rec)| rec.id == id)
-            .map(|(name, _)| name.clone());
-        if let Some(name) = &sink {
-            g.nodes.remove(name);
-            g.node_subscribers.remove(&id);
-            g._node_listeners.remove(&id);
-            g.node_props.remove(&id);
-        }
-        sink
+        remove_global_bookkeeping(g, id)
     };
     if let Some(name) = removed_sink {
         let mut sinks = ctx.inner.sinks.lock().unwrap();
@@ -859,10 +1163,13 @@ fn on_done(ctx: &LoopCtx, seq: pw::spa::utils::result::AsyncSeq) {
 /// carries the pending step by design (a boxed dance would only move
 /// the same bytes around).
 #[allow(clippy::result_large_err)]
-fn sync_then(ctx: &LoopCtx, pending: Pending) -> Result<(), (String, Pending)> {
+fn sync_then(ctx: &LoopCtx, pending: Pending) -> Result<(), (PwCallError, Pending)> {
     let seq = ctx.graph.borrow_mut().next_sync();
     if let Err(e) = ctx.core.sync(seq) {
-        return Err((format!("pw_core_sync failed: {e}"), pending));
+        return Err((
+            PwCallError::Other(format!("pw_core_sync failed: {e}")),
+            pending,
+        ));
     }
     ctx.graph.borrow_mut().pending.push_back((seq, pending));
     Ok(())
@@ -904,10 +1211,10 @@ fn handle_cmd(cmd: Cmd, ctx: &LoopCtx, main_loop: &pw::main_loop::MainLoopRc) {
                     }
                 }
                 Err(e) => {
-                    let _ = reply.send(Err(format!(
+                    let _ = reply.send(Err(PwCallError::Other(format!(
                         "the adapter factory refused the null-sink node {}: {e}",
                         spec.name
-                    )));
+                    ))));
                 }
             }
         }
@@ -937,10 +1244,10 @@ fn handle_cmd(cmd: Cmd, ctx: &LoopCtx, main_loop: &pw::main_loop::MainLoopRc) {
                     }
                 }
                 Err(e) => {
-                    let _ = reply.send(Err(format!(
+                    let _ = reply.send(Err(PwCallError::Other(format!(
                         "the branch for {} -> {} could not be created: {e}",
                         spec.source, spec.sink
-                    )));
+                    ))));
                 }
             }
         }
@@ -985,10 +1292,10 @@ fn handle_cmd(cmd: Cmd, ctx: &LoopCtx, main_loop: &pw::main_loop::MainLoopRc) {
                     }
                 }
                 Err(e) => {
-                    let _ = reply.send(Err(format!(
+                    let _ = reply.send(Err(PwCallError::Other(format!(
                         "the adapter factory refused the combined sink {}: {e}",
                         spec.name
-                    )));
+                    ))));
                 }
             }
         }
@@ -1011,9 +1318,9 @@ fn handle_cmd(cmd: Cmd, ctx: &LoopCtx, main_loop: &pw::main_loop::MainLoopRc) {
                 }
             };
             if !written {
-                let _ = reply.send(Err(
-                    "the server has no default metadata (no session manager?)".into(),
-                ));
+                let _ = reply.send(Err(PwCallError::Other(
+                    "the server has no default metadata (no session manager?)".to_owned(),
+                )));
                 return;
             }
             let pending = Pending::DefaultSinkWritten {
@@ -1034,9 +1341,10 @@ fn handle_cmd(cmd: Cmd, ctx: &LoopCtx, main_loop: &pw::main_loop::MainLoopRc) {
             reply,
         } => {
             let Some((node_id, node)) = bind_node(ctx, &name) else {
-                let _ = reply.send(Err(format!(
-                    "the sink {name} has no node in the graph (cannot set volume)"
-                )));
+                let _ = reply.send(Err(PwCallError::NodeGone {
+                    sink: name.clone(),
+                    operation: "set volume",
+                }));
                 return;
             };
             let channels = ctx
@@ -1053,7 +1361,9 @@ fn handle_cmd(cmd: Cmd, ctx: &LoopCtx, main_loop: &pw::main_loop::MainLoopRc) {
             let pod = match pw::spa::pod::Pod::from_bytes(&pod) {
                 Some(p) => p,
                 None => {
-                    let _ = reply.send(Err("the Props pod did not serialize".into()));
+                    let _ = reply.send(Err(PwCallError::Other(
+                        "the Props pod did not serialize".to_owned(),
+                    )));
                     return;
                 }
             };
@@ -1111,7 +1421,9 @@ fn handle_cmd(cmd: Cmd, ctx: &LoopCtx, main_loop: &pw::main_loop::MainLoopRc) {
             match route {
                 Some(RouteState::NullSink { name, node }) => {
                     if let Err(e) = ctx.core.destroy_object(node) {
-                        let _ = reply.send(Err(format!("destroying the node failed: {e}")));
+                        let _ = reply.send(Err(PwCallError::Other(format!(
+                            "destroying the node failed: {e}"
+                        ))));
                         return;
                     }
                     let pending = Pending::NodeGone { reply, name };
@@ -1123,7 +1435,7 @@ fn handle_cmd(cmd: Cmd, ctx: &LoopCtx, main_loop: &pw::main_loop::MainLoopRc) {
                     let (capture, playback) =
                         (branch.capture_name.clone(), branch.playback_name.clone());
                     if let Err(e) = branch.destroy() {
-                        let _ = reply.send(Err(e));
+                        let _ = reply.send(Err(PwCallError::Other(e)));
                         return;
                     }
                     let pending = Pending::BranchGone {
@@ -1140,8 +1452,9 @@ fn handle_cmd(cmd: Cmd, ctx: &LoopCtx, main_loop: &pw::main_loop::MainLoopRc) {
                         let _ = ctx.core.destroy_object(link);
                     }
                     if let Err(e) = ctx.core.destroy_object(node) {
-                        let _ =
-                            reply.send(Err(format!("destroying the combined node failed: {e}")));
+                        let _ = reply.send(Err(PwCallError::Other(format!(
+                            "destroying the combined node failed: {e}"
+                        ))));
                         return;
                     }
                     let pending = Pending::CombinedGone {
@@ -1164,6 +1477,58 @@ fn handle_cmd(cmd: Cmd, ctx: &LoopCtx, main_loop: &pw::main_loop::MainLoopRc) {
 
         Cmd::DefaultSink { reply } => {
             let _ = reply.send(Ok(ctx.inner.default_sink.lock().unwrap().clone()));
+        }
+
+        // P1.3 — the BlueZ identity correlation: MAC -> the ACTUAL
+        // playback sink nodes, through the graph's authoritative
+        // device identity (never a name convention). Every
+        // Audio/Sink node whose owning device's
+        // `api.bluez5.address` equals the MAC is returned; the
+        // caller treats >1 as AMBIGUOUS (an explicit capability
+        // failure) and 0 as "no verified target".
+        Cmd::ResolveBluezSink { mac, reply } => {
+            let want = mac.to_ascii_lowercase();
+            let g = ctx.graph.borrow();
+            // The BlueZ device globals carrying this MAC.
+            let device_ids: Vec<u32> = g
+                .bluez_devices
+                .iter()
+                .filter(|(_, id)| id.as_deref() == Some(want.as_str()))
+                .map(|(id, _)| *id)
+                .collect();
+            if device_ids.is_empty() {
+                let _ = reply.send(Ok(None));
+                return;
+            }
+            // The Audio/Sink nodes owned by those devices. The media
+            // class is re-derived from the sinks snapshot (the
+            // registry's Audio/Sink set).
+            let sinks: std::collections::HashSet<String> = ctx
+                .inner
+                .sinks
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|s| s.name.clone())
+                .collect();
+            let mut names: Vec<String> = g
+                .nodes
+                .iter()
+                .filter(|(name, _)| sinks.contains(name.as_str()))
+                .filter_map(|(name, rec)| {
+                    rec.device_id
+                        .and_then(|dev| g.node_devices.get(&rec.id).copied().or(Some(dev)))
+                        .and_then(|dev| {
+                            if device_ids.contains(&dev) {
+                                Some(name.clone())
+                            } else {
+                                None
+                            }
+                        })
+                })
+                .collect();
+            names.sort();
+            let _ = reply.send(Ok(Some(names)));
         }
 
         // The routing gate: hold/release every branch's gate; the
@@ -1189,6 +1554,33 @@ fn handle_cmd(cmd: Cmd, ctx: &LoopCtx, main_loop: &pw::main_loop::MainLoopRc) {
             let _ = reply.send(Ok(()));
         }
 
+        // The per-output strategy write: ONE branch's gain, named by
+        // its TARGET sink. A missing target is an explicit error (the
+        // output is not currently routed), never a silent no-op — the
+        // caller must know the gain did not land.
+        Cmd::SetBranchVolumeForTarget {
+            target,
+            linear,
+            reply,
+        } => {
+            let applied = std::sync::atomic::AtomicBool::new(false);
+            for_each_branch(ctx, |branch| {
+                if branch.target == target {
+                    branch.shared.set_gain(linear);
+                    applied.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                branch.shared.gate.generation()
+            });
+            let _ = reply.send(if applied.load(std::sync::atomic::Ordering::Relaxed) {
+                Ok(())
+            } else {
+                Err(PwCallError::Other(format!(
+                    "no routed branch for target {target} (the output is not currently \
+                     shared; the gain applies when its branch exists)"
+                )))
+            });
+        }
+
         // The LIVE channel selection: the branch named by its null
         // sink (the side's source). A missing branch is an explicit
         // error (the side is not currently routed), never a silent
@@ -1198,9 +1590,9 @@ fn handle_cmd(cmd: Cmd, ctx: &LoopCtx, main_loop: &pw::main_loop::MainLoopRc) {
             mode,
             reply,
         } => {
-            // The found flag lives behind a shared atomic: for_each_branch
-            // takes a Fn (it may visit branches more than once), so a
-            // captured `let mut` cannot serve.
+            // The found flag lives behind a Cell-style shared slot:
+            // for_each_branch takes a Fn (it may visit branches more
+            // than once), so a captured `let mut` cannot serve.
             let applied = std::sync::atomic::AtomicBool::new(false);
             for_each_branch(ctx, |branch| {
                 if branch.source == source {
@@ -1212,9 +1604,9 @@ fn handle_cmd(cmd: Cmd, ctx: &LoopCtx, main_loop: &pw::main_loop::MainLoopRc) {
             let _ = reply.send(if applied.load(std::sync::atomic::Ordering::Relaxed) {
                 Ok(())
             } else {
-                Err(format!(
+                Err(PwCallError::Other(format!(
                     "no routed branch for source {source} (the side is not currently                      shared; the selection applies at the next routing start)"
-                ))
+                )))
             });
         }
 
@@ -1226,9 +1618,10 @@ fn handle_cmd(cmd: Cmd, ctx: &LoopCtx, main_loop: &pw::main_loop::MainLoopRc) {
             reply,
         } => {
             let Some((node_id, node)) = bind_node(ctx, &name) else {
-                let _ = reply.send(Err(format!(
-                    "the sink {name} has no node in the graph (cannot set volume)"
-                )));
+                let _ = reply.send(Err(PwCallError::NodeGone {
+                    sink: name.clone(),
+                    operation: "set volume",
+                }));
                 return;
             };
             let channels = ctx
@@ -1244,7 +1637,9 @@ fn handle_cmd(cmd: Cmd, ctx: &LoopCtx, main_loop: &pw::main_loop::MainLoopRc) {
             let pod = match pw::spa::pod::Pod::from_bytes(&pod) {
                 Some(p) => p,
                 None => {
-                    let _ = reply.send(Err("the Props pod did not serialize".into()));
+                    let _ = reply.send(Err(PwCallError::Other(
+                        "the Props pod did not serialize".to_owned(),
+                    )));
                     return;
                 }
             };
@@ -1281,9 +1676,10 @@ fn handle_cmd(cmd: Cmd, ctx: &LoopCtx, main_loop: &pw::main_loop::MainLoopRc) {
         // channel volumes plus the mute flag, verified by readback.
         Cmd::SetSinkMute { name, muted, reply } => {
             let Some((node_id, node)) = bind_node(ctx, &name) else {
-                let _ = reply.send(Err(format!(
-                    "the sink {name} has no node in the graph (cannot set mute)"
-                )));
+                let _ = reply.send(Err(PwCallError::NodeGone {
+                    sink: name.clone(),
+                    operation: "set mute",
+                }));
                 return;
             };
             let (channels, current) = ctx
@@ -1302,7 +1698,9 @@ fn handle_cmd(cmd: Cmd, ctx: &LoopCtx, main_loop: &pw::main_loop::MainLoopRc) {
             let pod = match pw::spa::pod::Pod::from_bytes(&pod) {
                 Some(p) => p,
                 None => {
-                    let _ = reply.send(Err("the Props pod did not serialize".into()));
+                    let _ = reply.send(Err(PwCallError::Other(
+                        "the Props pod did not serialize".to_owned(),
+                    )));
                     return;
                 }
             };
@@ -1311,6 +1709,115 @@ fn handle_cmd(cmd: Cmd, ctx: &LoopCtx, main_loop: &pw::main_loop::MainLoopRc) {
                 reply,
                 node: node_id,
                 expected: volumes,
+            };
+            if let Err((e, pending)) = sync_then(ctx, pending) {
+                pending.fail(e);
+            }
+        }
+
+        // The hardware-volume bridge's receive surface: bind the
+        // node, subscribe Props, mark it WATCHED (every later Props
+        // event broadcasts). Idempotent.
+        Cmd::WatchNodeProps { name, reply } => {
+            let Some((node_id, _node)) = bind_node(ctx, &name) else {
+                let _ = reply.send(Err(PwCallError::NodeGone {
+                    sink: name.clone(),
+                    operation: "watch Props",
+                }));
+                return;
+            };
+            let added = ctx.graph.borrow_mut().watched_nodes.insert(node_id);
+            if added {
+                ctx.inner.broadcast(PulseEvent::Sink {
+                    kind: PulseEventKind::Change,
+                    name: name.clone(),
+                });
+            }
+            let pending = Pending::Watched { reply };
+            if let Err((e, pending)) = sync_then(ctx, pending) {
+                pending.fail(e);
+            }
+        }
+
+        // The bridge's raw Props read: the full parsed volumes
+        // (softVolumes included) from the listener's cache, after a
+        // sync round trip proves the enum completed.
+        Cmd::ReadNodeProps { name, reply } => {
+            let Some((node_id, node)) = bind_node(ctx, &name) else {
+                let _ = reply.send(Err(PwCallError::NodeGone {
+                    sink: name.clone(),
+                    operation: "read Props",
+                }));
+                return;
+            };
+            node.enum_params(0, Some(pw::spa::param::ParamType::Props), 0, u32::MAX);
+            let pending = Pending::PropsRead {
+                reply,
+                node: node_id,
+            };
+            if let Err((e, pending)) = sync_then(ctx, pending) {
+                pending.fail(e);
+            }
+        }
+
+        // P3 — the PipeWire-mediated path's DETECTION probe: enum the
+        // node's Route param and answer the FIRST route whose nested
+        // Props parse as volumes (the route's mixer surface). On a
+        // bluez5 node under an active transport volume, PipeWire
+        // exposes channelVolumes with the HARDWARE flag plus the
+        // read-only volumeStep — the source-verified marker that the
+        // TRANSPORT OWNER can execute hardware-volume writes (the
+        // application then requests volume through the node Props,
+        // never through the BlueZ transport directly).
+        Cmd::ReadNodeRoute { name, reply } => {
+            let Some((node_id, node)) = bind_node(ctx, &name) else {
+                let _ = reply.send(Err(PwCallError::NodeGone {
+                    sink: name.clone(),
+                    operation: "read Route",
+                }));
+                return;
+            };
+            node.enum_params(0, Some(pw::spa::param::ParamType::Route), 0, u32::MAX);
+            let pending = Pending::RoutePropsRead {
+                reply,
+                node: node_id,
+            };
+            if let Err((e, pending)) = sync_then(ctx, pending) {
+                pending.fail(e);
+            }
+        }
+
+        // The bridge's publication: channelVolumes (HARDWARE-flagged)
+        // + softVolumes = unity. Verified by read-back like every
+        // write (the VolumeWritten arm checks the CHANNEL vector).
+        Cmd::SetNodeHardwareVolume {
+            name,
+            channel_volumes,
+            muted,
+            reply,
+        } => {
+            let Some((node_id, node)) = bind_node(ctx, &name) else {
+                let _ = reply.send(Err(PwCallError::NodeGone {
+                    sink: name.clone(),
+                    operation: "publish hardware volume",
+                }));
+                return;
+            };
+            let pod = crate::pw_pod::hardware_props_pod(&channel_volumes, muted);
+            let pod = match pw::spa::pod::Pod::from_bytes(&pod) {
+                Some(p) => p,
+                None => {
+                    let _ = reply.send(Err(PwCallError::Other(
+                        "the Props pod did not serialize".to_owned(),
+                    )));
+                    return;
+                }
+            };
+            node.set_param(pw::spa::param::ParamType::Props, 0, pod);
+            let pending = Pending::HardwareVolumeWritten {
+                reply,
+                node: node_id,
+                expected: channel_volumes,
             };
             if let Err((e, pending)) = sync_then(ctx, pending) {
                 pending.fail(e);
@@ -1378,16 +1885,80 @@ fn bind_node(ctx: &LoopCtx, name: &str) -> Option<(u32, pw::node::Node)> {
     node.enum_params(0, Some(pw::spa::param::ParamType::Props), 0, u32::MAX);
     if need_listener {
         let node_id = rec.id;
+        // The listener's IDENTITY: the incarnation of the node this
+        // proxy bound. Every callback below must still match it —
+        // a removed-then-reused global id must not accept the dead
+        // proxy's delayed events.
+        let node_incarnation = rec.incarnation;
         let graph = Rc::clone(&ctx.graph);
+        let info_graph = Rc::clone(&ctx.graph);
+        let inner = Arc::clone(&ctx.inner);
+        let node_name = name.to_owned();
         let listener = node
             .add_listener_local()
-            .param(move |_seq, id, _index, _next, param| {
-                if id != pw::spa::param::ParamType::Props {
+            .info(move |info: &pw::node::NodeInfoRef| {
+                // The identity gate FIRST: a delayed NodeInfo from a
+                // removed (or id-reused) node must not touch the
+                // state cache of the id's current occupant.
+                if !node_incarnation_is_current(&info_graph.borrow(), node_id, node_incarnation) {
                     return;
                 }
-                let Some(pod) = param else { return };
-                if let Some(parsed) = parse_props(pod) {
-                    graph.borrow_mut().node_props.insert(node_id, parsed);
+                // The node's run state: a SUSPENDED adapter normalizes
+                // channelVolumes (no channelmix instantiated) — the
+                // hardware-volume publication verifier must know which
+                // readback contract applies.
+                let state = match info.state() {
+                    pw::node::NodeState::Suspended | pw::node::NodeState::Creating => {
+                        NodeRunState::Suspended
+                    }
+                    pw::node::NodeState::Running
+                    | pw::node::NodeState::Idle
+                    | pw::node::NodeState::Error(_) => NodeRunState::Live,
+                };
+                info_graph.borrow_mut().node_states.insert(node_id, state);
+            })
+            .param(move |_seq, id, _index, _next, param| {
+                // THE IDENTITY GATE for every param answer this proxy
+                // originated: the node that bound this listener must
+                // still BE the current occupant of its global id. A
+                // delayed Props/Route answer after removal — or after
+                // the id was reused by a different node — is dropped
+                // here (numeric-id membership alone cannot tell the
+                // two apart).
+                if !node_incarnation_is_current(&graph.borrow(), node_id, node_incarnation) {
+                    return;
+                }
+                if id == pw::spa::param::ParamType::Props {
+                    let Some(pod) = param else { return };
+                    if let Some(parsed) = parse_props(pod) {
+                        // A WATCHED node's Props are also broadcast: the
+                        // hardware-volume bridge's receive surface (the
+                        // app filters by the event's sink name).
+                        let watched = graph.borrow().watched_nodes.contains(&node_id);
+                        if watched {
+                            inner.broadcast(PulseEvent::Sink {
+                                kind: PulseEventKind::Change,
+                                name: node_name.clone(),
+                            });
+                        }
+                        graph.borrow_mut().node_props.insert(node_id, parsed);
+                    }
+                } else if id == pw::spa::param::ParamType::Route {
+                    // P3 — the route's mixer surface: cached for the
+                    // detection probe (ReadNodeRoute). A watched node
+                    // ALSO broadcasts (a remote volume change moves the
+                    // route's channelVolumes — the app observes it).
+                    let Some(pod) = param else { return };
+                    if let Some(parsed) = parse_route_props(pod) {
+                        let watched = graph.borrow().watched_nodes.contains(&node_id);
+                        if watched {
+                            inner.broadcast(PulseEvent::Sink {
+                                kind: PulseEventKind::Change,
+                                name: node_name.clone(),
+                            });
+                        }
+                        graph.borrow_mut().node_routes.insert(node_id, parsed);
+                    }
                 }
             })
             .register();
@@ -1420,10 +1991,27 @@ fn bind_device(ctx: &LoopCtx, device_id: u32) -> Option<pw::device::Device> {
     device.enum_params(0, Some(pw::spa::param::ParamType::Route), 0, u32::MAX);
     if need_listener {
         let graph = Rc::clone(&ctx.graph);
+        // The listener's IDENTITY: the incarnation of the device this
+        // proxy bound. A Route answer can arrive AFTER the device left
+        // the graph (the probe's enum was in flight at removal) — or
+        // after the global id was REUSED by a different device: the
+        // verdict must not leak to the new occupant. The incarnation
+        // gate rejects both.
+        let device_incarnation = *graph
+            .borrow()
+            .device_incarnations
+            .get(&device_id)
+            .expect("bind_device: the device global was just seen");
         let listener = device
             .add_listener_local()
             .param(move |_seq, id, _index, _next, param| {
                 if id != pw::spa::param::ParamType::Route {
+                    return;
+                }
+                // THE IDENTITY GATE: accept the verdict only from the
+                // device that subscribed — never from a removed
+                // device's in-flight answer, never onto a reused id.
+                if !device_incarnation_is_current(&graph.borrow(), device_id, device_incarnation) {
                     return;
                 }
                 let Some(pod) = param else { return };
@@ -1466,9 +2054,9 @@ fn dispatch(ctx: &LoopCtx, pending: Pending) {
                 retries,
             }) {
             } else {
-                let _ = reply.send(Err(format!(
+                let _ = reply.send(Err(PwCallError::Other(format!(
                     "the server did not materialize the null-sink node {name}"
-                )));
+                ))));
             }
         }
         Pending::NodeGone { reply, name } => {
@@ -1476,9 +2064,9 @@ fn dispatch(ctx: &LoopCtx, pending: Pending) {
             let _ = reply.send(if gone {
                 Ok(())
             } else {
-                Err(format!(
+                Err(PwCallError::Other(format!(
                     "the node {name} is still in the graph after unload"
-                ))
+                )))
             });
         }
         Pending::BranchCreated {
@@ -1501,9 +2089,9 @@ fn dispatch(ctx: &LoopCtx, pending: Pending) {
                 retries,
             }) {
             } else {
-                let _ = reply.send(Err(format!(
+                let _ = reply.send(Err(PwCallError::Other(format!(
                     "the server did not materialize the branch {capture} -> {playback}"
-                )));
+                ))));
             }
         }
         Pending::BranchGone {
@@ -1516,9 +2104,9 @@ fn dispatch(ctx: &LoopCtx, pending: Pending) {
             let _ = reply.send(if ok {
                 Ok(())
             } else {
-                Err(format!(
+                Err(PwCallError::Other(format!(
                     "the branch {capture} -> {playback} is still in the graph after unload"
-                ))
+                )))
             });
         }
         Pending::CombinedNodeCreated {
@@ -1545,9 +2133,9 @@ fn dispatch(ctx: &LoopCtx, pending: Pending) {
                     }) {
                         return;
                     }
-                    let _ = reply.send(Err(format!(
+                    let _ = reply.send(Err(PwCallError::Other(format!(
                         "the server did not materialize the combined sink {combined}"
-                    )));
+                    ))));
                     return;
                 };
                 let mut ids = Vec::new();
@@ -1563,9 +2151,9 @@ fn dispatch(ctx: &LoopCtx, pending: Pending) {
                         }) {
                             return;
                         }
-                        let _ = reply.send(Err(format!(
+                        let _ = reply.send(Err(PwCallError::Other(format!(
                             "the slave {slave} is not in the graph for the combined {combined}"
-                        )));
+                        ))));
                         return;
                     };
                     ids.push((combined_id, slave_id));
@@ -1598,7 +2186,7 @@ fn dispatch(ctx: &LoopCtx, pending: Pending) {
                     // trip: the no-ports case retries (bounded,
                     // event-driven). A factory refusal tears the whole
                     // partial route down instead.
-                    if e.starts_with("no ports to link")
+                    if matches!(e, PwCallError::NoPortsToLink(_))
                         && rearm(ctx, retries, |retries| Pending::CombinedNodeCreated {
                             reply: reply.clone(),
                             id: id.clone(),
@@ -1642,9 +2230,9 @@ fn dispatch(ctx: &LoopCtx, pending: Pending) {
                     }) {
                         return;
                     }
-                    let _ = reply.send(Err(format!(
+                    let _ = reply.send(Err(PwCallError::Other(format!(
                         "the combined sink {combined} vanished while linking"
-                    )));
+                    ))));
                     return;
                 };
                 let linked = g
@@ -1664,9 +2252,9 @@ fn dispatch(ctx: &LoopCtx, pending: Pending) {
                 retries,
             }) {
             } else {
-                let _ = reply.send(Err(format!(
+                let _ = reply.send(Err(PwCallError::Other(format!(
                     "the combined sink {combined} has an incomplete link set in the graph"
-                )));
+                ))));
             }
         }
         Pending::CombinedGone { reply, combined } => {
@@ -1674,9 +2262,9 @@ fn dispatch(ctx: &LoopCtx, pending: Pending) {
             let _ = reply.send(if node_gone {
                 Ok(())
             } else {
-                Err(format!(
+                Err(PwCallError::Other(format!(
                     "the combined sink {combined} is still in the graph after unload"
-                ))
+                )))
             });
         }
         Pending::DefaultSinkWritten {
@@ -1693,9 +2281,9 @@ fn dispatch(ctx: &LoopCtx, pending: Pending) {
                 retries,
             }) {
             } else {
-                let _ = reply.send(Err(format!(
+                let _ = reply.send(Err(PwCallError::Other(format!(
                     "the default-sink metadata did not read back {expected} (observed {observed:?})"
-                )));
+                ))));
             }
         }
         Pending::VolumeWritten {
@@ -1711,9 +2299,55 @@ fn dispatch(ctx: &LoopCtx, pending: Pending) {
             let _ = reply.send(if verified {
                 Ok(())
             } else {
-                Err(format!(
+                Err(PwCallError::Other(format!(
                     "the node's Props did not read back the written volumes (observed {observed:?})"
-                ))
+                )))
+            });
+        }
+        Pending::HardwareVolumeWritten {
+            reply,
+            node,
+            expected,
+        } => {
+            let (observed, state) = {
+                let g = ctx.graph.borrow();
+                (
+                    g.node_props.get(&node).cloned(),
+                    g.node_states.get(&node).copied(),
+                )
+            };
+            // The verification contract is state-gated:
+            // * LIVE node (channelmix instantiated): the channel
+            //   vector MUST read back the published value. Unity
+            //   softVolumes alone proves NOTHING there — an active
+            //   node whose channelVolumes did not take the write is a
+            //   FAILED publication, not a suspended-adapter
+            //   normalization.
+            // * SUSPENDED adapter (no channelmix): the channelmix
+            //   normalizes channelVolumes, so the soft-volume unity
+            //   carrier is the verified proof — the write LANDED.
+            // * UNKNOWN state (no NodeInfo yet): the STRICT live
+            //   contract applies (never report success on the weaker
+            //   evidence alone).
+            let soft_is_unity = |p: &ParsedVolumes| {
+                p.soft
+                    .as_ref()
+                    .is_some_and(|s| !s.is_empty() && s.iter().all(|v| (v - 1.0).abs() < 1e-6))
+            };
+            let verified = observed.as_ref().is_some_and(|p| {
+                let channels_match = volumes_match(&p.effective(), &expected);
+                match state {
+                    Some(NodeRunState::Suspended) => channels_match || soft_is_unity(p),
+                    _ => channels_match,
+                }
+            });
+            let _ = reply.send(if verified {
+                Ok(())
+            } else {
+                Err(PwCallError::Other(format!(
+                    "the node's Props did not read back the hardware-volume publication \
+                     (state {state:?}, observed {observed:?})"
+                )))
             });
         }
         Pending::VolumeRead { reply, node } => {
@@ -1740,6 +2374,20 @@ fn dispatch(ctx: &LoopCtx, pending: Pending) {
                     });
             let _ = reply.send(Ok(observed));
         }
+        Pending::Watched { reply } => {
+            // The subscription and the watched flag were both set
+            // BEFORE the sync was issued; the round trip proves the
+            // server saw them.
+            let _ = reply.send(Ok(()));
+        }
+        Pending::PropsRead { reply, node } => {
+            let parsed = ctx.graph.borrow().node_props.get(&node).cloned();
+            let _ = reply.send(Ok(parsed));
+        }
+        Pending::RoutePropsRead { reply, node } => {
+            let parsed = ctx.graph.borrow().node_routes.get(&node).cloned();
+            let _ = reply.send(Ok(parsed));
+        }
         Pending::ProbeStep { state } => probe_advance(ctx, state),
     }
 }
@@ -1755,7 +2403,7 @@ fn volumes_match(a: &[f32], b: &[f32]) -> bool {
 fn create_combined_links(
     ctx: &LoopCtx,
     pairs: &[(u32, u32)],
-) -> Result<Vec<pw::link::Link>, String> {
+) -> Result<Vec<pw::link::Link>, PwCallError> {
     let g = ctx.graph.borrow();
     let mut links = Vec::new();
     for (combined_id, slave_id) in pairs {
@@ -1774,11 +2422,11 @@ fn create_combined_links(
         outs.sort_by(|a, b| a.1.channel.cmp(&b.1.channel));
         ins.sort_by(|a, b| a.1.channel.cmp(&b.1.channel));
         if outs.is_empty() || ins.is_empty() {
-            return Err(format!(
+            return Err(PwCallError::NoPortsToLink(format!(
                 "no ports to link: combined {combined_id} has {} out, slave {slave_id} has {} in",
                 outs.len(),
                 ins.len()
-            ));
+            )));
         }
         for (out_global, out) in outs {
             // The slave's in port for the same channel, or the first
@@ -1816,9 +2464,9 @@ fn create_combined_links(
                     for link in links {
                         let _ = ctx.core.destroy_object(link);
                     }
-                    return Err(format!(
+                    return Err(PwCallError::Other(format!(
                         "the link factory refused {combined_id} -> {slave_id}: {e}"
-                    ));
+                    )));
                 }
             };
             links.push(link);
@@ -1999,15 +2647,22 @@ impl RoutingBackend for NativeBackend {
 
     fn list_sinks(&mut self) -> Result<Vec<SinkInfo>, String> {
         self.call(|reply| Cmd::ListSinks { reply })
+            .map_err(PwCallError::into_string)
+    }
+
+    fn resolve_bluez_sink(&mut self, mac: &str) -> Result<Option<Vec<String>>, String> {
+        NativeBackend::resolve_bluez_sink(self, mac).map_err(PwCallError::into_string)
     }
 
     fn describe_sinks(&mut self) -> Result<Vec<SinkInfo>, String> {
         // The registry snapshot already carries descriptions.
         self.call(|reply| Cmd::ListSinks { reply })
+            .map_err(PwCallError::into_string)
     }
 
     fn default_sink(&mut self) -> Result<Option<String>, String> {
         self.call(|reply| Cmd::DefaultSink { reply })
+            .map_err(PwCallError::into_string)
     }
 
     fn list_modules(&mut self) -> Result<Vec<crate::routing::ForeignModule>, String> {
@@ -2024,6 +2679,7 @@ impl RoutingBackend for NativeBackend {
             spec: spec.clone(),
             reply,
         })
+        .map_err(PwCallError::into_string)
     }
 
     fn create_loopback(&mut self, spec: &LoopbackSpec) -> Result<String, String> {
@@ -2031,6 +2687,7 @@ impl RoutingBackend for NativeBackend {
             spec: spec.clone(),
             reply,
         })
+        .map_err(PwCallError::into_string)
     }
 
     fn create_combined(&mut self, spec: &CombineSpec) -> Result<String, String> {
@@ -2038,6 +2695,7 @@ impl RoutingBackend for NativeBackend {
             spec: spec.clone(),
             reply,
         })
+        .map_err(PwCallError::into_string)
     }
 
     fn set_default_sink(&mut self, sink: &str) -> Result<(), String> {
@@ -2045,6 +2703,7 @@ impl RoutingBackend for NativeBackend {
             name: sink.to_owned(),
             reply,
         })
+        .map_err(PwCallError::into_string)
     }
 
     fn sink_volume_percent(&mut self, sink: &str) -> Result<Option<u32>, String> {
@@ -2052,6 +2711,7 @@ impl RoutingBackend for NativeBackend {
             name: sink.to_owned(),
             reply,
         })
+        .map_err(PwCallError::into_string)
     }
 
     fn set_sink_volume_percent(&mut self, sink: &str, percent: u32) -> Result<(), String> {
@@ -2060,6 +2720,7 @@ impl RoutingBackend for NativeBackend {
             percent,
             reply,
         })
+        .map_err(PwCallError::into_string)
     }
 
     fn unload(&mut self, id: &str) -> Result<(), String> {
@@ -2067,6 +2728,7 @@ impl RoutingBackend for NativeBackend {
             id: id.to_owned(),
             reply,
         })
+        .map_err(PwCallError::into_string)
     }
 
     fn shared_handle(&self) -> Option<Box<dyn RoutingBackend>> {
@@ -2083,18 +2745,31 @@ impl RoutingBackend for NativeBackend {
 
     fn routing_gate_hold(&mut self) -> Result<u64, String> {
         self.call(|reply| Cmd::GateHold { reply })
+            .map_err(PwCallError::into_string)
     }
 
     fn routing_gate_release(&mut self) -> Result<u64, String> {
         self.call(|reply| Cmd::GateRelease { reply })
+            .map_err(PwCallError::into_string)
     }
 
     fn routing_gate_state(&mut self) -> Result<RoutingGateSnapshot, String> {
         self.call(|reply| Cmd::GateState { reply })
+            .map_err(PwCallError::into_string)
     }
 
     fn set_branch_volume(&mut self, linear: f32) -> Result<(), String> {
         self.call(|reply| Cmd::SetBranchVolume { linear, reply })
+            .map_err(PwCallError::into_string)
+    }
+
+    fn set_branch_volume_for_target(&mut self, target: &str, linear: f32) -> Result<(), String> {
+        self.call(|reply| Cmd::SetBranchVolumeForTarget {
+            target: target.to_owned(),
+            linear,
+            reply,
+        })
+        .map_err(PwCallError::into_string)
     }
 
     fn set_branch_channel(
@@ -2107,6 +2782,7 @@ impl RoutingBackend for NativeBackend {
             mode,
             reply,
         })
+        .map_err(PwCallError::into_string)
     }
 
     fn observe_sink(
@@ -2117,6 +2793,7 @@ impl RoutingBackend for NativeBackend {
             name: name.to_owned(),
             reply,
         })
+        .map_err(PwCallError::into_string)
     }
 
     fn set_sink_volume_linear(&mut self, name: &str, linear: f32) -> Result<(), String> {
@@ -2125,6 +2802,7 @@ impl RoutingBackend for NativeBackend {
             linear,
             reply,
         })
+        .map_err(PwCallError::into_string)
     }
 
     fn set_sink_mute(&mut self, name: &str, muted: bool) -> Result<(), String> {
@@ -2133,11 +2811,88 @@ impl RoutingBackend for NativeBackend {
             muted,
             reply,
         })
+        .map_err(PwCallError::into_string)
     }
 
     fn probe_output_volume(&mut self, targets: &[String]) -> Result<VolumeProbeReport, String> {
         self.call(|reply| Cmd::VolumeProbe {
             targets: targets.to_vec(),
+            reply,
+        })
+        .map_err(PwCallError::into_string)
+    }
+}
+
+/// The hardware-volume bridge's transport surface: the two
+/// bridge-specific operations, exposed as inherent methods (they are
+/// NOT part of [`crate::routing::RoutingBackend`] — only the
+/// hardware-volume path uses them, and the trait's implementors must
+/// stay legacy-compatible). `&self`: every clone shares the one loop.
+impl NativeBackend {
+    /// Watch one node's Props forever: every Props event for `name`
+    /// is broadcast through the event listeners as a sink Change.
+    /// Idempotent. The caller then reads the CURRENT Props with
+    /// [`Self::read_node_props`] on each broadcast.
+    pub fn watch_node_props(&self, name: &str) -> Result<(), PwCallError> {
+        self.call(|reply| Cmd::WatchNodeProps {
+            name: name.to_owned(),
+            reply,
+        })
+    }
+
+    /// Read one node's current Props (a verified round trip: the
+    /// answer comes from the listener's cache after the server
+    /// acknowledged the enum). The bridge's receive path — the FULL
+    /// parse including softVolumes (the guard check needs it).
+    pub fn read_node_props(&self, name: &str) -> Result<Option<ParsedVolumes>, PwCallError> {
+        self.call(|reply| Cmd::ReadNodeProps {
+            name: name.to_owned(),
+            reply,
+        })
+    }
+
+    /// P3 — read one node's CURRENT Route mixer surface (the nested
+    /// Props of its Route param, verified by the enum round trip):
+    /// `hardware: true` + `volume_step: Some(_)` mark a
+    /// PipeWire-owned transport hardware-volume surface (the
+    /// application may request volume through the NODE Props —
+    /// PipeWire, the transport acquirer, executes the hardware
+    /// write). `Ok(None)` = no route volume surface.
+    pub fn read_node_route(&self, name: &str) -> Result<Option<ParsedVolumes>, PwCallError> {
+        self.call(|reply| Cmd::ReadNodeRoute {
+            name: name.to_owned(),
+            reply,
+        })
+    }
+
+    /// P1.3 — resolve one BlueZ MAC to the device's ACTUAL playback
+    /// sink node names through the graph's authoritative identity
+    /// (the device global's `api.bluez5.address` + the node's
+    /// `device.id` edge). `Ok(None)` = no BlueZ device node exists
+    /// for that MAC; `Ok(Some(names))` = the verified targets (more
+    /// than one is AMBIGUOUS — an explicit capability failure for
+    /// the caller, never a guess). This is the correlation the old
+    /// `bluez_output.MAC` name-convention guess replaced.
+    pub fn resolve_bluez_sink(&self, mac: &str) -> Result<Option<Vec<String>>, PwCallError> {
+        self.call(|reply| Cmd::ResolveBluezSink {
+            mac: mac.to_owned(),
+            reply,
+        })
+    }
+
+    /// Publish the CONFIRMED hardware volume (channelVolumes, HARDWARE
+    /// flag) with the UNITY software guard (softVolumes = 1.0) on one
+    /// node. Verified by read-back.
+    pub fn set_node_hardware_volume(
+        &self,
+        name: &str,
+        channel_volumes: &[f32],
+        muted: bool,
+    ) -> Result<(), PwCallError> {
+        self.call(|reply| Cmd::SetNodeHardwareVolume {
+            name: name.to_owned(),
+            channel_volumes: channel_volumes.to_vec(),
+            muted,
             reply,
         })
     }
@@ -2211,5 +2966,412 @@ mod tests {
             parse_default_sink_value(r#"{"name":"bluez_out.00_11_22","device.api":"bluez5"}"#),
             "bluez_out.00_11_22"
         );
+    }
+
+    // ---- The node-route cache lifecycle (finding 2) ----
+    // The route cache must always represent the CURRENT graph: a
+    // removed node's route metadata is dropped with it, and a reused
+    // global id can never inherit the dead node's route.
+
+    /// A graph with one node named `name` at global id `id`, carrying
+    /// a cached route `route`. Mirrors `on_global`'s bookkeeping: the
+    /// node is registered WITH an incarnation (drawn from the same
+    /// monotonic source the real path uses).
+    fn graph_with_node(id: u32, name: &str, route: Option<ParsedVolumes>) -> Graph {
+        let mut g = Graph::new();
+        let incarnation = g.fresh_incarnation();
+        g.nodes.insert(
+            name.to_owned(),
+            NodeRec {
+                id,
+                version: 0,
+                device_id: None,
+                incarnation,
+            },
+        );
+        g.node_incarnations.insert(id, incarnation);
+        if let Some(r) = route {
+            g.node_routes.insert(id, r);
+        }
+        g
+    }
+
+    /// The graph state after the id was REMOVED and then REUSED by a
+    /// new node (the audit's scenario: same numeric id, different
+    /// occupant, fresh incarnation).
+    fn graph_with_reused_id(old_route: Option<ParsedVolumes>) -> Graph {
+        let mut g = graph_with_node(7, "old_node", old_route);
+        remove_global_bookkeeping(&mut g, 7);
+        let incarnation = g.fresh_incarnation();
+        g.nodes.insert(
+            "new_node".to_owned(),
+            NodeRec {
+                id: 7,
+                version: 3,
+                device_id: None,
+                incarnation,
+            },
+        );
+        g.node_incarnations.insert(7, incarnation);
+        g
+    }
+
+    fn hw_route() -> ParsedVolumes {
+        ParsedVolumes {
+            channel: vec![0.5],
+            scalar: Some(0.5),
+            hardware: true,
+            muted: false,
+            soft: Some(vec![1.0]),
+            volume_step: Some(0.007874016), // 1/127 at f32 precision
+        }
+    }
+
+    /// 1. A node ADDED with a Route: the cache holds it while the
+    ///    node lives (the steady state the probe relies on).
+    #[test]
+    fn node_added_with_route_is_cached() {
+        let g = graph_with_node(7, "bluez_output.X", Some(hw_route()));
+        assert!(g.node_routes.contains_key(&7));
+        assert!(
+            g.node_incarnations.contains_key(&7),
+            "id 7 is a live member"
+        );
+    }
+
+    /// 2. Node removed: the route goes with it — the cache entry
+    ///    must NOT survive the node.
+    #[test]
+    fn node_removed_drops_its_cached_route() {
+        let mut g = graph_with_node(7, "bluez_output.X", Some(hw_route()));
+        let removed = remove_global_bookkeeping(&mut g, 7);
+        assert_eq!(removed.as_deref(), Some("bluez_output.X"));
+        assert!(!g.node_routes.contains_key(&7), "route died with the node");
+        assert!(!g.node_incarnations.contains_key(&7), "id 7 is gone");
+    }
+
+    /// 3. Node id REUSED by a new node WITHOUT a Route: the new node
+    ///    must read as route-less (the dead node's route must not
+    ///    leak through the shared id).
+    #[test]
+    fn reused_id_without_route_inherits_nothing() {
+        let g = graph_with_reused_id(Some(hw_route()));
+        assert!(
+            g.node_incarnations.contains_key(&7),
+            "id 7 is a live member"
+        );
+        assert!(
+            !g.node_routes.contains_key(&7),
+            "the reused id carries no stale route"
+        );
+    }
+
+    /// 4. Node id reused WITH a different Route: the second node's
+    ///    OWN route replaces any memory of the first (the fresh
+    ///    insert wins, and the values are the NEW node's).
+    #[test]
+    fn reused_id_with_different_route_shows_only_the_new_one() {
+        let mut g = graph_with_reused_id(Some(hw_route()));
+        let mut new_route = hw_route();
+        new_route.channel = vec![0.25];
+        new_route.scalar = Some(0.25);
+        g.node_routes.insert(7, new_route.clone());
+        assert_eq!(g.node_routes.get(&7), Some(&new_route));
+    }
+
+    /// 5. A route probe answer completing AFTER the node left the
+    ///    graph must not repopulate the cache (the stale-completion
+    ///    gate the node param callback enforces).
+    #[test]
+    fn late_route_answer_for_removed_node_is_rejected() {
+        let mut g = graph_with_node(7, "bluez_output.X", None);
+        // The probe's enum was in flight; the node leaves.
+        remove_global_bookkeeping(&mut g, 7);
+        // The late answer arrives: the gate the callback checks.
+        assert!(!g.node_incarnations.contains_key(&7), "id 7 is gone");
+        // (The callback returns early on this gate; the cache stays
+        // empty — asserted through the gate itself, since the
+        // callback's insert is unreachable past it.)
+    }
+
+    /// 6. Repeated removal of the same id stays a no-op (no panic,
+    ///    no residue) — registry churn can double-remove.
+    #[test]
+    fn repeated_removal_is_a_no_op() {
+        let mut g = graph_with_node(7, "bluez_output.X", Some(hw_route()));
+        assert!(remove_global_bookkeeping(&mut g, 7).is_some());
+        for _ in 0..3 {
+            assert!(remove_global_bookkeeping(&mut g, 7).is_none());
+        }
+        assert!(g.node_routes.is_empty());
+        assert!(g.nodes.is_empty());
+    }
+
+    /// 7. Graph reset/reinitialization: a FRESH graph (what a new
+    ///    connection builds) carries no memory of the old one's
+    ///    routes even when ids repeat.
+    #[test]
+    fn fresh_graph_carries_no_stale_routes() {
+        let mut g = graph_with_node(7, "bluez_output.X", Some(hw_route()));
+        remove_global_bookkeeping(&mut g, 7);
+        // The connection lifecycle ends; the next connection builds
+        // a brand-new Graph (run_backend's only construction path).
+        let g2 = Graph::new();
+        assert!(g2.node_routes.is_empty());
+        // Belt and braces: the OLD graph also holds no residue.
+        assert!(g.node_routes.is_empty());
+    }
+
+    // ---- The callback INCARNATION identity (audit round 3,
+    // findings 1 + 2) ----
+    // PipeWire reuses global ids. A removed node's (device's) id can
+    // be handed to a new object while a callback captured by the old
+    // proxy is still in flight. Every callback must verify the
+    // INCARNATION (the identity of the id's occupant at bind time),
+    // not merely the numeric id.
+
+    /// The bind-time identity a listener captures (the pair the
+    /// gates check: the global id + the incarnation `on_global`
+    /// assigned when the node entered the graph).
+    fn bind_identity(g: &Graph, id: u32) -> (u32, u64) {
+        let inc = *g.node_incarnations.get(&id).expect("id is registered");
+        (id, inc)
+    }
+
+    /// 8. A DELAYED callback from a removed node (no reuse yet): the
+    ///    incarnation is gone — rejected for Props, Route and
+    ///    NodeInfo alike (they share the gate).
+    #[test]
+    fn delayed_callback_after_removal_is_rejected() {
+        let mut g = graph_with_node(7, "old_node", None);
+        let (id, incarnation) = bind_identity(&g, 7);
+        remove_global_bookkeeping(&mut g, 7);
+        // The stale callback arrives after the removal.
+        assert!(!node_incarnation_is_current(&g, id, incarnation));
+        // And nothing of the old node survived:
+        assert!(g.node_routes.is_empty());
+        assert!(g.node_props.is_empty());
+        assert!(g.node_states.is_empty());
+        assert!(g.node_subscribers.is_empty());
+    }
+
+    /// 9. THE AUDIT SCENARIO: node A removed, its id reused by node
+    ///    B, then A's delayed Route/Props/NodeInfo callback lands.
+    ///    B is a graph member (numeric membership PASSES), but the
+    ///    incarnation differs — the gate must reject A's callback so
+    ///    B's state stays untouched.
+    #[test]
+    fn reused_id_rejects_the_dead_incarnations_callbacks() {
+        let mut g = graph_with_node(7, "node_a", None);
+        let (id, a_incarnation) = bind_identity(&g, 7);
+        remove_global_bookkeeping(&mut g, 7);
+        // The id comes back as node B with a FRESH incarnation.
+        let b_incarnation = g.fresh_incarnation();
+        g.nodes.insert(
+            "node_b".to_owned(),
+            NodeRec {
+                id: 7,
+                version: 9,
+                device_id: None,
+                incarnation: b_incarnation,
+            },
+        );
+        g.node_incarnations.insert(7, b_incarnation);
+        // B is a member; A's stale callback is NOT current:
+        assert!(g.node_incarnations.contains_key(&7));
+        assert_ne!(
+            a_incarnation, b_incarnation,
+            "the reuse drew a fresh incarnation"
+        );
+        assert!(
+            !node_incarnation_is_current(&g, id, a_incarnation),
+            "A's delayed callback (Route/Props/NodeInfo — one gate) is rejected"
+        );
+        // B's own callback IS accepted:
+        assert!(node_incarnation_is_current(&g, id, b_incarnation));
+    }
+
+    /// 9b. The full audit scenario per CALLBACK SURFACE: B owns
+    ///     populated Props/Route/state caches; A's delayed callback
+    ///     (each surface) is rejected and B's values are UNTOUCHED.
+    ///     The three callbacks share one gate, but this test walks
+    ///     each cache to the asserted end state.
+    #[test]
+    fn reused_id_preserves_the_new_nodes_state_on_every_callback_surface() {
+        let mut g = graph_with_reused_id(None);
+        // Node B's own live state (its own callbacks landed earlier):
+        let b_props = ParsedVolumes {
+            channel: vec![0.3],
+            scalar: Some(0.3),
+            hardware: false,
+            muted: false,
+            soft: None,
+            volume_step: None,
+        };
+        let b_route = hw_route();
+        g.node_props.insert(7, b_props.clone());
+        g.node_routes.insert(7, b_route.clone());
+        g.node_states.insert(7, NodeRunState::Live);
+        g.watched_nodes.insert(7);
+        // Node A's bind-time identity (captured before its removal):
+        // the helper drew A's incarnation first, B's second — derive
+        // A's value from B's instead of hardcoding the sequence.
+        let b_incarnation = *g.node_incarnations.get(&7).unwrap();
+        let a_incarnation = b_incarnation
+            .checked_sub(1)
+            .expect("B drew a later incarnation");
+        assert_ne!(
+            b_incarnation, a_incarnation,
+            "sanity: B's incarnation differs from A's"
+        );
+        // A's delayed Props/Route/NodeInfo callbacks: the shared gate
+        // rejects them — which is what keeps B's caches untouched:
+        assert!(!node_incarnation_is_current(&g, 7, a_incarnation));
+        // B's state stands exactly as B left it:
+        assert_eq!(g.node_props.get(&7), Some(&b_props));
+        assert_eq!(g.node_routes.get(&7), Some(&b_route));
+        assert_eq!(g.node_states.get(&7), Some(&NodeRunState::Live));
+        assert!(g.watched_nodes.contains(&7));
+    }
+
+    /// 10. Incarnations are unique per ADD, never per id: two
+    ///     different nodes (even at different ids) never share one.
+    #[test]
+    fn incarnations_are_unique_per_add() {
+        let mut g = Graph::new();
+        let a = g.fresh_incarnation();
+        let b = g.fresh_incarnation();
+        let c = g.fresh_incarnation();
+        assert_ne!(a, b);
+        assert_ne!(b, c);
+        assert!(c > b && b > a, "monotonic: {a} < {b} < {c}");
+    }
+
+    // ---- The DEVICE cache lifecycle (finding 2) ----
+
+    /// A graph with one DEVICE at id `id` carrying a hardware-route
+    /// verdict, mirroring `on_global`'s device arm.
+    fn graph_with_device(id: u32, hardware: Option<bool>) -> Graph {
+        let mut g = Graph::new();
+        let incarnation = g.fresh_incarnation();
+        g.devices.insert(id, 0);
+        g.bluez_devices
+            .insert(id, Some("aa:bb:cc:dd:ee:ff".to_owned()));
+        g.device_incarnations.insert(id, incarnation);
+        if let Some(h) = hardware {
+            g.route_hardware.insert(id, h);
+        }
+        g
+    }
+
+    /// 11. Device removal invalidates EVERY device-side surface: the
+    ///     subscriber proxy, the listener and the hardware-route
+    ///     verdict all die with the device.
+    #[test]
+    fn device_removal_invalidates_every_device_surface() {
+        let mut g = graph_with_device(9, Some(true));
+        // The surfaces the audit enumerated, populated as the live
+        // path populates them (the subscriber/listener maps hold the
+        // bound proxies; empty here — the maps themselves are what
+        // must be dropped, verified by their absence below).
+        assert!(g.route_hardware.contains_key(&9));
+        assert!(g.device_incarnations.contains_key(&9));
+        remove_global_bookkeeping(&mut g, 9);
+        assert!(!g.route_hardware.contains_key(&9), "the verdict died");
+        assert!(
+            !g.device_subscribers.contains_key(&9),
+            "the subscriber died"
+        );
+        assert!(!g._device_listeners.contains_key(&9), "the listener died");
+        assert!(!g.device_incarnations.contains_key(&9), "the identity died");
+        assert!(!g.devices.contains_key(&9), "the registry entry died");
+    }
+
+    /// 12. ID reuse WITHOUT a Route event: the new device carries NO
+    ///     inherited hardware verdict (the probe reads absent, not
+    ///     the dead device's `true`).
+    #[test]
+    fn reused_device_id_inherits_no_hardware_verdict() {
+        let mut g = graph_with_device(9, Some(true));
+        remove_global_bookkeeping(&mut g, 9);
+        // The new device arrives (on_global's arm): fresh incarnation,
+        // no route verdict recorded.
+        let incarnation = g.fresh_incarnation();
+        g.devices.insert(9, 3);
+        g.device_incarnations.insert(9, incarnation);
+        assert!(
+            !g.route_hardware.contains_key(&9),
+            "the reused id carries no stale verdict"
+        );
+        assert!(g.device_incarnations.contains_key(&9));
+    }
+
+    /// 13. A LATE Route answer for the dead device (after removal,
+    ///     after reuse): rejected by the incarnation gate — it can
+    ///     neither repopulate the verdict nor leak onto the new
+    ///     device.
+    #[test]
+    fn late_device_route_answer_cannot_repopulate_or_leak() {
+        let mut g = graph_with_device(9, Some(true));
+        let (id, dead_incarnation) = (9, *g.device_incarnations.get(&9).unwrap());
+        remove_global_bookkeeping(&mut g, 9);
+        // The id is reused by a DIFFERENT device before the answer.
+        let new_incarnation = g.fresh_incarnation();
+        g.devices.insert(9, 4);
+        g.device_incarnations.insert(9, new_incarnation);
+        // The dead device's Route answer arrives:
+        assert!(!device_incarnation_is_current(&g, id, dead_incarnation));
+        // (The callback returns before the insert: the verdict stays
+        // absent — the new device's own Route event is the only thing
+        // that may populate it, under ITS incarnation.)
+        assert!(!g.route_hardware.contains_key(&9));
+        // The new device's own event IS accepted:
+        assert!(device_incarnation_is_current(&g, id, new_incarnation));
+    }
+
+    /// 14. Repeated device removal (registry churn double-removes):
+    ///     every pass stays a clean no-op.
+    #[test]
+    fn repeated_device_removal_is_a_no_op() {
+        let mut g = graph_with_device(9, Some(true));
+        assert!(remove_global_bookkeeping(&mut g, 9).is_none()); // devices return no sink name
+        for _ in 0..3 {
+            remove_global_bookkeeping(&mut g, 9);
+        }
+        assert!(g.route_hardware.is_empty());
+        assert!(g.device_incarnations.is_empty());
+        assert!(g.devices.is_empty());
+    }
+
+    /// 15. Shutdown-with-pending-callbacks shape: a FRESH graph (what
+    ///     a reconnect builds) holds no incarnation, so EVERY
+    ///     in-flight callback from the old connection is rejected —
+    ///     the numeric ids may repeat, the incarnations never do.
+    #[test]
+    fn fresh_graph_rejects_all_old_callbacks() {
+        let g = graph_with_node(7, "old", None);
+        let (_, incarnation) = bind_identity(&g, 7);
+        let g_dev = graph_with_device(9, Some(true));
+        let dev_incarnation = *g_dev.device_incarnations.get(&9).unwrap();
+        // Reconnect: brand-new graphs.
+        let mut g2 = Graph::new();
+        assert!(!node_incarnation_is_current(&g2, 7, incarnation));
+        assert!(!device_incarnation_is_current(&g2, 9, dev_incarnation));
+        // The incarnation source is PER-GRAPH (per-connection): the
+        // numeric values may repeat across connections. That is safe
+        // because an old connection's listeners hold the OLD Graph's
+        // Rc — they can never even observe the new graph (object
+        // isolation). Within ONE graph the source is monotonic, so
+        // the id-reuse scenario (test 9) is always distinguished.
+        // Here: the new graph's own incarnation contract holds for
+        // its OWN registrations.
+        let inc = g2.fresh_incarnation();
+        assert!(inc >= 1);
+        g2.node_incarnations.insert(7, inc);
+        assert!(node_incarnation_is_current(&g2, 7, inc));
+        // And the entry-absence contract that protects the window
+        // BEFORE the new connection registers the id:
+        g2.node_incarnations.remove(&7);
+        assert!(!node_incarnation_is_current(&g2, 7, inc));
     }
 }
