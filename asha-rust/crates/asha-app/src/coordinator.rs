@@ -129,6 +129,8 @@ pub struct Policy {
     /// The mechanism; tests consult the policy bit).
     #[allow(dead_code)]
     pub secondary_reconnect: bool,
+    /// Stage D: primary loss dispatches to the same reconnect engine.
+    pub primary_reconnect: bool,
     /// APP.FILTER_DFU + REGEX.DFU_PATTERN: DFU-mode hearing aids are
     /// Rejected by NAME before any connect attempt (the legacy
     /// Connector's `filtered by DFU policy` gate). None when the
@@ -310,6 +312,13 @@ impl Policy {
             },
 
             secondary_reconnect: get_bool("RECONN.SECONDARY_ENABLED", true),
+            // Stage D: primary devices use the SAME reconnect engine
+            // (one engine, one generation discipline). Default OFF —
+            // the historical primary path (stop sink + APP.RECONNECT
+            // restart) is the registered behavior; the shared engine
+            // for primaries is an explicit opt-in. The restart
+            // request stays as the fallback when this is on or off.
+            primary_reconnect: get_bool("RECONN.PRIMARY_ENABLED", false),
         }
     }
 
@@ -1056,6 +1065,24 @@ impl Coordinator {
                     self.deps.combiner_stop();
                     out.push(Decision::CombinerStop);
                 }
+                // Stage D: the SAME engine owns primary recovery —
+                // presence wake-up, dormancy and generation guards
+                // apply identically. The intentionally-removed
+                // guard mirrors the secondary branch (a removal
+                // decision must never be fought by a worker).
+                if self.policy.primary_reconnect {
+                    let intentionally_removed = self
+                        .removal
+                        .get()
+                        .is_some_and(|r| r.is_intentionally_removed(mac));
+                    if !intentionally_removed {
+                        self.deps.start_secondary_reconnect(mac, &entry.name);
+                    } else {
+                        self.logger.info(&format!(
+                            "[REMOVAL] {mac} intentionally removed; primary reconnect suppressed"
+                        ));
+                    }
+                }
                 if self.policy.reconnect {
                     self.deps.request_restart("primary device lost");
                     out.push(Decision::RestartRequested {
@@ -1629,6 +1656,7 @@ mod tests {
             gatt_allow: true,
             reconnect: false,
             secondary_reconnect: true,
+            primary_reconnect: false,
         }
     }
 
@@ -1731,6 +1759,7 @@ mod tests {
             connected: false,
             rssi: 0,
             battery: None,
+            advert: None,
         });
         let decisions = c.on_event(&ManagerEvent::DeviceReady {
             mac: "AA".into(),
@@ -1766,6 +1795,7 @@ mod tests {
             connected: false,
             rssi: 0,
             battery: None,
+            advert: None,
         });
         let decisions = c.on_event(&ManagerEvent::DeviceReady {
             mac: "AA".into(),
@@ -1786,6 +1816,7 @@ mod tests {
             connected: false,
             rssi: 0,
             battery: None,
+            advert: None,
         });
         c.on_event(&ManagerEvent::DeviceReady {
             mac: "BB".into(),
@@ -1807,6 +1838,7 @@ mod tests {
             connected: false,
             rssi: 0,
             battery: None,
+            advert: None,
         });
         c2.on_event(&ManagerEvent::DeviceReady {
             mac: "AA".into(),
@@ -1830,6 +1862,7 @@ mod tests {
                 connected: false,
                 rssi: 0,
                 battery: None,
+                advert: None,
             });
             c.on_event(&ManagerEvent::DeviceReady {
                 mac: mac.into(),
@@ -1861,6 +1894,7 @@ mod tests {
             connected: false,
             rssi: 0,
             battery: None,
+            advert: None,
         });
         c.on_event(&ManagerEvent::DeviceReady {
             mac: "AA".into(),
@@ -1869,8 +1903,46 @@ mod tests {
         c.on_event(&ManagerEvent::DeviceDisconnected { mac: "AA".into() });
         assert_eq!(deps.shutdowns.load(Ordering::Relaxed), 0);
         assert_eq!(deps.restarts.load(Ordering::Relaxed), 0);
-        // A primary loss never dispatches the secondary reconnect worker.
+        // Stage D, default OFF: a primary loss keeps the historical
+        // path (no worker dispatch; the restart policy decides).
         assert!(deps.secondary_reconnect_calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn primary_disconnect_with_primary_reconnect_enabled_dispatches_the_shared_engine() {
+        // RECONN.PRIMARY_ENABLED ON (the explicit opt-in): the same
+        // engine owns primary recovery — worker dispatched, and the
+        // restart path still runs per APP.RECONNECT.
+        let deps = Deps::new();
+        let mut p = policy();
+        p.reconnect = false;
+        p.primary_reconnect = true;
+        let c = Coordinator::new(
+            p,
+            Arc::clone(&deps) as Arc<dyn CoordinatorDeps>,
+            Logger::new("T"),
+        );
+        c.on_event(&ManagerEvent::DeviceAdded {
+            mac: "AA".into(),
+            alias: "Left Aid".into(),
+            connected: false,
+            rssi: 0,
+            battery: None,
+            advert: None,
+        });
+        c.on_event(&ManagerEvent::DeviceReady {
+            mac: "AA".into(),
+            path: String::new(),
+        });
+        c.on_event(&ManagerEvent::DeviceDisconnected { mac: "AA".into() });
+        let calls = deps.secondary_reconnect_calls.lock().unwrap();
+        assert_eq!(
+            calls.len(),
+            1,
+            "the shared engine is dispatched for the primary"
+        );
+        assert_eq!(calls[0].0, "AA");
+        assert_eq!(deps.restarts.load(Ordering::Relaxed), 0);
     }
 
     #[test]
@@ -1891,6 +1963,7 @@ mod tests {
                 connected: false,
                 rssi: 0,
                 battery: None,
+                advert: None,
             });
             c.on_event(&ManagerEvent::DeviceReady {
                 mac: mac.into(),
@@ -1922,6 +1995,7 @@ mod tests {
             connected: false,
             rssi: 0,
             battery: None,
+            advert: None,
         });
         c.on_event(&ManagerEvent::DeviceReady {
             mac: "BB".into(),
@@ -1977,6 +2051,7 @@ mod tests {
             connected: false,
             rssi: 0,
             battery: None,
+            advert: None,
         });
         c.on_event(&ManagerEvent::DeviceReady {
             mac: "BB".into(),
@@ -2002,6 +2077,7 @@ mod tests {
             connected: false,
             rssi: 0,
             battery: None,
+            advert: None,
         });
         c.on_event(&ManagerEvent::DeviceReady {
             mac: "BB".into(),
@@ -2039,6 +2115,7 @@ mod tests {
             connected: false,
             rssi: 0,
             battery: None,
+            advert: None,
         });
         c.on_event(&ManagerEvent::DeviceReady {
             mac: "BB".into(),
@@ -2081,6 +2158,7 @@ mod tests {
             connected: false,
             rssi: 0,
             battery: None,
+            advert: None,
         });
         c.on_event(&ManagerEvent::DeviceReady {
             mac: "BB".into(),
@@ -2107,6 +2185,7 @@ mod tests {
             connected: false,
             rssi: 0,
             battery: None,
+            advert: None,
         });
         c.on_event(&ManagerEvent::DeviceReady {
             mac: "BB".into(),
@@ -2147,6 +2226,7 @@ mod tests {
             connected: false,
             rssi: 0,
             battery: None,
+            advert: None,
         });
         c.on_event(&ManagerEvent::DeviceReady {
             mac: "BB".into(),
@@ -2165,6 +2245,7 @@ mod tests {
             connected: false,
             rssi: 0,
             battery: None,
+            advert: None,
         });
         c.on_event(&ManagerEvent::DeviceReady {
             mac: "BB".into(),
@@ -2192,6 +2273,7 @@ mod tests {
             connected: false,
             rssi: 0,
             battery: None,
+            advert: None,
         });
         c.on_event(&ManagerEvent::DeviceReady {
             mac: "AA".into(),
@@ -2217,6 +2299,7 @@ mod tests {
             connected: false,
             rssi: 0,
             battery: None,
+            advert: None,
         });
         c.on_event(&ManagerEvent::DeviceReady {
             mac: "CC".into(),
@@ -2229,6 +2312,7 @@ mod tests {
             connected: false,
             rssi: 0,
             battery: None,
+            advert: None,
         });
         c.on_event(&ManagerEvent::DeviceReady {
             mac: "AA".into(),
@@ -2254,6 +2338,7 @@ mod tests {
                 connected: false,
                 rssi: 0,
                 battery: None,
+                advert: None,
             });
             c.on_event(&ManagerEvent::DeviceReady {
                 mac: mac.into(),
@@ -2280,6 +2365,7 @@ mod tests {
             connected: false,
             rssi: 0,
             battery: None,
+            advert: None,
         });
         c.on_event(&ManagerEvent::DeviceReady {
             mac: "AA".into(),
@@ -2317,6 +2403,7 @@ mod tests {
             connected: false,
             rssi: 0,
             battery: None,
+            advert: None,
         });
         // One dispatch: ConnectAttempted is among the decisions.
         assert!(out
@@ -2331,6 +2418,7 @@ mod tests {
             connected: false,
             rssi: 0,
             battery: None,
+            advert: None,
         });
         assert!(!out2
             .iter()
@@ -2356,6 +2444,7 @@ mod tests {
             connected: true,
             rssi: 0,
             battery: None,
+            advert: None,
         });
         assert!(!out
             .iter()
@@ -2386,6 +2475,7 @@ mod tests {
             connected: false,
             rssi: 0,
             battery: None,
+            advert: None,
         });
         assert!(!out
             .iter()
@@ -2399,6 +2489,7 @@ mod tests {
             connected: false,
             rssi: 0,
             battery: None,
+            advert: None,
         });
         assert!(out2
             .iter()

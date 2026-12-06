@@ -124,6 +124,18 @@ impl L2capSocket {
         Self::connect_mode(mac, psm, addr_type, false)
     }
 
+    /// Whether the CoC connect completed (R12's authoritative
+    /// connect state — the flag `wait_connected` sets).
+    pub fn is_connected(&self) -> bool {
+        self.connected
+    }
+
+    /// The negotiated BT_SNDMTU, when the kernel reports it (R12's
+    /// MTU-vs-frame check). `None` = option unavailable.
+    pub fn snd_mtu(&self) -> Option<u16> {
+        self.get_u16_option(BT_SNDMTU)
+    }
+
     /// The raw fd — the raw-HCI arming sequence (crate
     /// `asha-bluetooth::raw_hci`) reads `L2CAP_CONNINFO` off the CoC
     /// Socket to find the ACL handle of its connection.

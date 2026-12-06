@@ -51,7 +51,10 @@ pub mod controller;
 pub mod discovery;
 pub mod gatt;
 pub mod gatt_profile;
+pub mod hw_volume;
+pub mod hw_volume_backends;
 pub mod manager;
+pub mod media_transport;
 pub mod monitor;
 pub mod outcome;
 pub mod pairing;
@@ -64,6 +67,16 @@ pub mod session_bus;
 pub mod settings;
 pub mod startup;
 pub mod systemd1;
+pub mod volume_coordinator;
 
+pub mod address_observations;
+pub mod asha_advert;
 #[cfg(feature = "side")]
 pub mod asha_side;
+pub mod auth_failure_classifier;
+pub mod bond_recovery;
+pub mod connection_parameters;
+pub mod mgmt_observer;
+pub mod pairing_diagnostics;
+pub mod recovery_timeline;
+pub mod recovery_verification;

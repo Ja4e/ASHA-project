@@ -34,6 +34,7 @@ asha-audio = { path = "../asha-audio" }
 asha-hardware = { path = "../asha-hardware" }
 asha-protocol = { path = "../asha-protocol" }
 serde_json.workspace = true
+serde.workspace = true
 tracing.workspace = true
 libc.workspace = true
 
@@ -41,3 +42,23 @@ regex.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# The known-aids rotation suites drive the REAL reconnect engine,
+# whose pair gate constructs over a (mock) bus connection exactly the
+# way asha-bluetooth's own R5 suite does.
+zbus = { version = "5", features = ["blocking-api", "tokio"] }
+asha-mock-bluez = { path = "../asha-mock-bluez" }
+
+# The PipeWire-surface integration tests compile only under the
+# pipewire feature (the CI's pipewire job runs exactly these; the
+# default build has no asha_audio::pw to import).
+[[test]]
+name = "pw_node_concurrency"
+required-features = ["pipewire"]
+
+[[test]]
+name = "pw_node_dispatch"
+required-features = ["pipewire"]
+
+[[test]]
+name = "pw_scale"
+required-features = ["pipewire"]

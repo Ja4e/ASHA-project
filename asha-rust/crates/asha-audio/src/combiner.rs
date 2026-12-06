@@ -181,12 +181,30 @@ impl Default for Topology {
 /// PactlBackend`] adapts it to [`RoutingBackend`] — but the trait
 /// Stays public (tests wrap `&mut ScriptedRunner` backends).
 pub trait PactlRunner: Send {
-    fn run(&mut self, args: &[String]) -> String;
+    /// Run one pactl command, returning its stdout. The LEGACY shape:
+    /// a command that could not run reads as "no output" — callers
+    /// that must distinguish a FAILED command from an EMPTY answer
+    /// use [`PactlRunner::try_run`] instead.
+    fn run(&mut self, args: &[String]) -> String {
+        self.try_run(args).unwrap_or_default()
+    }
+    /// Run one pactl command, distinguishing a FAILED execution
+    /// (the program is missing, the child was killed on timeout, a
+    /// non-zero exit — an UNAVAILABLE audio server) from a successful
+    /// one (whose stdout may legitimately be empty or not contain the
+    /// sink asked about). The gate's verified commits and its
+    /// vanished-sink pruning REQUIRE this distinction: an unavailable
+    /// listing must never be read as "the sink left the graph".
+    #[allow(clippy::result_unit_err)] // the failure carries no detail: callers log their own context
+    fn try_run(&mut self, args: &[String]) -> Result<String, ()>;
 }
 
 impl<R: PactlRunner> PactlRunner for &mut R {
     fn run(&mut self, args: &[String]) -> String {
         (**self).run(args)
+    }
+    fn try_run(&mut self, args: &[String]) -> Result<String, ()> {
+        (**self).try_run(args)
     }
 }
 
@@ -1897,16 +1915,15 @@ impl SubprocessRunner {
 }
 
 impl PactlRunner for SubprocessRunner {
-    fn run(&mut self, args: &[String]) -> String {
-        let Ok(mut child) = std::process::Command::new(&self.program)
+    #[allow(clippy::result_unit_err)]
+    fn try_run(&mut self, args: &[String]) -> Result<String, ()> {
+        let mut child = std::process::Command::new(&self.program)
             .args(args)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .stdin(std::process::Stdio::null())
             .spawn()
-        else {
-            return String::new();
-        };
+            .map_err(|_| ())?;
         //: the bounded wait is one poll(2) on a pidfd (zero
         // Intermediate wake-ups; the legacy shape spun try_wait
         // Every 20 ms). Kernels without pidfds keep that legacy slice
@@ -1932,19 +1949,23 @@ impl PactlRunner for SubprocessRunner {
         if !exited_in_time {
             let _ = child.kill();
             let _ = child.wait();
-            return String::new();
+            return Err(());
         }
         // Reap, then best-effort read of whatever the child wrote.
+        // The exit status is part of the answer: a pactl that ran and
+        // FAILED (connection refused, unknown argument) is a FAILED
+        // command, not an empty listing.
         match child.wait() {
-            Ok(_) => {
+            Ok(status) if status.success() => {
                 let mut out = String::new();
                 if let Some(mut stdout) = child.stdout.take() {
                     use std::io::Read;
                     let _ = stdout.read_to_string(&mut out);
                 }
-                out
+                Ok(out)
             }
-            Err(_) => String::new(),
+            Ok(_) => Err(()),
+            Err(_) => Err(()),
         }
     }
 }

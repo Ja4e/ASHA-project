@@ -190,6 +190,10 @@ struct StreamUserData {
     /// Control write) kills the stream without the sink's state
     /// Machine ever seeing it.
     hold_healthy: Arc<std::sync::atomic::AtomicBool>,
+    /// The pause-hold OWNERSHIP lock (pause_hold::HoldOwner): the
+    /// engagement, the ticker's clears, and this resume's consumption
+    /// serialize through it — one atomic step each.
+    hold_owner: Arc<std::sync::Mutex<u64>>,
     silence: SilencePolicy,
 }
 
@@ -377,6 +381,7 @@ fn add_stream(
         pause_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         hold_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         hold_healthy: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        hold_owner: Arc::new(std::sync::Mutex::new(0)),
         silence,
     };
 
@@ -403,7 +408,20 @@ fn add_stream(
                     // It, the legacy cycle) or it never will (leave
                     // It streaming).
                     user.pause_gen.fetch_add(1, Ordering::Relaxed);
-                    let held = user.hold_active.swap(false, Ordering::Relaxed);
+                    // OWNERSHIP-SERIALIZED consumption: the ticker's
+                    // generation-checked clear (pause_hold::
+                    // clear_flag_if_owned) takes the SAME lock, so this
+                    // read-and-consume and that check-and-clear are one
+                    // atomic step each — no window exists in which a
+                    // stale ticker could clear or resurrect a flag this
+                    // resume already consumed (or vice versa).
+                    let (held, hold_was_healthy) = {
+                        let _token = user.hold_owner.lock().unwrap_or_else(|p| p.into_inner());
+                        (
+                            user.hold_active.swap(false, Ordering::Relaxed),
+                            user.hold_healthy.load(Ordering::Relaxed),
+                        )
+                    };
                     if !held {
                         user.buffer.lock().unwrap().stream_start();
                     } else {
@@ -420,7 +438,7 @@ fn add_stream(
                         // Skipped the start and nothing ever streamed
                         // Again).
                         let flow_ok = if user.silence.ticker_feeds_silence {
-                            user.hold_healthy.load(Ordering::Relaxed)
+                            hold_was_healthy
                         } else {
                             b.silence_flow_ok()
                         };
@@ -457,6 +475,7 @@ fn add_stream(
                             Arc::clone(&user.pause_gen),
                             Arc::clone(&user.hold_active),
                             Arc::clone(&user.hold_healthy),
+                            Arc::clone(&user.hold_owner),
                             my_gen,
                             user.silence,
                         );
@@ -728,6 +747,7 @@ mod tests {
                 samples_used: 0,
                 counters: Arc::new(StreamCounters::default()),
                 pause_gen: Arc::new(AtomicU64::new(0)),
+                hold_owner: Arc::new(std::sync::Mutex::new(0)),
                 hold_active: Arc::new(AtomicBool::new(false)),
                 hold_healthy: Arc::new(AtomicBool::new(true)),
                 silence: SilencePolicy::legacy(),

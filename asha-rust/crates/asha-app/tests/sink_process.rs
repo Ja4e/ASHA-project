@@ -39,10 +39,9 @@ fn sink_binary() -> String {
         );
         return p;
     }
-    let p = format!(
-        "{}/../../target/release/asha-sink-app",
-        env!("CARGO_MANIFEST_DIR")
-    );
+    let target_root = std::env::var("CARGO_TARGET_DIR")
+        .unwrap_or_else(|_| format!("{}/../../target", env!("CARGO_MANIFEST_DIR")));
+    let p = format!("{target_root}/release/asha-sink-app");
     assert!(
         std::path::Path::new(&p).exists(),
         "{p} missing: cargo build --release -p asha-sink-app"

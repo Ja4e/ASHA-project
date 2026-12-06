@@ -37,6 +37,31 @@ use std::sync::{Arc, Mutex};
 use crate::buffer::Buffer;
 use crate::config::SilencePolicy;
 
+/// The pause-hold OWNERSHIP lock: engagements, the ticker's
+/// generation-checked flag clears, and the resume's flag consumption
+/// all serialize through ONE mutex, so each check-and-store pair is a
+/// single atomic step. The shapes this replaces (a load-then-store,
+/// then even a CAS-then-restore) each left a window in which a stale
+/// ticker could clear — or worse, re-set — a flag a newer window or a
+/// resume had already consumed: pause -> resume -> pause within one
+/// 20 ms tick, or a stale ticker clearing after a newer pause AND its
+/// resume, resurrecting a consumed hold flag.
+pub type HoldOwner = Arc<Mutex<u64>>;
+
+/// Clear one hold flag ONLY while `my_gen` still owns the hold — as
+/// ONE atomic step under the ownership lock (see [`HoldOwner`]).
+pub fn clear_flag_if_owned(
+    owner: &Mutex<u64>,
+    pause_gen: &AtomicU64,
+    flag: &AtomicBool,
+    my_gen: u64,
+) {
+    let token = owner.lock().unwrap_or_else(|p| p.into_inner());
+    if pause_gen.load(Ordering::Relaxed) == my_gen && *token == my_gen {
+        flag.store(false, Ordering::Relaxed);
+    }
+}
+
 /// The resume decision for a pause that a hold owned: a fresh ACP
 /// Start is needed when the device is not streaming OR the hold's
 /// silence stopped landing (the stream was torn down out-of-band —
@@ -76,87 +101,180 @@ pub fn engage_pause_hold(
     pause_gen: Arc<AtomicU64>,
     hold_active: Arc<AtomicBool>,
     hold_healthy: Arc<AtomicBool>,
+    owner: HoldOwner,
     my_gen: u64,
     policy: SilencePolicy,
 ) {
-    hold_active.store(true, Ordering::Relaxed);
-    hold_healthy.store(true, Ordering::Relaxed);
-    let _ = std::thread::Builder::new()
+    // Ownership publishes UNDER the lock with the flags: a concurrent
+    // resume (same lock) either sees this hold in full or not at all.
+    {
+        let mut token = owner.lock().unwrap_or_else(|p| p.into_inner());
+        hold_active.store(true, Ordering::Relaxed);
+        hold_healthy.store(true, Ordering::Relaxed);
+        *token = my_gen;
+    }
+    match std::thread::Builder::new()
         .name("asha-silence-hold".to_string())
-        .spawn(move || {
-            let deadline = std::time::Instant::now()
-                + std::time::Duration::from_secs_f64(policy.hold_seconds.max(0.0));
-            // The escalation clock: sustained silence refusal (the aid
-            // stopped consuming — an out-of-band stop) ends the hold by
-            // stopping the device, so the next resume sends a fresh ACP
-            // Start instead of assuming the stream survived.
-            const SILENCE_STARVE_ESCALATE: std::time::Duration = std::time::Duration::from_secs(2);
-            let mut failing_since: Option<std::time::Instant> = None;
-            loop {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-                if pause_gen.load(Ordering::Relaxed) != my_gen {
-                    // Superseded: the stream never came down; nothing
-                    // to do (the resume path read hold_active=true and
-                    // skipped its start — consistent; the health flag
-                    // keeps the last outcome: below the escalation
-                    // threshold it stays healthy).
-                    hold_active.store(false, Ordering::Relaxed);
-                    return;
-                }
-                if !policy.forever && std::time::Instant::now() >= deadline {
-                    // The window expired without a resume: the normal
-                    // pause stop, exactly like the legacy behavior.
-                    // Clear the flag and re-check the generation under
-                    // the buffer lock so the expiry-vs-resume race is
-                    // decided before the stop lands.
-                    hold_active.store(false, Ordering::Relaxed);
+        .spawn({
+            let buffer = Arc::clone(&buffer);
+            let pause_gen = Arc::clone(&pause_gen);
+            let hold_active = Arc::clone(&hold_active);
+            let hold_healthy = Arc::clone(&hold_healthy);
+            let owner = Arc::clone(&owner);
+            move || {
+                hold_ticker(
+                    buffer,
+                    pause_gen,
+                    hold_active,
+                    hold_healthy,
+                    owner,
+                    my_gen,
+                    policy,
+                )
+            }
+        }) {
+        Ok(_handle) => {}
+        Err(_) => hold_spawn_failed_fallback(&buffer, &hold_active, &hold_healthy, &owner),
+    }
+}
+
+/// The spawn-failure fallback of [`engage_pause_hold`]: the ticker
+/// thread could not spawn (thread exhaustion, RLIMIT_NPROC). Do NOT
+/// run the window inline: the PAUSED edge is the PipeWire state-change
+/// callback, and a 30 s (or SILENCE_FOREVER) hold there would stall
+/// every later state change on this stream — audio included. Fall
+/// back to the LEGACY immediate stop instead: the pause is served
+/// (the sides stop now, exactly like hold_seconds=0), the flags are
+/// cleared honestly, and the resume path takes its fresh-Start
+/// branch. A lost hold window is a graceful degradation; a stalled
+/// PipeWire callback is not.
+fn hold_spawn_failed_fallback(
+    buffer: &Arc<Mutex<Box<dyn Buffer>>>,
+    hold_active: &AtomicBool,
+    hold_healthy: &AtomicBool,
+    owner: &Mutex<u64>,
+) {
+    {
+        let mut token = owner.lock().unwrap_or_else(|p| p.into_inner());
+        hold_active.store(false, Ordering::Relaxed);
+        hold_healthy.store(false, Ordering::Relaxed);
+        *token = 0;
+    }
+    buffer.lock().unwrap().stream_stop();
+}
+
+/// The ticker body ([`engage_pause_hold`]'s ticker thread). Every
+/// 20 ms (the packet cadence, `ASHA_PACKET_TIME_NS`):
+/// * a generation mismatch means a resume (or a newer pause cycle)
+///   superseded this hold - exit WITHOUT stopping (the stream never
+///   came down);
+/// * the expiry (unless `forever`) runs the normal pause stop - with
+///   the generation re-checked UNDER the buffer lock, so a resume
+///   that slipped between the check and the stop still wins the race
+///   (it re-checks the device's streaming state under the same lock);
+/// * otherwise one silence packet keeps the air fed for the
+///   algorithms without their own delivery thread.
+///
+/// Flag ownership: `hold_active`/`hold_healthy` belong to the CURRENT
+/// generation's ticker only. A stale ticker (superseded by a newer
+/// pause) must NEVER clear them - the pause/resume/pause sequence
+/// within one 20 ms tick once let the FIRST ticker's exit clobber the
+/// SECOND hold's freshly-stored flags (the resume then misjudged
+/// whether a hold owned the pause). Every clear is therefore
+/// SERIALIZED THROUGH THE OWNERSHIP MUTEX (see [`HoldOwner`]): the
+/// flag flips to false only while, under that one lock, both the
+/// generation counter and the ownership token still name THIS
+/// ticker's generation. A plain load-then-store (and even the
+/// compare-and-swap-plus-restore that replaced it) left a window for
+/// a stale ticker to clear - or resurrect - a flag a newer window or
+/// a resume had already consumed; the lock makes the check-and-store
+/// a single atomic step with no such window.
+fn hold_ticker(
+    buffer: Arc<Mutex<Box<dyn Buffer>>>,
+    pause_gen: Arc<AtomicU64>,
+    hold_active: Arc<AtomicBool>,
+    hold_healthy: Arc<AtomicBool>,
+    owner: HoldOwner,
+    my_gen: u64,
+    policy: SilencePolicy,
+) {
+    let deadline = std::time::Instant::now()
+        + std::time::Duration::from_secs_f64(policy.hold_seconds.max(0.0));
+    // The escalation clock: sustained silence refusal (the aid
+    // stopped consuming - an out-of-band stop) ends the hold by
+    // stopping the device, so the next resume sends a fresh ACP
+    // Start instead of assuming the stream survived.
+    const SILENCE_STARVE_ESCALATE: std::time::Duration = std::time::Duration::from_secs(2);
+    let mut failing_since: Option<std::time::Instant> = None;
+    let flags_still_mine = || pause_gen.load(Ordering::Relaxed) == my_gen;
+    // Clear a flag ONLY if this ticker's generation still owns it,
+    // checked and stored as ONE atomic step under the ownership mutex
+    // (a newer window or a resume that consumed the flag holds the
+    // same lock, so no interleaving exists between the check and the
+    // store).
+    let clear_if_mine = |flag: &AtomicBool| clear_flag_if_owned(&owner, &pause_gen, flag, my_gen);
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        if !flags_still_mine() {
+            // Superseded: the stream never came down; nothing to do.
+            // The flags (if still set) belong to the NEWER window -
+            // do NOT touch them. (The resume path that superseded us
+            // consumed hold_active itself; a newer PAUSE re-stored
+            // it. Either way, clearing here would be a cross-window
+            // clobber.)
+            return;
+        }
+        if !policy.forever && std::time::Instant::now() >= deadline {
+            // The window expired without a resume: the normal pause
+            // stop, exactly like the legacy behavior. Clear the flag
+            // and re-check the generation under the buffer lock so
+            // the expiry-vs-resume race is decided before the stop
+            // lands.
+            clear_if_mine(&hold_active);
+            let mut b = buffer.lock().unwrap();
+            if !flags_still_mine() {
+                return; // a resume won the race mid-stop: keep it up
+            }
+            b.stream_stop();
+            return;
+        }
+        // The stream can come down some other way while the hold runs
+        // (a device removal, an external stop, the sink's teardown):
+        // a hold with nothing to keep alive exits instead of ticking
+        // forever.
+        if !buffer.lock().unwrap().is_device_streaming() {
+            clear_if_mine(&hold_active);
+            return;
+        }
+        if policy.ticker_feeds_silence {
+            let ok = buffer.lock().unwrap().send_silence();
+            if ok {
+                failing_since = None;
+            } else {
+                let since = failing_since.get_or_insert_with(std::time::Instant::now);
+                if since.elapsed() >= SILENCE_STARVE_ESCALATE {
+                    // The aid stopped consuming the hold's silence:
+                    // the stream is down at the aid even though the
+                    // sink's state machine says Streaming. Re-sync the
+                    // state LOCALLY and mark the hold unhealthy so the
+                    // resume re-Starts instead of resuming into a dead
+                    // stream. NO ACP Stop is written - an error path
+                    // never touches the wire (the aid already tore
+                    // the stream down; a Stop is traffic to a dead
+                    // link). The local stop lands the same
+                    // completed-stop end state without a write.
+                    clear_if_mine(&hold_healthy);
+                    clear_if_mine(&hold_active);
                     let mut b = buffer.lock().unwrap();
-                    if pause_gen.load(Ordering::Relaxed) != my_gen {
-                        return; // a resume won the race mid-stop: keep it up
+                    if !flags_still_mine() {
+                        return; // a resume won the race
                     }
-                    b.stream_stop();
+                    b.stream_stop_local();
                     return;
-                }
-                // The stream can come down some other way while the
-                // hold runs (a device removal, an external stop, the
-                // sink's teardown): a hold with nothing to keep alive
-                // exits instead of ticking forever.
-                if !buffer.lock().unwrap().is_device_streaming() {
-                    hold_active.store(false, Ordering::Relaxed);
-                    return;
-                }
-                if policy.ticker_feeds_silence {
-                    let ok = buffer.lock().unwrap().send_silence();
-                    if ok {
-                        failing_since = None;
-                    } else {
-                        let since = failing_since.get_or_insert_with(std::time::Instant::now);
-                        if since.elapsed() >= SILENCE_STARVE_ESCALATE {
-                            // The aid stopped consuming the hold's
-                            // silence: the stream is down at the aid
-                            // even though the sink's state machine says
-                            // Streaming. Re-sync the state LOCALLY and
-                            // mark the hold unhealthy so the resume
-                            // re-Starts instead of resuming into a dead
-                            // stream. NO ACP Stop is written — an error
-                            // path never touches the wire (the aid
-                            // already tore the stream down; a Stop is
-                            // traffic to a dead link). The local stop
-                            // lands the same completed-stop end state
-                            // without a write.
-                            hold_healthy.store(false, Ordering::Relaxed);
-                            hold_active.store(false, Ordering::Relaxed);
-                            let mut b = buffer.lock().unwrap();
-                            if pause_gen.load(Ordering::Relaxed) != my_gen {
-                                return; // a resume won the race
-                            }
-                            b.stream_stop_local();
-                            return;
-                        }
-                    }
                 }
             }
-        });
+        }
+    }
 }
 
 #[cfg(test)]
@@ -224,6 +342,7 @@ mod tests {
         Arc<AtomicU64>,
         Arc<AtomicBool>,
         Arc<AtomicBool>,
+        HoldOwner,
         Arc<HoldDevice>,
     );
 
@@ -241,6 +360,7 @@ mod tests {
             Arc::new(AtomicU64::new(1)),
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicBool::new(true)),
+            Arc::new(Mutex::new(1u64)) as HoldOwner,
             device,
         )
     }
@@ -259,18 +379,20 @@ mod tests {
     #[test]
     fn hold_expires_into_the_normal_stop() {
         let parts = hold_fixture();
-        let (buffer, pause_gen, hold_active, hold_healthy, device) = (
+        let (buffer, pause_gen, hold_active, hold_healthy, owner, device) = (
             Arc::clone(&parts.0),
             Arc::clone(&parts.1),
             Arc::clone(&parts.2),
             Arc::clone(&parts.3),
             Arc::clone(&parts.4),
+            Arc::clone(&parts.5),
         );
         engage_pause_hold(
             Arc::clone(&buffer),
             Arc::clone(&pause_gen),
             Arc::clone(&hold_active),
             Arc::clone(&hold_healthy),
+            Arc::clone(&owner),
             1,
             SilencePolicy {
                 hold_seconds: 0.05, // 50 ms
@@ -291,18 +413,20 @@ mod tests {
     #[test]
     fn hold_resumed_inside_the_window_never_stops() {
         let parts = hold_fixture();
-        let (buffer, pause_gen, hold_active, hold_healthy, device) = (
+        let (buffer, pause_gen, hold_active, hold_healthy, owner, device) = (
             Arc::clone(&parts.0),
             Arc::clone(&parts.1),
             Arc::clone(&parts.2),
             Arc::clone(&parts.3),
             Arc::clone(&parts.4),
+            Arc::clone(&parts.5),
         );
         engage_pause_hold(
             Arc::clone(&buffer),
             Arc::clone(&pause_gen),
             Arc::clone(&hold_active),
             Arc::clone(&hold_healthy),
+            Arc::clone(&owner),
             1,
             SilencePolicy {
                 hold_seconds: 0.05,
@@ -310,10 +434,14 @@ mod tests {
                 ticker_feeds_silence: true,
             },
         );
-        // The resume edge (the STREAMING arm bumps the generation
-        // before its is-streaming re-check): the superseded ticker
-        // exits without stopping.
+        // The resume edge, exactly as the STREAMING arm runs it
+        // (pw.rs): bump the generation FIRST, then consume the hold
+        // flag (swap false) - the superseded ticker exits without
+        // stopping and (its generation now stale) never touches the
+        // newer owner's flags.
         pause_gen.fetch_add(1, Ordering::Relaxed);
+        let was_held = hold_active.swap(false, Ordering::Relaxed);
+        assert!(was_held, "the hold owned the pause at the resume");
         std::thread::sleep(std::time::Duration::from_millis(150));
         assert_eq!(
             device.stops.load(Ordering::Relaxed),
@@ -326,18 +454,20 @@ mod tests {
     #[test]
     fn hold_forever_keeps_silence_flowing() {
         let parts = hold_fixture();
-        let (buffer, pause_gen, hold_active, hold_healthy, device) = (
+        let (buffer, pause_gen, hold_active, hold_healthy, owner, device) = (
             Arc::clone(&parts.0),
             Arc::clone(&parts.1),
             Arc::clone(&parts.2),
             Arc::clone(&parts.3),
             Arc::clone(&parts.4),
+            Arc::clone(&parts.5),
         );
         engage_pause_hold(
             Arc::clone(&buffer),
             Arc::clone(&pause_gen),
             Arc::clone(&hold_active),
             Arc::clone(&hold_healthy),
+            Arc::clone(&owner),
             1,
             SilencePolicy {
                 hold_seconds: 0.05, // ignored under forever
@@ -369,12 +499,13 @@ mod tests {
         // escalation ends that: sustained refusal → stop the device,
         // mark the hold unhealthy — the resume re-Starts.
         let parts = hold_fixture();
-        let (buffer, pause_gen, hold_active, hold_healthy, device) = (
+        let (buffer, pause_gen, hold_active, hold_healthy, owner, device) = (
             Arc::clone(&parts.0),
             Arc::clone(&parts.1),
             Arc::clone(&parts.2),
             Arc::clone(&parts.3),
             Arc::clone(&parts.4),
+            Arc::clone(&parts.5),
         );
         device.send_ok.store(false, Ordering::Relaxed); // the aid refuses everything
         engage_pause_hold(
@@ -382,6 +513,7 @@ mod tests {
             Arc::clone(&pause_gen),
             Arc::clone(&hold_active),
             Arc::clone(&hold_healthy),
+            Arc::clone(&owner),
             1,
             SilencePolicy {
                 hold_seconds: 30.0, // long window: the escalation must fire first
@@ -416,18 +548,20 @@ mod tests {
         // A sub-threshold blip stays healthy: a spurious Start on
         // resume would hit an already-streaming aid.
         let parts = hold_fixture();
-        let (buffer, pause_gen, hold_active, hold_healthy, device) = (
+        let (buffer, pause_gen, hold_active, hold_healthy, owner, device) = (
             Arc::clone(&parts.0),
             Arc::clone(&parts.1),
             Arc::clone(&parts.2),
             Arc::clone(&parts.3),
             Arc::clone(&parts.4),
+            Arc::clone(&parts.5),
         );
         engage_pause_hold(
             Arc::clone(&buffer),
             Arc::clone(&pause_gen),
             Arc::clone(&hold_active),
             Arc::clone(&hold_healthy),
+            Arc::clone(&owner),
             1,
             SilencePolicy {
                 hold_seconds: 30.0,
@@ -469,18 +603,20 @@ mod tests {
         // ticker only times the expiry; their delivery thread paces
         // silence itself.
         let parts = hold_fixture();
-        let (buffer, pause_gen, hold_active, hold_healthy, device) = (
+        let (buffer, pause_gen, hold_active, hold_healthy, owner, device) = (
             Arc::clone(&parts.0),
             Arc::clone(&parts.1),
             Arc::clone(&parts.2),
             Arc::clone(&parts.3),
             Arc::clone(&parts.4),
+            Arc::clone(&parts.5),
         );
         engage_pause_hold(
             Arc::clone(&buffer),
             Arc::clone(&pause_gen),
             Arc::clone(&hold_active),
             Arc::clone(&hold_healthy),
+            Arc::clone(&owner),
             1,
             SilencePolicy {
                 hold_seconds: 0.05,
@@ -541,6 +677,90 @@ mod tests {
     }
 
     #[test]
+    fn a_stale_ticker_never_clobbers_a_newer_holds_flags() {
+        // The pause/resume/pause sequence squeezed inside one 20 ms
+        // tick: the FIRST ticker is superseded twice, and its exit
+        // must NOT clear the SECOND hold's flags (the pre-fix bug:
+        // the stale ticker's unconditional hold_active.store(false)
+        // clobbered the newer window's true, so the next resume
+        // misjudged who owned the pause). Reproduced deterministically:
+        // engage generation 1, supersede it by a resume (gen 2) and a
+        // fresh pause (gen 3) BEFORE the first ticker's opening tick
+        // completes, then assert the new window's flags survive the
+        // stale ticker's exit.
+        let parts = hold_fixture();
+        let (buffer, pause_gen, hold_active, hold_healthy, owner, device) = (
+            Arc::clone(&parts.0),
+            Arc::clone(&parts.1),
+            Arc::clone(&parts.2),
+            Arc::clone(&parts.3),
+            Arc::clone(&parts.4),
+            Arc::clone(&parts.5),
+        );
+        // The first pause (generation 1) with a LONG window: the
+        // ticker is alive but its expiry is far away.
+        let first = pause_gen.fetch_add(1, Ordering::Relaxed) + 1;
+        engage_pause_hold(
+            Arc::clone(&buffer),
+            Arc::clone(&pause_gen),
+            Arc::clone(&hold_active),
+            Arc::clone(&hold_healthy),
+            Arc::clone(&owner),
+            first,
+            SilencePolicy {
+                hold_seconds: 30.0,
+                forever: false,
+                ticker_feeds_silence: true,
+            },
+        );
+        assert!(hold_active.load(Ordering::Relaxed));
+        // The resume edge bumps the generation (gen 2) and consumes
+        // the flag - exactly the STREAMING arm's bookkeeping.
+        pause_gen.fetch_add(1, Ordering::Relaxed);
+        hold_active.swap(false, Ordering::Relaxed);
+        // An immediate re-pause (gen 3) engages a FRESH hold before
+        // the first ticker's opening 20 ms sleep completes.
+        let third = pause_gen.fetch_add(1, Ordering::Relaxed) + 1;
+        engage_pause_hold(
+            Arc::clone(&buffer),
+            Arc::clone(&pause_gen),
+            Arc::clone(&hold_active),
+            Arc::clone(&hold_healthy),
+            Arc::clone(&owner),
+            third,
+            SilencePolicy {
+                hold_seconds: 30.0,
+                forever: false,
+                ticker_feeds_silence: true,
+            },
+        );
+        assert!(
+            hold_active.load(Ordering::Relaxed),
+            "the fresh hold's flag is set"
+        );
+        // Let the STALE (generation-1) ticker observe the mismatch
+        // and exit. It must leave the newer window's flag alone.
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        assert!(
+            hold_active.load(Ordering::Relaxed),
+            "the stale ticker's exit must not clear the newer hold's flag"
+        );
+        assert!(
+            hold_healthy.load(Ordering::Relaxed),
+            "the newer hold is healthy"
+        );
+        // End the fixture: supersede the current window so its ticker
+        // exits too (no leaked threads across tests). The stream was
+        // never stopped by any of the stale exits - that is the claim.
+        pause_gen.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(
+            device.stops.load(Ordering::Relaxed),
+            0,
+            "no window expired; nothing stopped the stream"
+        );
+    }
+
+    #[test]
     fn a_repeated_pause_supersedes_the_previous_hold_exactly_once() {
         // Repeated PAUSED reports (a pause flicker, or a second pause
         // after a resume): each engagement bumps the generation, the
@@ -548,12 +768,13 @@ mod tests {
         // CURRENT window's expiry stops the stream — one stop total,
         // no stale timers, no double stops.
         let parts = hold_fixture();
-        let (buffer, pause_gen, hold_active, hold_healthy, device) = (
+        let (buffer, pause_gen, hold_active, hold_healthy, owner, device) = (
             Arc::clone(&parts.0),
             Arc::clone(&parts.1),
             Arc::clone(&parts.2),
             Arc::clone(&parts.3),
             Arc::clone(&parts.4),
+            Arc::clone(&parts.5),
         );
         // The first window is SHORT (50 ms), the superseding one LONG
         // (300 ms): an UNSUPERSEDED first ticker would stop at its
@@ -577,6 +798,7 @@ mod tests {
             Arc::clone(&pause_gen),
             Arc::clone(&hold_active),
             Arc::clone(&hold_healthy),
+            Arc::clone(&owner),
             first,
             first_policy,
         );
@@ -587,6 +809,7 @@ mod tests {
             Arc::clone(&pause_gen),
             Arc::clone(&hold_active),
             Arc::clone(&hold_healthy),
+            Arc::clone(&owner),
             second,
             second_policy,
         );
@@ -609,5 +832,137 @@ mod tests {
             "exactly one stop across the repeated pauses"
         );
         assert!(!hold_active.load(Ordering::Relaxed));
+    }
+
+    /// The spawn-failure fallback: the pause is served the LEGACY way
+    /// (immediate stop), the flags are cleared honestly, and nothing
+    /// blocks. This is the extracted fallback body engage_pause_hold
+    /// runs when the ticker thread cannot spawn.
+    #[test]
+    fn hold_spawn_failure_serves_the_legacy_immediate_stop() {
+        let parts = hold_fixture();
+        let (buffer, _pause_gen, hold_active, hold_healthy, owner, device) = (
+            Arc::clone(&parts.0),
+            Arc::clone(&parts.1),
+            Arc::clone(&parts.2),
+            Arc::clone(&parts.3),
+            Arc::clone(&parts.4),
+            Arc::clone(&parts.5),
+        );
+        // The engagement state a failing spawn would have left.
+        hold_active.store(true, Ordering::Relaxed);
+        hold_healthy.store(true, Ordering::Relaxed);
+        hold_spawn_failed_fallback(&buffer, &hold_active, &hold_healthy, &owner);
+        assert!(!hold_active.load(Ordering::Relaxed));
+        assert!(!hold_healthy.load(Ordering::Relaxed));
+        assert_eq!(
+            device.stops.load(Ordering::Relaxed),
+            1,
+            "the fallback stops the stream immediately (the legacy hold_seconds=0 path)"
+        );
+        assert_eq!(device.local_stops.load(Ordering::Relaxed), 0);
+    }
+
+    /// The fallback must not stall the caller: it is a bounded, non-
+    /// blocking sequence (two atomic stores + one lock-protected
+    /// stop). Assert the whole thing completes well inside the
+    /// smallest realistic hold window; an inline-ticker regression
+    /// (the previous fallback) would blow straight through this bound
+    /// with hold_seconds=30.
+    #[test]
+    fn hold_spawn_failure_is_bounded_and_never_blocks_the_callback() {
+        let parts = hold_fixture();
+        let (buffer, _gen, hold_active, hold_healthy, owner, _device) = (
+            Arc::clone(&parts.0),
+            Arc::clone(&parts.1),
+            Arc::clone(&parts.2),
+            Arc::clone(&parts.3),
+            Arc::clone(&parts.4),
+            Arc::clone(&parts.5),
+        );
+        hold_active.store(true, Ordering::Relaxed);
+        hold_healthy.store(true, Ordering::Relaxed);
+        let started = std::time::Instant::now();
+        hold_spawn_failed_fallback(&buffer, &hold_active, &hold_healthy, &owner);
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(500),
+            "the fallback is immediate; an inline-ticker regression blocks for the whole window"
+        );
+    }
+
+    /// THE reviewer interleaving: a STALE ticker (generation 1) whose
+    /// clear runs AFTER a newer pause (generation 3) AND its resume
+    /// (generation 4, which consumed the hold flag) must NOT
+    /// resurrect the consumed flag. The old post-CAS "restore if the
+    /// generation changed" did exactly that: it saw gen 4 != 1 and
+    /// re-stored hold_active=true after the resume had consumed it.
+    /// The ownership lock makes the clear's check-and-store one atomic
+    /// step: by the time the ticker holds the lock, the resume has
+    /// already consumed (gen 4 != 1 => no store, no restore).
+    #[test]
+    fn a_stale_ticker_never_resurrects_a_consumed_hold_after_a_newer_pause_and_resume() {
+        let parts = hold_fixture();
+        let (buffer, pause_gen, hold_active, hold_healthy, owner, device) = (
+            Arc::clone(&parts.0),
+            Arc::clone(&parts.1),
+            Arc::clone(&parts.2),
+            Arc::clone(&parts.3),
+            Arc::clone(&parts.4),
+            Arc::clone(&parts.5),
+        );
+        // Engage a hold for generation 1 (the ticker that will go stale).
+        {
+            let mut token = owner.lock().unwrap();
+            hold_active.store(true, Ordering::Relaxed);
+            hold_healthy.store(true, Ordering::Relaxed);
+            *token = 1;
+        }
+        // A newer pause supersedes it (generation 3) with its own hold.
+        pause_gen.store(3, Ordering::Relaxed);
+        {
+            let mut token = owner.lock().unwrap();
+            hold_active.store(true, Ordering::Relaxed);
+            hold_healthy.store(true, Ordering::Relaxed);
+            *token = 3;
+        }
+        // Its resume consumes the flag (generation 4) — exactly the
+        // pw.rs STREAMING arm's ownership-locked consumption.
+        pause_gen.store(4, Ordering::Relaxed);
+        {
+            let _token = owner.lock().unwrap();
+            let _held = hold_active.swap(false, Ordering::Relaxed);
+        }
+        assert!(
+            !hold_active.load(Ordering::Relaxed),
+            "the resume consumed the hold"
+        );
+        // The STALE generation-1 ticker's clear finally runs (it was
+        // parked across the whole newer pause + resume) — for BOTH of
+        // the flags its exit path clears.
+        clear_flag_if_owned(&owner, &pause_gen, &hold_active, 1);
+        assert!(
+            !hold_active.load(Ordering::Relaxed),
+            "the stale clear must NOT resurrect the consumed flag"
+        );
+        // The healthy flag is owned by the same generation discipline:
+        // the newer window set it, the resume consumed the window, and
+        // the stale clear must leave the CURRENT (post-resume) value
+        // untouched. Drive the full sequence for it: a newer pause
+        // re-engages (generation 5, healthy=true), and the stale
+        // ticker's healthy-clear must not touch it either.
+        pause_gen.store(5, Ordering::Relaxed);
+        {
+            let mut token = owner.lock().unwrap();
+            hold_healthy.store(true, Ordering::Relaxed);
+            *token = 5;
+        }
+        clear_flag_if_owned(&owner, &pause_gen, &hold_healthy, 1);
+        assert!(
+            hold_healthy.load(Ordering::Relaxed),
+            "the stale clear must not touch a newer window's healthy flag"
+        );
+        // And the device never saw a stop from the stale window.
+        assert_eq!(device.stops.load(Ordering::Relaxed), 0);
+        let _ = buffer;
     }
 }

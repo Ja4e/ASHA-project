@@ -68,6 +68,11 @@ pub enum ManagerEvent {
         connected: bool,
         rssi: i16,
         battery: Option<u8>,
+        /// The parsed ASHA advertisement when the device broadcast
+        /// one (R2): HiSyncId prefix + side + binaural. Stage C's
+        /// known-aid recognition keys on it. None = no ASHA service
+        /// data in the advertisement.
+        advert: Option<crate::asha_advert::AshaAdvert>,
     },
     /// The device is connected, resolved and ASHA-ready.
     DeviceReady {
@@ -670,8 +675,12 @@ impl BluetoothManager {
         if was_first {
             for device in self.monitor.devices() {
                 // The same candidate filter as the monitor's live
-                // Path: ASHA-verified OR a configured-name match.
+                // path: ASHA-verified OR a configured-name match OR an
+                // ASHA advertisement (R2 — the advert route must hold
+                // here too, or a first subscriber would never learn of
+                // an advert-only device discovered during start).
                 if !device.is_asha()
+                    && !device.asha_advert.is_some()
                     && !crate::monitor::name_matches(
                         &self.settings.monitor.name_filters,
                         &device.alias,
@@ -686,6 +695,7 @@ impl BluetoothManager {
                     connected: device.connected,
                     rssi: device.rssi,
                     battery: device.battery,
+                    advert: device.asha_advert,
                 });
                 if device.connected && device.services_resolved && device.is_asha() {
                     self.emit(&ManagerEvent::DeviceReady {
@@ -783,6 +793,7 @@ impl BluetoothManager {
                         connected: d.connected,
                         rssi: d.rssi,
                         battery: d.battery,
+                        advert: d.asha_advert,
                     });
                 }
                 ManagerMsg::Monitor(MonitorEvent::DeviceReady(d)) => {

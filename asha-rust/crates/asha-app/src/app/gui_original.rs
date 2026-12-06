@@ -138,6 +138,7 @@ mod feed_tests {
             connected: true,
             rssi: -58,
             battery: Some(87),
+            advert: None,
         });
         reg.on_manager_event(&ManagerEvent::DeviceReady {
             mac: mac.to_owned(),
@@ -225,6 +226,7 @@ mod feed_tests {
             connected: false,
             rssi: 0,
             battery: None,
+            advert: None,
         });
         let model2 = feed_model(&locked(reg2), None);
         assert_eq!(model2.left.rssi, None, "RSSI 0 means not observed");

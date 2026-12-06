@@ -821,6 +821,8 @@ impl Application {
                 let session_app = Arc::clone(self);
                 let session_app_restart = Arc::clone(self);
                 let coordinator_for_feed = Arc::clone(&self.coordinator);
+                let output_volume_for_feed = Arc::clone(&self.output_volume);
+                let system_volume_for_feed = Arc::clone(&self.system_volume);
                 let volume = asha_gui::original::VolumeActions {
                     set_stream_volume: Arc::new(move |side, value| {
                         let app_side = match side {
@@ -1032,6 +1034,95 @@ impl Application {
                             }
                             model.target_save_status =
                                 target_save_status_for_feed.lock().unwrap().clone();
+                            // P2 — THE PER-OUTPUT VOLUME DIAGNOSTICS:
+                            // every physical output the strategy
+                            // layer serves, one line each (identity,
+                            // mechanism, requested logical/raw,
+                            // confirmed raw, published gain, pending
+                            // operation, failure/capability state).
+                            model.output_volume_lines = output_volume_for_feed
+                                .output_report()
+                                .iter()
+                                .map(|o| {
+                                    let sink = &o.output.sink;
+                                    let category = match o.output.category {
+                                        asha_audio::output_strategy::OutputCategory::Asha => {
+                                            "ASHA"
+                                        }
+                                        asha_audio::output_strategy::OutputCategory::ClassicAudio => "Classic A2DP",
+                                        asha_audio::output_strategy::OutputCategory::LeAudio => "LE Audio",
+                                        asha_audio::output_strategy::OutputCategory::Unknown => "unknown transport",
+                                    };
+                                    let mechanism = match o.mechanism {
+                                        asha_audio::output_strategy::OutputMechanism::HardwareUnity => "hardware (branch at unity)",
+                                        asha_audio::output_strategy::OutputMechanism::SoftwareGain => "software gain",
+                                        asha_audio::output_strategy::OutputMechanism::None => "idle",
+                                    };
+                                    let logical = o.requested_logical;
+                                    let requested = match o.requested_raw {
+                                        Some(raw) => format!("{logical:.0}% -> raw {raw}"),
+                                        None => format!("{logical:.0}% (software)"),
+                                    };
+                                    let confirmed = match o.confirmed_raw {
+                                        Some(raw) => format!("confirmed at raw {raw}"),
+                                        None => "not confirmed".to_owned(),
+                                    };
+                                    let gain = match o.published_gain {
+                                        Some(g) => format!("branch gain {g:.2}"),
+                                        None => "branch gain unpublished".to_owned(),
+                                    };
+                                    let state = match &o.pending_op {
+                                        Some(op) => format!("pending write #{} (generation {})", op.op_seq, op.connection_generation),
+                                        None => match o.status {
+                                            asha_audio::output_strategy::OutputVolumeStatus::Ready => "ready".to_owned(),
+                                            asha_audio::output_strategy::OutputVolumeStatus::PendingHardware => "pending hardware".to_owned(),
+                                            asha_audio::output_strategy::OutputVolumeStatus::FailedHardware => "HARDWARE WRITE FAILED (branch at unity; the device's own level governs)".to_owned(),
+                                            asha_audio::output_strategy::OutputVolumeStatus::FailedSoftware => "software gain write failed".to_owned(),
+                                            asha_audio::output_strategy::OutputVolumeStatus::Unsupported => "no hardware volume capability (software-served)".to_owned(),
+                                            asha_audio::output_strategy::OutputVolumeStatus::Degraded => "capability unknown (safe software strategy)".to_owned(),
+                                        },
+                                    };
+                                    // P2 — the ownership-aware control
+                                    // availability (P1.4) + the lane
+                                    // queue state (P0.2) + the failure
+                                    // detail and last verified
+                                    // readback (P1.8): the diagnostics
+                                    // distinguish hardware-supported
+                                    // from system-owned from failed.
+                                    let control = match o.control_availability {
+                                        Some(asha_audio::output_strategy::ControlAvailability::OwnedBySystem) => "; control: owned by the system audio stack (PipeWire)",
+                                        Some(asha_audio::output_strategy::ControlAvailability::PropertyAbsent) => "; control: no hardware volume property",
+                                        Some(asha_audio::output_strategy::ControlAvailability::PropertyPresent) => "; control: property present",
+                                        Some(asha_audio::output_strategy::ControlAvailability::ControlSupported) => "; control: supported",
+                                        Some(asha_audio::output_strategy::ControlAvailability::UsableNow) => "; control: usable",
+                                        Some(asha_audio::output_strategy::ControlAvailability::TemporarilyUnavailable) => "; control: temporarily unavailable",
+                                        Some(asha_audio::output_strategy::ControlAvailability::Failed) | None => "",
+                                    };
+                                    let queue = if o.queued_writes > 0 || o.lane_busy {
+                                        format!("; queue: {} queued, {}", o.queued_writes, if o.lane_busy { "executing" } else { "idle" })
+                                    } else {
+                                        String::new()
+                                    };
+                                    let failure = match &o.last_failure {
+                                        Some(f) => format!("; last failure: {f}"),
+                                        None => String::new(),
+                                    };
+                                    let readback = match o.last_readback {
+                                        Some(v) => format!("; last readback: {v}"),
+                                        None => String::new(),
+                                    };
+                                    format!("{sink} [{category}] {mechanism}: {requested}; {confirmed}; {gain}; {state}{control}{queue}{failure}{readback}")
+                                })
+                                .collect();
+                            // The route probe's degradation notice (system
+                            // volume mode): the authority's current
+                            // diagnostic, read through the controller's
+                            // shared authority handle — a genuine probe
+                            // failure the user sees in the window (an
+                            // absent default sink never sets it; a healthy
+                            // probe clears it).
+                            model.route_probe_diagnostic =
+                                system_volume_for_feed.probe_diagnostic().map(|d| d.message);
                             // The sharing topology's CONFIGURED and ACTIVE
                             // counts plus the pending/error state, and the
                             // channel selections' LIVE modes + the save

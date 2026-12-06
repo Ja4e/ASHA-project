@@ -84,6 +84,23 @@ struct SideEntry {
     /// Recovery, whose OK status races the Start issued right after it —
     /// And must not be mistaken for the Start's acceptance.
     start_epoch: u64,
+    /// R12: the socket generation this side's readiness was last
+    /// VERIFIED in, in the TRANSPORT's own socket-counter domain
+    /// (never the device's stream-session generation — the
+    /// cross-domain deadlock). Stamped at `add_side` and re-stamped
+    /// when `stream_reconnect_coc` installs a replacement socket
+    /// (both read the transport's atomic snapshot under the device
+    /// lock, so the record can never name a socket the transport has
+    /// already replaced). The Start gate compares fresh facts against
+    /// this record: a mismatch means the transport is reporting a
+    /// snapshot of a SUPERSEDED socket — refuse until it reports the
+    /// live one again. The sentinels 0 and u64::MAX mean "no
+    /// verified generation" (a transport without CoC facts, or a
+    /// reconnected transport that has not yet reported its new
+    /// socket): the generation comparison is skipped and the R7
+    /// checks alone decide, then the record heals from the passing
+    /// snapshot — a refusal can never lock out a later Start.
+    verified_socket_generation: u64,
 }
 
 /// Process-wide counter of issued ACP commands (Start and Stop). The
@@ -99,6 +116,15 @@ pub fn acp_epoch() -> u64 {
 
 fn bump_acp_epoch() -> u64 {
     ACP_EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+}
+
+/// R12: the `verified_generation` argument for a side whose record
+/// holds no verified socket (the sentinels 0 / u64::MAX). Passing the
+/// snapshot's OWN generation makes the comparison trivially hold —
+/// the R7 checks alone decide — and the record heals from the
+/// passing snapshot afterwards.
+fn f_any_generation(coc: &Option<crate::side::CocFacts>) -> u64 {
+    coc.map(|f| f.generation).unwrap_or(0)
 }
 
 /// Issue an ACP Start for one side (epoch first, then the write).
@@ -385,12 +411,23 @@ impl Device {
         // `SubscribeExtra` in the C++ is the transport's own concern.
 
         let otherstate = !inner.sides.is_empty();
+        // R12: stamp the side's verified socket generation from the
+        // transport's OWN snapshot — the two records can only ever be
+        // compared in this one domain (the transport's socket
+        // counter), and the first gate pass must not refuse a fresh
+        // side (verified 0 vs socket 1 was the field-log deadlock's
+        // arithmetic).
+        let coc_epoch = transport
+            .coc_facts(crate::audio::AudioPacket::FRAME_BYTES)
+            .map(|f| f.generation)
+            .unwrap_or(0);
         inner.sides.push(SideEntry {
             path: path.to_owned(),
             transport,
             pending: None,
             rejected_starts: 0,
             start_epoch: 0,
+            verified_socket_generation: coc_epoch,
         });
 
         // The Stop writes this transition performs complete synchronously
@@ -640,6 +677,21 @@ impl Device {
         for e in &mut inner.sides {
             if e.transport.reconnect_coc() {
                 any = true;
+                // R12: the socket was REPLACED — the old verified
+                // record names the dead socket and is void. Re-stamp
+                // it from the NEW socket's atomic snapshot right
+                // here, under the same device lock the reconnect ran
+                // in (the record can never name a socket the
+                // transport has already replaced). If the transport
+                // cannot report facts for the new socket yet, park
+                // the record at the 0 sentinel: the next gate pass
+                // then decides on the R7 checks alone and heals from
+                // the first snapshot it sees — never a lockout.
+                e.verified_socket_generation = e
+                    .transport
+                    .coc_facts(crate::audio::AudioPacket::FRAME_BYTES)
+                    .map(|f| f.generation)
+                    .unwrap_or(0);
             }
             e.pending = None;
         }
@@ -753,6 +805,74 @@ impl Device {
     fn start(self: &Arc<Self>) {
         {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            // R7: the stream-ready verification before any Start is
+            // issued. The mandatory transport requirements per side
+            // (props read, PSM known, CoC connected, writable); a
+            // missing MANDATORY requirement refuses the Start — an
+            // optional optimization (PHY/interval) never does.
+            for e in &mut inner.sides {
+                let props = e.transport.props();
+                // props_read: the setup read the 17-byte blob (a
+                // side cannot be in Stopped/Streaming without it).
+                // psm: a side past Init has its PSM (setup read it).
+                let state = e.transport.state();
+                let props_read = props.version != 0 || props.capabilities != 0;
+                let psm_known = state != crate::side::SideState::Init;
+                // R12: the CoC transport facts as ONE atomic snapshot
+                // (connect state, negotiated MTU, and the generation
+                // of the exact socket instance those facts describe —
+                // the generation travels WITH the facts so a socket
+                // replacement can never interleave between two reads;
+                // a separate "current generation" method would either
+                // be tautologically equal to the facts' generation or
+                // race a reconnect between the two reads). The
+                // snapshot's generation is compared against the
+                // side's VERIFIED record — the transport's own
+                // counter domain, never the device's stream-session
+                // generation (the cross-domain comparison locked the
+                // very first Start out forever: session 0 vs socket
+                // 1). The sentinels (0 / u64::MAX = no verified
+                // generation) skip the comparison: a fresh side or a
+                // freshly-reconnected transport cannot be locked out
+                // by a record that names no socket at all — the R7
+                // checks alone decide, and the record heals from the
+                // passing snapshot.
+                let coc = e
+                    .transport
+                    .coc_facts(crate::audio::AudioPacket::FRAME_BYTES);
+                let verified = e.verified_socket_generation;
+                let generation_is_verified = verified != 0 && verified != u64::MAX && coc.is_some();
+                let verdict = crate::side::StreamReadiness::check_coc(
+                    props_read,
+                    psm_known.then_some(1),
+                    state != crate::side::SideState::Init,
+                    e.transport.poll_writable(),
+                    coc,
+                    if generation_is_verified {
+                        verified
+                    } else {
+                        // Match any generation: the comparison is
+                        // skipped (sentinel passed below matches
+                        // every facts generation through the same
+                        // code path — see check_coc's guard).
+                        f_any_generation(&coc)
+                    },
+                );
+                if !verdict.ready {
+                    tracing::warn!(
+                        "start refused: stream not ready — {} (R7/R12 mandatory gate)",
+                        verdict.missing
+                    );
+                    return;
+                }
+                // The gate passed: heal the verified record from the
+                // passing snapshot (a no-op unless the record was a
+                // sentinel or the socket changed since the last
+                // Start).
+                if let Some(f) = coc {
+                    e.verified_socket_generation = f.generation;
+                }
+            }
             inner.encoder_left = Encoder::new(EncoderRate::RATE_64000);
             inner.encoder_right = Encoder::new(EncoderRate::RATE_64000);
             inner.audio_seq = 0;

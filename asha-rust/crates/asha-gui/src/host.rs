@@ -649,6 +649,33 @@ impl GtkUiHost {
             }
             post(&s, close_window);
         }));
+
+        // The system-mode route probe's degradation notice: a genuine
+        // probe failure shows on the status label; a healthy pass
+        // (empty message) restores it from the model. The label is
+        // the SAME one the manual-GATT results write — one status
+        // line, no second notification system. The notice text is
+        // the authority's stable user-facing wording (never a debug
+        // dump); an absent default sink never publishes here.
+        let s = Arc::clone(sh);
+        subs.push(events.subscribe("RouteProbeDegraded", move |e| {
+            if s.stop_requested.load(Ordering::SeqCst) {
+                return;
+            }
+            let Event::RouteProbeDegraded { message, .. } = e else {
+                return;
+            };
+            let text = if message.is_empty() {
+                s.model.gatt_ready_text(None)
+            } else {
+                message.clone()
+            };
+            post(&s, move |ui| {
+                if let Some(label) = &*ui.status.borrow() {
+                    label.set_text(&text);
+                }
+            });
+        }));
     }
 
     /// Create and show the window. Idempotent if already open.

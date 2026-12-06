@@ -58,7 +58,9 @@ fn bin(name: &str) -> String {
         assert!(Path::new(&p).exists(), "{p} missing (ASHA_BIN_DIR)");
         return p;
     }
-    let p = format!("{}/../../target/release/{name}", env!("CARGO_MANIFEST_DIR"));
+    let target_root = std::env::var("CARGO_TARGET_DIR")
+        .unwrap_or_else(|_| format!("{}/../../target", env!("CARGO_MANIFEST_DIR")));
+    let p = format!("{target_root}/release/{name}");
     assert!(Path::new(&p).exists(), "{p} missing; cargo build --release");
     p
 }
@@ -333,10 +335,19 @@ fn setup(tag: &str, connect_left: bool) -> Setup {
     let config = root.join("config.json");
     std::fs::write(
         &config,
+        // SINK_WAIT_TIMEOUT pin (the lifecycle fixtures' with_sink_wait):
+        // the sampled registry default (random:15.0,25.0) blocks the
+        // audio-start thread — and with pactl on PATH every wait runs
+        // its FULL span — long enough to starve the GUI reopen
+        // handshake past its 30 s deadline. A static 1 s wait keeps
+        // the combiner start fast and every assertion deadline safe.
         serde_json::json!({
             "APP": {
                 "PRIMARY_DEVICES": ["LeftAid"],
                 "SECONDARY_DEVICES": ["RightAid"]
+            },
+            "AUDIO": {
+                "ROUTING": {"SINK_WAIT_TIMEOUT": "static:1.0"}
             }
         })
         .to_string(),

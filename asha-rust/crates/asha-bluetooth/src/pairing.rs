@@ -110,10 +110,54 @@ impl PairBeforeConnectGate {
     /// The Pair; Unknown fails (the fail-closed contract — pairing an
     /// Unresolvable device is never attempted).
     pub fn pair(&self, mac: &str) -> bool {
-        match self.pair_state(mac) {
+        let ok = match self.pair_state(mac) {
             PairState::Paired => true,
             PairState::NotPaired => self.issue_pair(mac).is_ok(),
             PairState::Unknown => false,
+        };
+        // R4: one diagnostics line per explicit pairing outcome.
+        let snapshot = self.bond_snapshot(mac);
+        let outcome = if ok {
+            crate::pairing_diagnostics::PairOutcome::Completed
+        } else {
+            crate::pairing_diagnostics::PairOutcome::Failed("Pair did not complete".into())
+        };
+        tracing::info!(
+            "{}",
+            crate::pairing_diagnostics::bond_log_line(mac, &outcome, &snapshot)
+        );
+        ok
+    }
+
+    /// R4: the bond-relevant snapshot of a device as BlueZ reports
+    /// it (Paired/Trusted/addresses). Best-effort: an unreadable
+    /// device yields the default snapshot (nothing confirmed).
+    pub fn bond_snapshot(&self, mac: &str) -> crate::pairing_diagnostics::BondSnapshot {
+        use crate::pairing_diagnostics::BondSnapshot;
+        let path = self.resolver.resolve_device_path(mac);
+        let read = |key: &str| -> Option<bool> {
+            let path = path.clone()?;
+            let proxy = zbus::blocking::Proxy::new(
+                &self.conn,
+                self.service_name.clone(),
+                ObjectPath::try_from(path.as_str()).ok()?,
+                self.properties_iface.clone(),
+            )
+            .ok()?;
+            let reply = proxy
+                .call_method("Get", &(self.device_iface.clone(), key.to_owned()))
+                .ok()?;
+            let v: zbus::zvariant::OwnedValue = reply.body().deserialize().ok()?;
+            let b: bool = v.try_into().ok()?;
+            Some(b)
+        };
+        let paired = read("Paired").unwrap_or(false);
+        BondSnapshot {
+            paired,
+            trusted: read("Trusted"),
+            bonded_confirmed: paired,
+            address: Some(mac.to_owned()),
+            object_path: path,
         }
     }
 

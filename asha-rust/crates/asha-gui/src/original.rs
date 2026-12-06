@@ -159,6 +159,19 @@ pub struct OriginalWindowModel {
     /// Whether the LIVE channel pair is fully saved in the
     /// configuration (shown as the channel status' positive state).
     pub channel_saved: bool,
+    /// P2 — THE PER-OUTPUT VOLUME DIAGNOSTICS (one line per physical
+    /// output the strategy layer serves): the physical identity, the
+    /// volume mechanism, the requested logical/raw, the CONFIRMED
+    /// raw, the published branch gain, the pending operation and the
+    /// failure/capability state — every distinguishable fact the
+    /// engine tracks, rendered for the user.
+    pub output_volume_lines: Vec<String>,
+    /// The system-mode route probe's degradation notice (`None` =
+    /// healthy / not in system mode): a genuine route-probe FAILURE
+    /// the user must see (the default sink could not be looked up or
+    /// its observation errored). An absent default sink never sets
+    /// this. Cleared by the next healthy probe.
+    pub route_probe_diagnostic: Option<String>,
 }
 
 impl Default for OriginalWindowModel {
@@ -185,6 +198,8 @@ impl Default for OriginalWindowModel {
             devices: Vec::new(),
             channel_save_error: None,
             channel_saved: true,
+            output_volume_lines: Vec::new(),
+            route_probe_diagnostic: None,
             left: OriginalDeviceModel::blank(),
             right: OriginalDeviceModel::blank(),
         }

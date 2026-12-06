@@ -393,8 +393,10 @@ fn invalid_dir_perms_fall_back_to_0700() {
 #[test]
 fn concurrent_real_binary_startup_exactly_one_wins() {
     let _serial = serial();
-    let bin = env!("CARGO_MANIFEST_DIR").to_string() + "/../../target/release/asha-manager";
-    let mock = env!("CARGO_MANIFEST_DIR").to_string() + "/../../target/release/mock_bluez";
+    let target_root = std::env::var("CARGO_TARGET_DIR")
+        .unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string() + "/../../target");
+    let bin = format!("{target_root}/release/asha-manager");
+    let mock = format!("{target_root}/release/mock_bluez");
     assert!(
         Path::new(&bin).exists(),
         "release binary missing; cargo build --release"

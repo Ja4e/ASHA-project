@@ -56,12 +56,54 @@ use crate::persistence::{
 use crate::sink::{AshaProcessManager, SinkLine, SpawnEvents};
 
 pub mod combined_output;
+
+/// The route-probe verdict (finding 3): the THREE outcomes of a
+/// node-route lookup, never conflated. The bool is the pw-mediated
+/// surface verdict; the `Err` string is returned too so the CALLER
+/// decides the log level (the expected node-removal race is debug,
+/// a backend failure is warn) — the classification itself stays a
+/// pure, directly testable function.
+#[cfg(feature = "pipewire")]
+pub fn route_probe_verdict(
+    route: Option<Result<Option<asha_audio::pw_pod::ParsedVolumes>, asha_audio::pw::PwCallError>>,
+) -> bool {
+    match route {
+        None => false, // no backend handle (the startup wiring race)
+        Some(Ok(maybe)) => maybe.is_some_and(|r| r.hardware && r.volume_step.is_some()),
+        Some(Err(_)) => false, // unknown state: P0.3 unverifiable (logged by the caller)
+    }
+}
+
+/// The PipeWire-mediated dispatch path's shared slot: the routed
+/// dispatcher + its per-sink hardware scale table (the capability
+/// feed registers a probed route's bounds; the publish closure
+/// translates the engine's raw through them — the single scale
+/// authority). A type alias for readability at the two sites that
+/// share the slot (the App field and the wiring's shared Arc).
+#[cfg(feature = "pipewire")]
+pub type PwDispatchSlot = Arc<
+    Mutex<
+        Option<(
+            Arc<crate::app::hw_dispatch::PipewireNodeVolumeDispatcher>,
+            Arc<Mutex<std::collections::BTreeMap<String, (i32, i32)>>>,
+        )>,
+    >,
+>;
 pub mod connect_cooldown;
 pub mod connection_delay;
 pub mod connection_health;
 pub mod device_lifecycle;
 pub mod forwarding;
+pub mod hw_dispatch;
+/// The GNOME-to-ASHA hardware volume bridge host (AUDIO.OUTPUT_
+/// VOLUME_MODE=hardware). The HOST and its GATT write path compile
+/// everywhere (the per-output hardware dispatcher uses them); only
+/// the PipeWire-transport bridge itself is feature-gated.
+pub mod hw_volume_bridge;
+pub mod known_aids;
+pub mod known_aids_resolver;
 pub mod manual_pairing;
+pub mod observation_hub;
 pub mod process_control;
 pub mod removal_policy;
 pub mod routing_wiring;
@@ -115,7 +157,7 @@ pub fn exit_code_forced_shutdown() -> i32 {
 
 /// The async-signal-safe shutdown signal (set only from the handler;
 /// Observed by the main loop alongside the runtime event).
-static SIG_SHUTDOWN: AtomicBool = AtomicBool::new(false);
+pub(crate) static SIG_SHUTDOWN: AtomicBool = AtomicBool::new(false);
 /// SIGUSR1: a second instance asks this one to reopen its GUI.
 static SIG_GUI_REOPEN: AtomicBool = AtomicBool::new(false);
 
@@ -134,6 +176,27 @@ pub struct Application {
     /// The forwarding-gate coordinator (FORWARDING_HOLD.ENABLED): the
     /// Application's single client of the sink control socket.
     pub gate: Mutex<Option<Arc<crate::app::forwarding::ForwardingGate>>>,
+    /// The BlueZ media-transport watcher (P1.2): Classic A2DP / LE
+    /// Audio transport discovery and volume operations, on the
+    /// manager's connection. None until the manager starts.
+    media_transport: Mutex<Option<Arc<asha_bluetooth::media_transport::MediaTransportWatcher>>>,
+    /// The shared TRANSPORT DISPATCH REGISTRY (P1.1/P1.2): the
+    /// operations (read/write/ownership) and the sink→MAC table the
+    /// routed dispatcher resolves through, LIVE at dispatch time.
+    /// The watcher installs/refreshes them on every discovery pass;
+    /// the dispatcher's closures read this very slot.
+    transport_dispatch: Arc<Mutex<crate::app::hw_dispatch::TransportDispatchRegistry>>,
+    /// The routed dispatcher's lane manager (P0.2): the per-output
+    /// serialized write queues. The device-lifecycle hooks drain an
+    /// output's lane on generation changes and departures (a queued
+    /// write from the old generation must never reach the device).
+    hardware_serializer: Arc<Mutex<Option<Arc<crate::app::hw_dispatch::OutputWriteSerializer>>>>,
+    /// P3 — the PipeWire-mediated dispatch path + its per-sink
+    /// hardware scale table (the capability feed registers a probed
+    /// route's bounds; the publish closure translates the engine's
+    /// raw through them — the single scale authority).
+    #[cfg(feature = "pipewire")]
+    pw_dispatcher: PwDispatchSlot,
     /// The ASHA stream-control engine (wired after the manager starts;
     /// The single recovery coordinator for stream transitions).
     pub stream_control: Mutex<Option<Arc<crate::app::stream_control::StreamControlEngine>>>,
@@ -169,6 +232,20 @@ pub struct Application {
     /// The combined physical-output volume controller
     /// (AUDIO.OUTPUT_VOLUME_*): the GUI slider's backend.
     output_volume: Arc<crate::app::combined_output::OutputVolumeController>,
+    /// The hardware-volume bridge (AUDIO.OUTPUT_VOLUME_MODE=hardware
+    /// with the native backend): GNOME's sink-volume requests become
+    /// ASHA GATT writes; the confirmed volume is published back with
+    /// the unity software-volume guard. None in every other mode.
+    #[cfg(feature = "pipewire")]
+    hw_volume: Mutex<
+        Option<
+            Arc<
+                crate::app::hw_volume_bridge::HardwareVolumeBridge<
+                    crate::app::hw_volume_bridge::AppHwVolumeHost,
+                >,
+            >,
+        >,
+    >,
     /// The system-mode volume authority (see the App field).
     system_volume: Arc<crate::app::combined_output::SystemVolumeAuthority>,
     ///: the routing targets' identity registry
@@ -187,6 +264,25 @@ pub struct Application {
     /// Hearing aid MAC + one per routing target) and the ASHA side
     /// Identities read at `DeviceReady`.
     device_lifecycle: Arc<Mutex<DeviceLifecycleRegistry>>,
+    /// The persisted known-aids store (R1): verified identities keyed
+    /// by (hi_sync_id, side), written at `DeviceReady`, loaded at
+    /// startup. None only in tests that never reach a `DeviceReady`.
+    known_aids: Option<Arc<crate::app::known_aids::KnownAidsStore>>,
+    /// Stage C: the known-aids reader bridge (advert resolution,
+    /// rotation-tolerant candidate lookup, identity claims).
+    known_aids_resolver: Arc<crate::app::known_aids_resolver::KnownAidResolver>,
+    /// Stage E: the controlled bond-recovery actor — DESTRUCTIVE, so
+    /// it is built ONLY when RECONN.BOND_RECOVERY_ENABLED is
+    /// explicitly set (default: the field stays None and nothing can
+    /// ever remove a bond). Fail-closed evidence validation, once per
+    /// (device, generation, signature), serialized per device by the
+    /// manager's own remove/pair paths.
+    bond_recovery: Mutex<Option<Arc<asha_bluetooth::bond_recovery::BondRecoveryPolicy>>>,
+    /// Stage B: the observation hub — mgmt observer (read-only),
+    /// address observations, failure evidence, shadow recovery
+    /// verification, the recovery timeline. One per process; never
+    /// in the sink.
+    observation_hub: Arc<crate::app::observation_hub::ObservationHub>,
     packet_loss: Arc<Mutex<PacketLossAdjuster>>,
     sink: Arc<AshaProcessManager>,
     /// The GUI's process-control state (the Kill All / Restart
@@ -203,6 +299,11 @@ pub struct Application {
     /// To keep the session state alive; the GUI writer reads it.)
     #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     volume_sync: Arc<volume_sync::VolumeSync>,
+    /// The hardware-volume bridge's host deps (see the App field
+    /// `hw_volume`). Kept on the App so the bridge start path can
+    /// clone the Arc without re-reading the config.
+    #[cfg(feature = "pipewire")]
+    hw_volume_host: Arc<crate::app::hw_volume_bridge::AppHwVolumeHost>,
     saver: Arc<Mutex<LatencyConfigSaver>>,
     main_loop_tick: f64,
     shutdown_watchdog_timeout: f64,
@@ -253,6 +354,12 @@ pub struct Application {
     /// Device lifecycle summary whenever it changes.
     device_lifecycle_log: bool,
     sink_wait_timeout: f64,
+    /// The last audio-server-rebuild START (debounce bookkeeping for
+    /// [`Self::on_audio_server_restarted`]): a subscriber that dies
+    /// over and over (pactl present, no server reachable) must not
+    /// re-trigger a full topology rebuild — each holding the combiner
+    /// mutex for a whole sink-wait — more than once per settle window.
+    last_server_rebuild: std::sync::Mutex<Option<Instant>>,
     sink_poll_interval: f64,
     /// `REGEX.RING_PATTERN`, compiled on first use.
     ring_regex: std::sync::OnceLock<regex::Regex>,
@@ -452,13 +559,34 @@ impl Application {
             Arc::clone(&routing.make_backend),
             logger,
         );
+        // The shared transport dispatch registry (P1.2): created
+        // once, handed to the routed dispatcher's closures below and
+        // REUSED as the Application field (the watcher refreshes it).
+        let transport_dispatch_shared: Arc<
+            Mutex<crate::app::hw_dispatch::TransportDispatchRegistry>,
+        > = Arc::new(Mutex::new(
+            crate::app::hw_dispatch::TransportDispatchRegistry::default(),
+        ));
+        // The shared serializer slot (P0.2): the routed dispatcher's
+        // lane manager, stored so the device-lifecycle hooks can
+        // invalidate an output's queued writes on generation changes
+        // and departures. None until the dispatcher is installed.
+        let hardware_serializer_shared: Arc<
+            Mutex<Option<Arc<crate::app::hw_dispatch::OutputWriteSerializer>>>,
+        > = Arc::new(Mutex::new(None));
+        // P3 — the shared PipeWire-mediated path slot: the
+        // dispatcher + its per-sink scale table, stored so the
+        // capability feed can register a probed route's hardware
+        // bounds. None until the dispatcher is installed (and on
+        // non-pipewire builds entirely absent).
+        #[cfg(feature = "pipewire")]
+        let pw_dispatcher_shared: PwDispatchSlot = Arc::new(Mutex::new(None));
         let output_volume = crate::app::combined_output::OutputVolumeController::from_resolver(
             &config.resolver,
             Arc::clone(&routing.make_backend),
             Logger::new("OUTPUT-VOLUME"),
         );
         let combiner_enabled = combiner_enabled && !routing.disabled;
-        let combiner = build_combiner(&config.resolver, routing.routing_mode);
         //: the routing targets' identity registry.
         let target_registry = Arc::new(Mutex::new(TargetPair::from_resolver(
             &config.resolver,
@@ -466,6 +594,24 @@ impl Application {
         )));
         //: the per-device lifecycle registry.
         let device_lifecycle = Arc::new(Mutex::new(DeviceLifecycleRegistry::default()));
+        // R1: the persisted known-aids store (verified identities,
+        // keyed by (hi_sync_id, side)). Loaded beside the config; a
+        // malformed or missing file degrades to "no known aids"
+        // (logged, never fatal).
+        let known_aids = {
+            let path = crate::app::known_aids::store_path_from_config(&config.resolver);
+            match crate::app::known_aids::KnownAidsStore::open(&path) {
+                Ok(store) => Some(Arc::new(store)),
+                Err(e) => {
+                    logger.warn(&format!(
+                        "known-aids store at {} could not be opened ({e}); \
+                         known-aid recognition is disabled for this run",
+                        path.display()
+                    ));
+                    None
+                }
+            }
+        };
         let get_bool = |key: &str, default: bool| {
             config
                 .resolver
@@ -548,6 +694,245 @@ impl Application {
             crate::persistence::VolumePersistenceSettings::from_resolver(&config.resolver),
             Logger::new("VOLUME"),
         );
+
+        let combiner = build_combiner(&config.resolver, routing.routing_mode);
+        // The hardware-volume bridge host deps (AUDIO.OUTPUT_VOLUME_
+        // MODE=hardware): the shared surfaces the bridge writes
+        // through. Built here (before the App struct) because the
+        // bridge start gate needs the RESOLVED mode and the native
+        // handle, and the App fields below own the Arcs.
+        // The host's deps are all manager-channel types (no
+        // PipeWire): it is built UNCONDITIONALLY — the per-output
+        // hardware dispatcher (P0.1) uses its GATT write path in
+        // every configuration; only the PipeWire-watching bridge
+        // (hw_volume_ensure) is feature-gated.
+        let hw_volume_host = Arc::new(crate::app::hw_volume_bridge::AppHwVolumeHost {
+            manager: Arc::clone(&manager_slot),
+            volume: Arc::clone(&volume_sync),
+            lifecycle: Arc::clone(&device_lifecycle),
+            retry: volume_retry_settings(&config.resolver),
+            volume_uuid: config
+                .resolver
+                .get(
+                    "GATT.VOLUME_ID",
+                    asha_config::TypeHint::Str,
+                    None,
+                    None,
+                    None,
+                )
+                .as_str()
+                .unwrap_or("00e4ca9e-ab14-41e4-8823-f9e70c7e91df")
+                .to_owned(),
+            volume_sec_uuid: config
+                .resolver
+                .get(
+                    "GATT.VOLUME_SEC_ID",
+                    asha_config::TypeHint::Str,
+                    None,
+                    None,
+                    None,
+                )
+                .as_str()
+                .unwrap_or("00e4ca9e-ab14-41e4-8823-f9e70c7e91df")
+                .to_owned(),
+        });
+        // P0.1 — THE REAL HARDWARE DISPATCH: install the routed
+        // dispatcher (ASHA GATT + BlueZ MediaTransport) into the
+        // output-volume controller. Every per-output hardware action
+        // the strategy engine computes now reaches its physical
+        // device; the completions report back through the
+        // controller's channel with the strict operation-identity
+        // match (P0.2). The sink→MAC resolution is LIVE at dispatch
+        // time (a note/forget at runtime moves with the topology,
+        // never a stale capture).
+        {
+            use crate::app::hw_dispatch::{
+                AshaOutputDispatcher, MediaTransportOutputDispatcher, OutputWriteSerializer,
+                RoutedDispatcher,
+            };
+            let lifecycle_for_sink = Arc::clone(&device_lifecycle);
+            // ASHA: the sink `asha_<hisync>` is spelled by every
+            // GATT-verified identity of that pair (identity_macs +
+            // identity(mac) are the registry's public surface).
+            let asha_macs_of: crate::app::hw_dispatch::SinkMacResolver = Arc::new(move |sink| {
+                let reg = lifecycle_for_sink.lock().unwrap();
+                reg.identity_macs()
+                    .into_iter()
+                    .filter(|mac| {
+                        reg.identity(mac)
+                            .map(|id| format!("asha_{:x}", id.hi_sync_id) == sink)
+                            .unwrap_or(false)
+                    })
+                    .collect()
+            });
+            // Classic/LE: the media-transport watcher (P1.2) owns the
+            // sink→MAC table; the dispatcher resolves through the
+            // SHARED registry (Application.transport_dispatch) — LIVE
+            // at dispatch time, so the watcher's refreshes move the
+            // dispatch without any re-wiring. Until a transport sink
+            // is registered the transport arm resolves EMPTY — the
+            // dispatch fails honestly (the write is never
+            // fabricated).
+            let registry_for_macs = Arc::clone(&transport_dispatch_shared);
+            let transport_macs_of: crate::app::hw_dispatch::SinkMacResolver =
+                Arc::new(move |sink| registry_for_macs.lock().unwrap().macs_of(sink));
+            let host_for_gatt = Arc::clone(&hw_volume_host);
+            use crate::app::hw_volume_bridge::BridgeHostDeps as _;
+            // The ASHA GATT write: the SAME retrying-writer contract
+            // the hardware-volume bridge uses (the host's gatt_write —
+            // RETRY.VOLUME_*, the manager's single connection).
+            let asha_write: crate::app::hw_dispatch::GattVolumeWrite =
+                Arc::new(move |mac, byte| host_for_gatt.gatt_write(mac, byte));
+            // P0.1 — THE COMPLETION CONTRACT: the serializer reports
+            // the EXACT ORIGINAL (HardwareOpId, HardwareWriteResult)
+            // pair; the controller's on_hardware_completion runs the
+            // engine's strict identity gate. No sink-name lookup, no
+            // current-pending reconstruction — an old completion can
+            // never confirm a newer request.
+            let controller_for_completion = Arc::clone(&output_volume);
+            let completion: crate::app::hw_dispatch::DispatchCompletion =
+                Arc::new(move |op, result| {
+                    controller_for_completion.on_hardware_completion(op, result);
+                });
+            let controller_for_progress = Arc::clone(&output_volume);
+            let on_progress: crate::app::hw_dispatch::LaneProgress =
+                Arc::new(move |sink, queued, busy| {
+                    controller_for_progress.on_lane_progress(sink, queued, busy);
+                });
+            let logger_for_dispatch = Logger::new("OUTPUT-VOLUME");
+            // P0.2 — THE PER-OUTPUT SERIALIZED LANES: every sink's
+            // hardware writes execute in REQUEST order on the sink's
+            // OWN lane; different sinks run concurrently. ASHA pairs
+            // share one lane (one logical output surface).
+            let serializer = Arc::new(OutputWriteSerializer::new(
+                Arc::clone(&completion),
+                on_progress,
+                logger_for_dispatch,
+            ));
+            // The MediaTransport path's operations: the watcher (P1.2)
+            // installs them when it starts; until then every call
+            // answers Err (the honest no-watcher answer).
+            let ops_for_read = Arc::clone(&transport_dispatch_shared);
+            let ops_for_write = Arc::clone(&transport_dispatch_shared);
+            let ops_for_own = Arc::clone(&transport_dispatch_shared);
+            let t_read: crate::app::hw_dispatch::TransportRead =
+                Arc::new(move |mac| match ops_for_read.lock().unwrap().operations() {
+                    Some((read, _, _)) => read(mac),
+                    None => Err(crate::app::hw_dispatch::TransportError::NoWatcher),
+                });
+            let t_write: crate::app::hw_dispatch::TransportWrite =
+                Arc::new(
+                    move |mac, raw| match ops_for_write.lock().unwrap().operations() {
+                        Some((_, write, _)) => write(mac, raw),
+                        None => Err(crate::app::hw_dispatch::TransportError::NoWatcher),
+                    },
+                );
+            let t_own: crate::app::hw_dispatch::TransportOwnership =
+                Arc::new(move |mac| match ops_for_own.lock().unwrap().operations() {
+                    Some((_, _, own)) => own(mac),
+                    None => Err(crate::app::hw_dispatch::TransportError::NoWatcher),
+                });
+            // P3 — the PipeWire-mediated publish surface: the raw the
+            // engine quantized is translated by THE SAME scale the
+            // wiring registered (the single authority) and published
+            // on the output's node Props — PipeWire, the transport
+            // acquirer, executes the hardware write. The per-sink
+            // scale table is fed by the capability path below (each
+            // PW-mediated output registers its route's bounds).
+            #[cfg(feature = "pipewire")]
+            let pw_scales: std::sync::Arc<
+                std::sync::Mutex<std::collections::BTreeMap<String, (i32, i32)>>,
+            > = std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new()));
+            #[cfg(feature = "pipewire")]
+            let pw_publish: crate::app::hw_dispatch::PwPublish = {
+                let transport = routing.native_handle.clone();
+                let scales = std::sync::Arc::clone(&pw_scales);
+                std::sync::Arc::new(move |sink: &str, raw: i32| {
+                    use crate::app::hw_dispatch::PwPublishError;
+                    let transport = transport.as_ref().ok_or(PwPublishError::NoBackend)?;
+                    let (min, max) =
+                        scales.lock().unwrap().get(sink).copied().ok_or_else(|| {
+                            PwPublishError::NoScale {
+                                sink: sink.to_owned(),
+                            }
+                        })?;
+                    // A degenerate or non-finite scale is INVALID: it
+                    // must never be answered with full volume (the
+                    // old `max <= min => 1.0` silently requested the
+                    // AVRCP maximum on every degenerate range). The
+                    // write is refused instead — the controller keeps
+                    // the previous valid volume state, the hardware
+                    // is untouched, and the diagnostic names the
+                    // offending bounds.
+                    let linear =
+                        raw_to_linear(sink, raw, min, max).map_err(PwPublishError::InvalidScale)?;
+                    // ONE channel vector on the node's Props: the
+                    // HARDWARE-flagged channelVolumes publication with
+                    // the unity softVolumes guard — the verified
+                    // write surface the native backend exposes.
+                    transport
+                        .set_node_hardware_volume(sink, &[linear], false)
+                        .map_err(crate::app::hw_dispatch::PwPublishError::from)
+                })
+            };
+            let routed = Arc::new(RoutedDispatcher::new(
+                Arc::new(AshaOutputDispatcher::new(
+                    asha_macs_of,
+                    asha_write,
+                    Arc::clone(&serializer),
+                    logger_for_dispatch,
+                )),
+                Arc::new(MediaTransportOutputDispatcher::new(
+                    transport_macs_of,
+                    t_read,
+                    t_write,
+                    t_own,
+                    (0, 255), // the widest transport scale; the watcher's write clamps per-transport
+                    Arc::clone(&serializer),
+                    logger_for_dispatch,
+                )),
+                {
+                    #[cfg(feature = "pipewire")]
+                    {
+                        Some(Arc::new(
+                            crate::app::hw_dispatch::PipewireNodeVolumeDispatcher::new(
+                                pw_publish,
+                                Arc::clone(&serializer),
+                                logger_for_dispatch,
+                            ),
+                        ))
+                    }
+                    #[cfg(not(feature = "pipewire"))]
+                    {
+                        None
+                    }
+                },
+                serializer,
+            ));
+            #[cfg(feature = "pipewire")]
+            {
+                if let Some(pw_disp) = routed.pw_dispatcher() {
+                    *pw_dispatcher_shared.lock().unwrap() =
+                        Some((pw_disp, std::sync::Arc::clone(&pw_scales)));
+                }
+            }
+            // The serializer the wiring's invalidation hooks use
+            // (generation changes / departures drain the lanes).
+            *hardware_serializer_shared.lock().unwrap() = Some(routed.serializer());
+            output_volume.install_hardware_dispatcher(
+                routed,
+                Box::new(
+                    |_op: &asha_audio::output_strategy::HardwareOpId,
+                     _result: &asha_audio::output_strategy::HardwareWriteResult| {
+                        // The routed dispatcher reports through its OWN
+                        // completion channel (the Arc above); this boxed
+                        // callback is the controller's formal channel —
+                        // the no-op twin so the installation completes
+                        // without a reference cycle.
+                    },
+                ),
+            );
+        }
         // The sharing-topology and channel-selection runtime state:
         // the resolver values are the STARTUP truth; afterwards the
         // GUI's write channels own the configured value (the sharing
@@ -583,6 +968,18 @@ impl Application {
                 chan_mode("AUDIO.CHAN2"),
             ),
         ));
+        // Stage D: computed once (the deps struct carries the policy).
+        let sink_preserve = config
+            .resolver
+            .get(
+                "ASHA.RUST_SINK_PRESERVE",
+                asha_config::TypeHint::Bool,
+                None,
+                None,
+                None,
+            )
+            .as_bool()
+            .unwrap_or(false);
         let mut coordinator = Coordinator::new(
             policy,
             Arc::new(AppDeps {
@@ -597,6 +994,7 @@ impl Application {
                 system_volume: Arc::clone(&system_volume),
                 target_registry: Arc::clone(&target_registry),
                 device_lifecycle: Arc::clone(&device_lifecycle),
+                sink_preserve,
                 start_concurrent,
                 start_min_sides,
                 combiner_enabled,
@@ -623,60 +1021,7 @@ impl Application {
                         get("APP.PRE_CONNECT_POLL_INTERVAL", 0.05).clamp(0.005, 5.0),
                     )
                 },
-                volume_retry: {
-                    // RETRY.VOLUME_* — the engine's third policy
-                    // (defaults: disabled, max 0, delay 1 s, uncertain
-                    // Never), read like the start/stop twins.
-                    let getb = |key: &str, default: bool| {
-                        config
-                            .resolver
-                            .get(key, asha_config::TypeHint::Bool, None, None, None)
-                            .as_bool()
-                            .unwrap_or(default)
-                    };
-                    let geti = |key: &str, default: i64| {
-                        config
-                            .resolver
-                            .get(key, asha_config::TypeHint::Int, None, None, None)
-                            .as_i64()
-                            .unwrap_or(default)
-                    };
-                    let _getf = |key: &str, default: f64| {
-                        config
-                            .resolver
-                            .get(key, asha_config::TypeHint::Float, None, None, None)
-                            .as_f64()
-                            .unwrap_or(default)
-                    };
-                    asha_bluetooth::settings::OperationRetrySettings {
-                        enabled: getb("RETRY.VOLUME_ENABLED", false),
-                        max_retries: Some(geti("RETRY.VOLUME_MAX_RETRIES", 0).max(0) as u32),
-                        unlimited: getb("RETRY.VOLUME_UNLIMITED", false),
-                        // The volume retry pacing goes through the
-                        // DELAYS.OFF master like every other deliberate
-                        // Wait (RETRY.VOLUME_DELAY_S is on the forced
-                        // List).
-                        delay_s: crate::delays::seconds(
-                            &config.resolver,
-                            "RETRY.VOLUME_DELAY_S",
-                            1.0,
-                        ),
-                        on_uncertain: match config
-                            .resolver
-                            .get(
-                                "RETRY.VOLUME_ON_UNCERTAIN",
-                                asha_config::TypeHint::Str,
-                                None,
-                                None,
-                                None,
-                            )
-                            .as_str()
-                        {
-                            Some("retry") => "retry",
-                            _ => "never",
-                        },
-                    }
-                },
+                volume_retry: volume_retry_settings(&config.resolver),
                 connect_max_retries: config
                     .resolver
                     .get(
@@ -813,10 +1158,25 @@ impl Application {
             sinks_cache: Arc::new(Mutex::new(Vec::new())),
             target_save_status: Arc::new(Mutex::new(None)),
             device_lifecycle,
+            known_aids_resolver: Arc::new(crate::app::known_aids_resolver::KnownAidResolver::new(
+                known_aids.clone(),
+            )),
+            bond_recovery: Mutex::new(None),
+            known_aids,
+            observation_hub: Arc::new(crate::app::observation_hub::ObservationHub::new()),
             packet_loss,
             sink,
             process_control: process_control::ProcessControl::new(),
             volume_sync,
+            #[cfg(feature = "pipewire")]
+            hw_volume_host,
+            media_transport: Mutex::new(None),
+            transport_dispatch: Arc::clone(&transport_dispatch_shared),
+            hardware_serializer: Arc::clone(&hardware_serializer_shared),
+            #[cfg(feature = "pipewire")]
+            pw_dispatcher: Arc::clone(&pw_dispatcher_shared),
+            #[cfg(feature = "pipewire")]
+            hw_volume: Mutex::new(None),
             saver,
             main_loop_tick,
             shutdown_watchdog_timeout,
@@ -832,6 +1192,7 @@ impl Application {
             start_min_sides,
             device_lifecycle_log,
             sink_wait_timeout,
+            last_server_rebuild: std::sync::Mutex::new(None),
             sink_poll_interval,
             ring_regex: std::sync::OnceLock::new(),
             #[cfg(feature = "gui")]
@@ -899,6 +1260,40 @@ impl Application {
         manager.set_event_callback(move |event: &ManagerEvent| {
             let _ = tx.send(event.clone());
         });
+        // P1.2 — THE MEDIA-TRANSPORT WATCHER: Classic A2DP / LE Audio
+        // transport discovery on the manager's own connection. The
+        // initial discovery pass feeds the per-output capability
+        // layer (the AVRCP/VCS backends' notes); every later
+        // device-lifecycle event refreshes it (the transport set
+        // changes with connections).
+        {
+            let watcher = Arc::new(asha_bluetooth::media_transport::MediaTransportWatcher::new(
+                manager.resolver_handle(),
+                self.manager_settings.dbus.clone(),
+            ));
+            *self.media_transport.lock().unwrap() = Some(Arc::clone(&watcher));
+            // Install the transport operations into the SHARED
+            // dispatch registry (P1.1/P1.2): the routed dispatcher's
+            // read/write/ownership closures come alive — they resolve
+            // through this very slot at dispatch time, so a later
+            // watcher replacement would simply reinstall here.
+            {
+                let w = Arc::clone(&watcher);
+                let read: crate::app::hw_dispatch::TransportRead =
+                    Arc::new(move |mac| w.read_volume(mac).map_err(Into::into));
+                let w = Arc::clone(&watcher);
+                let write: crate::app::hw_dispatch::TransportWrite =
+                    Arc::new(move |mac, raw| w.write_volume(mac, raw).map_err(Into::into));
+                let w = Arc::clone(&watcher);
+                let own: crate::app::hw_dispatch::TransportOwnership =
+                    Arc::new(move |mac| w.ownership(mac).map_err(Into::into));
+                self.transport_dispatch
+                    .lock()
+                    .unwrap()
+                    .install_operations((read, write, own));
+            }
+            self.refresh_transport_capabilities(&watcher);
+        }
         std::thread::Builder::new()
             .name("asha-event-worker".to_string())
             .spawn(move || {
@@ -1040,6 +1435,25 @@ impl Application {
         // And BEFORE the sink spawns (its stream-state lines feed the
         // Engine). Constructed only when either subsystem is enabled.
         self.wire_stream_control();
+        // Stage B: the observation hub starts with the bluetooth
+        // manager — mgmt observer (observe-only; EPERM degrades to a
+        // log line), evidence + observations + timeline.
+        if self
+            .config
+            .resolver
+            .get(
+                "RECONN.MGMT_OBSERVER",
+                asha_config::TypeHint::Bool,
+                None,
+                None,
+                None,
+            )
+            .as_bool()
+            .unwrap_or(true)
+        {
+            self.observation_hub.start_mgmt_observer();
+            self.observation_hub.attach();
+        }
         self.wire_secondary_reconnect();
         self.wire_removal_policy();
         self.wire_connection_health();
@@ -1119,8 +1533,530 @@ impl Application {
         }
     }
 
+    /// Application's own combiner-running view (the AppDeps twin
+    /// serves the coordinator): the gate the hardware-volume bridge
+    /// shares. Pipewire-gated like its only caller (the default build
+    /// never reaches it — the zombie pass uses the runtime flag).
+    #[cfg(feature = "pipewire")]
+    fn combiner_running(&self) -> bool {
+        self.combiner_enabled && self.combiner.lock().unwrap().is_running()
+    }
+
+    /// Whether the hardware-volume bridge may run RIGHT NOW: the mode
+    /// is `hardware` and the native backend was selected. The SURFACE
+    /// differs by topology (see [`Self::hw_volume_surface`]): the
+    /// direct topology watches the application's own `asha_(hisync)`
+    /// node; the combined topology watches the COMBINED sink — the
+    /// node GNOME's slider actually drives. The combiner is NOT an
+    /// exclusion anymore: one request on the combined surface fans
+    /// out to BOTH aids' GATT volumes through the same dispatch, and
+    /// the unity guard keeps the loopback software gain untouched.
+    #[cfg(feature = "pipewire")]
+    fn hw_volume_allowed(&self) -> bool {
+        self.output_volume.mode() == crate::app::combined_output::VolumeMode::Hardware
+            && self.routing.native_events
+    }
+
+    /// The sink surface the bridge watches: the combiner's combined
+    /// sink when the combined topology runs (the slider's node), else
+    /// the direct topology's `asha_(hisync)` node. A topology
+    /// transition changes the watched NAME — the bridge is restarted
+    /// so the watch follows the live node.
+    #[cfg(feature = "pipewire")]
+    fn hw_volume_surface(&self) -> Option<String> {
+        if self.combiner_running() {
+            Some(self.combiner.lock().unwrap().comb.name.clone())
+        } else {
+            self.device_lifecycle
+                .lock()
+                .unwrap()
+                .any_identity()
+                .map(|identity| format!("asha_{:x}", identity.hi_sync_id))
+        }
+    }
+
+    /// Start (or restart) the hardware-volume bridge on the current
+    /// sink surface. No-op when the gate (see [`Self::hw_volume_allowed`])
+    /// refuses; the refusal is logged ONCE per transition, not per tick.
+    #[cfg(feature = "pipewire")]
+    fn hw_volume_ensure(self: &Arc<Self>) {
+        if !self.hw_volume_allowed() {
+            // Tear down an existing bridge only when the MODE or the
+            // BACKEND withdrew (never for a topology change): the
+            // watch, the publications and the GATT dispatch intent
+            // stop; the LAST confirmed volume stays applied in the
+            // aids and the software path resumes untouched.
+            let mut slot = self.hw_volume.lock().unwrap();
+            if slot.take().is_some() {
+                self.device_lifecycle.lock().unwrap().hw_volume = None;
+                self.logger.warn(
+                    "[VOL-BRIDGE] hardware volume bridge stopped (the mode is no longer \
+                     hardware, or the native backend was lost); the software volume path \
+                     resumes unchanged",
+                );
+            }
+            return;
+        }
+        let surface = match self.hw_volume_surface() {
+            Some(surface) => surface,
+            None => return, // no sink node yet; retried at the next hook
+        };
+        let mut slot = self.hw_volume.lock().unwrap();
+        // A topology transition (direct <-> combined) changes the
+        // watched node: restart the bridge so the watch follows it.
+        if let Some(bridge) = slot.as_ref() {
+            if bridge.surface() != surface {
+                self.logger.info(&format!(
+                    "[VOL-BRIDGE] sink surface moved to {surface}; restarting the watch"
+                ));
+                slot.take();
+                self.device_lifecycle.lock().unwrap().hw_volume = None;
+            }
+        }
+        if slot.is_some() {
+            return; // already watching the right surface
+        }
+        // The bridge's device set: the lifecycle registry's
+        // GATT-verified identities (mac -> last applied byte from the
+        // volume state). The set is TOPOLOGY-INDEPENDENT: both aids
+        // are dispatched in either topology.
+        let Some(transport) = self.routing.native_handle.as_ref() else {
+            // No native transport (legacy backend selected at runtime):
+            // the software path continues — the documented fallback.
+            return;
+        };
+        let devices: Vec<(String, i8)> = {
+            let lifecycle = self.device_lifecycle.lock().unwrap();
+            let last = self.coordinator.last_volume();
+            lifecycle
+                .identity_macs()
+                .into_iter()
+                .map(|mac| {
+                    // The persisted/last applied byte (ASHA.SINK_
+                    // VOLUME through VolumeSync), -1 (0xff) when none.
+                    let byte = last.unwrap_or(0xff) as i8;
+                    (mac, byte)
+                })
+                .collect()
+        };
+        if devices.is_empty() {
+            return; // nothing connected yet; retried at the next hook
+        }
+        match crate::app::hw_volume_bridge::HardwareVolumeBridge::start(
+            transport.clone(),
+            &surface,
+            &devices,
+            Arc::clone(&self.hw_volume_host),
+            Logger::new("VOL-BRIDGE"),
+        ) {
+            Ok(bridge) => {
+                *slot = Some(Arc::clone(&bridge));
+                // The lifecycle registry's participant set follows the
+                // bridge: a DeviceRemoved event removes the device from
+                // the volume group too.
+                self.device_lifecycle.lock().unwrap().hw_volume = Some(Arc::clone(&bridge));
+                let topology = if self.combiner_running() {
+                    "combined"
+                } else {
+                    "direct"
+                };
+                self.logger.info(&format!(
+                    "[VOL-BRIDGE] hardware volume bridge active on {surface} ({topology} \
+                     topology, {} device(s)); GNOME's sink-volume slider now drives the ASHA \
+                     GATT volume on BOTH aids with software gain pinned at unity",
+                    devices.len()
+                ));
+            }
+            Err(e) => {
+                // A not-yet-exported node (the combiner or the sink is
+                // still attaching) is the normal early-life case: the
+                // next hook retries. If the node NEVER appears the
+                // bridge stays down and the software path continues —
+                // the documented fallback.
+                self.logger.debug(&format!(
+                    "[VOL-BRIDGE] bridge start on {surface} deferred: {e}"
+                ));
+            }
+        }
+    }
+
+    /// Feed one sink Change broadcast to the bridge (the run loop's
+    /// event drain): only the watched surface's events matter.
+    #[cfg(feature = "pipewire")]
+    fn hw_volume_on_event(self: &Arc<Self>, name: &str) {
+        let bridge = self.hw_volume.lock().unwrap().clone();
+        if let Some(bridge) = bridge {
+            if bridge.surface() == name {
+                bridge.on_sink_event();
+            }
+        }
+    }
+
+    /// Feed the per-output strategy layer with an ASHA output's
+    /// capability: the GATT-verified identity implies the ASHA byte
+    /// scale and a USABLE hardware volume. Keyed by the ASHA sink
+    /// surface the branches route into.
+    fn note_output_capability_asha(&self, hi_sync_id: u64) {
+        use crate::app::combined_output::OutputCapabilityNote;
+        let sink = format!("asha_{:x}", hi_sync_id);
+        self.output_volume.note_output(
+            &sink,
+            OutputCapabilityNote {
+                category: asha_audio::output_strategy::OutputCategory::Asha,
+                usability: asha_audio::output_strategy::HardwareVolumeUsability::Usable,
+                scale: Some((-128, 0, 1)), // the ASHA signed byte
+            },
+        );
+    }
+
+    /// Feed the per-output strategy layer with a NON-ASHA Bluetooth
+    /// audio output (Classic A2DP or LE Audio): the sink is the
+    /// PipeWire device node BlueZ+PipeWire expose (the target the
+    /// routing resolves); the hardware-volume usability comes from
+    /// the capability registry's discovery (MediaTransport Volume
+    /// property present + acquired, or absent -> software).
+    pub fn note_output_capability_bluetooth(
+        &self,
+        sink: &str,
+        category: asha_audio::output_strategy::OutputCategory,
+        usability: asha_audio::output_strategy::HardwareVolumeUsability,
+        scale: Option<(i32, i32, i32)>,
+    ) {
+        use crate::app::combined_output::OutputCapabilityNote;
+        self.output_volume.note_output(
+            sink,
+            OutputCapabilityNote {
+                category,
+                usability,
+                scale,
+            },
+        );
+    }
+
+    /// An output left the topology: its capability note and strategy
+    /// state go with it (the survivors are untouched).
+    pub fn forget_output_capability(&self, sink: &str) {
+        self.output_volume.forget_output(sink);
+    }
+
+    /// P1.2 — ONE transport-discovery pass: enumerate every BlueZ
+    /// MediaTransport1 object (the DETERMINISTIC active-playback
+    /// selection per device), classify it (the source-verified UUID
+    /// family table: Classic A2DP / BAP unicast / BAP broadcast) and
+    /// feed the per-output capability layer.
+    ///
+    /// P1.4 — the capability note distinguishes PROPERTY presence
+    /// from CONTROL availability: a Classic transport with a Volume
+    /// property is `PropertyPresent` + `OwnedBySystem` (PipeWire
+    /// holds the acquire — the honest P0.3 verdict: software serves
+    /// the output, the hardware write is never attempted, never
+    /// fabricated); a transport without the property is
+    /// `PropertyAbsent` (Unsupported).
+    ///
+    /// P1.5 — DEPARTURES FIRST: a device whose transports all
+    /// vanished loses its capability note, its strategy state, its
+    /// generation note, its dispatch mapping AND its serializer lane
+    /// (queued writes resolve cancelled; the survivors are
+    /// untouched). A discovery FAILURE keeps the previous table (a
+    /// transient D-Bus hiccup never clears state).
+    fn refresh_transport_capabilities(
+        self: &Arc<Self>,
+        watcher: &Arc<asha_bluetooth::media_transport::MediaTransportWatcher>,
+    ) {
+        use asha_audio::output_strategy::{
+            ControlAvailability, HardwareVolumeUsability, OutputCategory,
+        };
+        use asha_bluetooth::media_transport::TransportCategory;
+        match watcher.discover_all() {
+            Ok(table) => {
+                // P1.5 — DEPARTURES FIRST: a MAC whose active-playback
+                // transport vanished from the fresh table loses its
+                // capability note, its strategy state, its generation
+                // note and its dispatch mapping (a late hardware
+                // completion for it finds nothing to match). The
+                // survivors are untouched.
+                let survivors: Vec<String> = table.keys().cloned().collect();
+                {
+                    let mut registry = self.transport_dispatch.lock().unwrap();
+                    for (sink, mac) in registry.snapshot_sinks() {
+                        if !survivors.contains(&mac) {
+                            registry.forget_sink(&sink);
+                            drop(registry);
+                            // The output's lane is drained: queued
+                            // writes resolve CANCELLED (P0.2 #7).
+                            if let Some(serializer) =
+                                self.hardware_serializer.lock().unwrap().clone()
+                            {
+                                serializer.shutdown_lane(&sink);
+                            }
+                            self.forget_output_capability(&sink);
+                            self.logger.info(&format!(
+                                "[OUTPUT-VOLUME] transport sink {sink} departed (device {mac} \
+                                 gone): capability, strategy state, dispatch mapping and write \
+                                 lane dropped"
+                            ));
+                            registry = self.transport_dispatch.lock().unwrap();
+                        }
+                    }
+                }
+                for (mac, info) in &table {
+                    let category = match info.category {
+                        TransportCategory::ClassicA2dp => OutputCategory::ClassicAudio,
+                        TransportCategory::LeAudioUnicast | TransportCategory::LeAudioBroadcast => {
+                            OutputCategory::LeAudio
+                        }
+                        TransportCategory::Unknown => OutputCategory::Unknown,
+                    };
+                    // P1.3 — THE VERIFIED PIPEWIRE IDENTITY: resolve
+                    // the MAC to its ACTUAL playback sink node through
+                    // the graph's authoritative device identity
+                    // (`device.api = bluez5` + `api.bluez5.address` +
+                    // the node's `device.id` edge). The old
+                    // `bluez_output.MAC` name-convention guess could
+                    // never match WirePlumber's real
+                    // `bluez_output.<addr>.<id>` naming — a missing or
+                    // AMBIGUOUS resolution is an explicit capability
+                    // failure (the output keeps the software strategy
+                    // and is reported unverifiable, never a guessed
+                    // write target).
+                    let resolved = {
+                        let mut backend = self.make_backend();
+                        backend.resolve_bluez_sink(mac)
+                    };
+                    #[cfg(feature = "pipewire")]
+                    let resolved_node = match &resolved {
+                        Ok(Some(names)) if names.len() == 1 => Some(names[0].clone()),
+                        _ => None,
+                    };
+                    let sink = match resolved {
+                        Ok(Some(names)) if names.len() == 1 => names[0].clone(),
+                        Ok(Some(names)) => {
+                            // AMBIGUOUS: more than one playback node
+                            // claims this device — an explicit failure,
+                            // never an arbitrary pick.
+                            self.logger.warn(&format!(
+                                "[OUTPUT-VOLUME] {mac} resolves to {} PipeWire playback nodes \
+                                 ({}) — ambiguous; the output stays unverifiable and the \
+                                 software strategy serves it",
+                                names.len(),
+                                names.join(", ")
+                            ));
+                            transport_sink_name(mac)
+                        }
+                        Ok(None) => {
+                            // No verified node: the capability note is
+                            // recorded under the transport identity but
+                            // marked unverifiable (software serves it).
+                            transport_sink_name(mac)
+                        }
+                        Err(e) => {
+                            self.logger.debug(&format!(
+                                "[OUTPUT-VOLUME] {mac} PipeWire identity resolution failed: {e}"
+                            ));
+                            transport_sink_name(mac)
+                        }
+                    };
+                    // P3 — THE PIPEWIRE-MEDIATED DETECTION: probe the
+                    // output's PipeWire node ROUTE for the transport
+                    // hardware-volume surface (PipeWire 1.4.2 exposes
+                    // channelVolumes with the HARDWARE flag + the
+                    // read-only volumeStep exactly when the
+                    // transport's Volume property is ACTIVE under its
+                    // ownership — the source-verified path). When the
+                    // surface is there, PipeWire EXECUTES hardware
+                    // writes for node-volume requests: the output is
+                    // ControlSupported through the pw-node path, and
+                    // the route's bounds feed the single scale
+                    // authority. When it is not (BAP under BlueZ
+                    // 5.79 — no transport Volume property at all; a
+                    // hw-volume-quirked device; a suspended route),
+                    // the P0.3 verdict stands: OwnedBySystem /
+                    // PropertyAbsent, software serves the output.
+                    // The route probe runs ONLY on the pipewire
+                    // build (the native backend's surface); the
+                    // legacy build keeps the P0.3 verdicts.
+                    #[cfg(feature = "pipewire")]
+                    let pw_mediated = resolved_node.as_ref().is_some_and(|node| {
+                        let route = self.routing.native_handle.as_ref().map(|backend| {
+                            // Three DISTINCT outcomes, never conflated:
+                            // Ok(Some) = the route exists (its flags
+                            // decide), Ok(None) = no route surface
+                            // (the honest P0.3 absence), Err = the
+                            // LOOKUP FAILED (the state is unknown).
+                            // The old `.ok().flatten()` folded Err
+                            // into absence — a dead backend or a
+                            // vanished node was indistinguishable
+                            // from a probed, route-less output.
+                            backend.read_node_route(node)
+                        });
+                        match route {
+                            // No backend handle at all (the legacy
+                            // wiring): the same unknown-state bucket,
+                            // quietly (the startup race, not an error).
+                            None => false,
+                            Some(Ok(maybe)) => {
+                                maybe.is_some_and(|r| r.hardware && r.volume_step.is_some())
+                            }
+                            Some(Err(e)) => {
+                                // UNKNOWN STATE: the probe failed. The
+                                // architecture's explicit failure
+                                // semantics (the same verdict an
+                                // ambiguous identity resolution gets:
+                                // P1.5/P0.3 — unverifiable, software
+                                // serves the output) apply, but the
+                                // failure is OBSERVABLE and diagnosable
+                                // (node + error), never a silent fold
+                                // into "no route".
+                                //
+                                // The node-removal race (the device
+                                // left between resolution and probe)
+                                // answers the typed NodeGone variant —
+                                // expected churn on every disconnect;
+                                // logged at DEBUG. Everything else
+                                // (timeout, lost connection) is a real
+                                // backend problem: WARN.
+                                if matches!(e, asha_audio::pw::PwCallError::NodeGone { .. }) {
+                                    self.logger.debug(&format!(
+                                        "[OUTPUT-VOLUME] route probe raced the node removal \
+                                         ({node}): {e}"
+                                    ));
+                                } else {
+                                    self.logger.warn(&format!(
+                                        "[OUTPUT-VOLUME] route probe FAILED for node {node}: \
+                                         {e} — the output stays unverifiable and the software \
+                                         strategy serves it"
+                                    ));
+                                }
+                                false
+                            }
+                        }
+                    });
+                    #[cfg(not(feature = "pipewire"))]
+                    let pw_mediated = false;
+                    let availability = match (info.has_volume, pw_mediated) {
+                        // The transport OWNER exposes an active
+                        // hardware-volume surface on the node's route:
+                        // application control is SUPPORTED through the
+                        // documented node-volume interface.
+                        (_, true) => ControlAvailability::ControlSupported,
+                        (true, false) => ControlAvailability::OwnedBySystem,
+                        (false, false) => ControlAvailability::PropertyAbsent,
+                    };
+                    let usability = match availability {
+                        ControlAvailability::PropertyAbsent => HardwareVolumeUsability::Unsupported,
+                        ControlAvailability::ControlSupported => HardwareVolumeUsability::Usable,
+                        _ => HardwareVolumeUsability::Unknown,
+                    };
+                    let scale = if info.has_volume || pw_mediated {
+                        Some(info.category.scale_bounds().into_scale())
+                    } else {
+                        None
+                    };
+                    // The pw-node scale registration: the publish
+                    // surface translates the engine's raw through
+                    // THESE bounds (the single authority — the same
+                    // bounds the capability note registered).
+                    #[cfg(feature = "pipewire")]
+                    if pw_mediated {
+                        if let Some((_, scales)) = self.pw_dispatcher.lock().unwrap().as_ref() {
+                            scales
+                                .lock()
+                                .unwrap()
+                                .insert(sink.clone(), info.category.scale_bounds());
+                        }
+                    }
+                    // The dispatch registry's LIVE sink→MAC mapping
+                    // (P1.1: the routed dispatcher resolves through
+                    // it at dispatch time).
+                    self.transport_dispatch
+                        .lock()
+                        .unwrap()
+                        .note_sink(&sink, mac);
+                    self.note_output_capability_bluetooth(&sink, category, usability, scale);
+                    if pw_mediated {
+                        // P3: the protocol override (pw-node) + the
+                        // ControlSupported availability, set together.
+                        #[cfg(feature = "pipewire")]
+                        self.output_volume.note_pw_mediated(&sink);
+                        #[cfg(not(feature = "pipewire"))]
+                        {
+                            let _ = &sink;
+                        }
+                    } else {
+                        self.output_volume
+                            .note_control_availability(&sink, availability);
+                    }
+                    let generation = self
+                        .device_lifecycle
+                        .lock()
+                        .unwrap()
+                        .connection_generation(mac);
+                    self.output_volume.note_output_generation(&sink, generation);
+                    self.logger.info(&format!(
+                        "[OUTPUT-VOLUME] transport {mac} ({}): category {:?}, direction {:?}, \
+                         volume property {}, control {} — the software strategy serves it",
+                        info.path,
+                        info.category,
+                        info.direction,
+                        if info.has_volume { "present" } else { "absent" },
+                        match availability {
+                            ControlAvailability::OwnedBySystem => {
+                                "owned by the system audio stack"
+                            }
+                            ControlAvailability::PropertyAbsent => "absent",
+                            _ => "unknown",
+                        },
+                    ));
+                }
+            }
+            Err(e) => {
+                // A discovery failure keeps the previous table (a
+                // transient D-Bus hiccup never clears state); the
+                // next lifecycle event retries.
+                self.logger
+                    .debug(&format!("[OUTPUT-VOLUME] transport discovery failed: {e}"));
+            }
+        }
+    }
+
+    /// A device (re)connected: the bridge registers it when it is a
+    /// new participant, then re-applies its requested byte under the
+    /// new connection generation.
+    #[cfg(feature = "pipewire")]
+    fn hw_volume_on_reconnect(self: &Arc<Self>, mac: &str) {
+        let bridge = self.hw_volume.lock().unwrap().clone();
+        if let Some(bridge) = bridge {
+            let last = self.coordinator.last_volume();
+            bridge.on_device_reconnected(mac, last);
+        }
+    }
+
+    /// A device disconnected for good (removed from the lifecycle
+    /// registry's identity set): it leaves the bridge's volume group
+    /// — its in-flight operation is dropped (a late completion finds
+    /// no state and is stale by construction) and the survivors'
+    /// state is untouched.
+    #[cfg(feature = "pipewire")]
+    #[allow(dead_code)]
+    fn hw_volume_on_device_gone(self: &Arc<Self>, mac: &str) {
+        let bridge = self.hw_volume.lock().unwrap().clone();
+        if let Some(bridge) = bridge {
+            bridge.on_device_gone(mac);
+        }
+    }
     fn main_loop(self: &Arc<Self>, tick: Duration) -> Result<(), String> {
         let mut last_monitor = Instant::now();
+        // The hardware-volume bridge's OWN event source (native
+        // sessions only): one listener channel into the backend's
+        // broadcast. The bridge's watched-node Props events arrive as
+        // sink Change broadcasts on this channel; the drain below
+        // filters them by the bridge's surface name.
+        #[cfg(feature = "pipewire")]
+        let hw_volume_events = self
+            .routing
+            .native_handle
+            .as_ref()
+            .and_then(|backend| backend.event_source());
         //: the main loop's own subscription listener — created
         // HERE (the channel is single-consumer and lives on this
         // Thread only).
@@ -1160,6 +2096,28 @@ impl Application {
                 if let Some(summary) = self.device_lifecycle.lock().unwrap().summary_if_changed() {
                     self.logger.info(&format!("[LIFECYCLE] {summary}"));
                 }
+            }
+            // The hardware-volume bridge (native sessions, OUTPUT_
+            // VOLUME_MODE=hardware, no combiner): the gate is
+            // re-checked every tick (start when a surface appears,
+            // stop when the combiner starts), and the watched node's
+            // Props broadcasts are drained into the bridge. The drain
+            // is bounded by this tick's queue — no polling of GATT or
+            // PipeWire state, only of the event channel.
+            #[cfg(feature = "pipewire")]
+            {
+                if let Some(source) = hw_volume_events.as_ref() {
+                    while let Some(ev) = source.try_recv() {
+                        if let asha_audio::pulse_subscribe::PulseEvent::Sink {
+                            kind: PulseEventKind::Change,
+                            name,
+                        } = ev
+                        {
+                            self.hw_volume_on_event(&name);
+                        }
+                    }
+                }
+                self.hw_volume_ensure();
             }
             // The deferred-connect retry pass (the Python scanner's
             // Later re-match): connects an active delay gate declined
@@ -1238,6 +2196,13 @@ impl Application {
                             if let Some(snapshot) = authority.observe_and_mirror() {
                                 controller.note_system_observation(&snapshot);
                             }
+                            // The route probe's outcome is user-visible:
+                            // a genuine failure surfaces the notice, a
+                            // healthy pass clears it (an absent sink
+                            // never set one). The epoch guard makes a
+                            // stale async completion unable to
+                            // resurrect a cleared notice.
+                            publish_route_probe_notice(&bus, &authority);
                             // The read-only slider's observed value
                             // refreshes with the model.
                             bus.publish(&asha_core::events::Event::DeviceTelemetry {
@@ -1271,6 +2236,32 @@ impl Application {
     /// Unloads — there is nothing to unload on a fresh server) and
     /// Rebuild the topology when the connect preconditions hold.
     fn on_audio_server_restarted(&self) {
+        // Debounce: a `pactl subscribe` that dies instantly (pactl on
+        // PATH, no server reachable — the CI-like condition) reports a
+        // "restart" per respawn; without a settle window each one fires
+        // a full topology rebuild, and each rebuild holds the combiner
+        // mutex for a whole sink-wait span — starving the main loop
+        // (and everything serialized behind that mutex, disconnect
+        // handling included). One rebuild per AUDIO.SERVER_REBUILD_
+        // SETTLE window is the honest cadence: a REAL restart burst
+        // still lands the first rebuild immediately.
+        const REBUILD_SETTLE: Duration = Duration::from_secs(15);
+        {
+            let mut last = self
+                .last_server_rebuild
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(at) = *last {
+                if at.elapsed() < REBUILD_SETTLE {
+                    self.logger.warn(
+                        "Audio server restart burst: rebuild already ran within the settle \
+                         window; skipping (the topology rebuild is debounced)",
+                    );
+                    return;
+                }
+            }
+            *last = Some(Instant::now());
+        }
         self.logger.warn(
             "Audio server restarted: resetting the pactl module bookkeeping and rebuilding the topology",
         );
@@ -1284,6 +2275,19 @@ impl Application {
         {
             let mut comb = self.combiner.lock().unwrap();
             comb.reset_server_state();
+        }
+        // The hardware-volume bridge's watched flag and publications
+        // died with the connection: re-watch + re-publish happens on
+        // the bridge itself (the next tick's ensure re-creates the
+        // bridge entirely when the node was re-exported under a new
+        // global id — the watch is keyed by NAME, so re-binding is the
+        // honest path).
+        #[cfg(feature = "pipewire")]
+        {
+            let bridge = self.hw_volume.lock().unwrap().clone();
+            if let Some(bridge) = bridge {
+                bridge.on_server_restarted();
+            }
         }
         if self.combiner_runtime_enabled() {
             self.try_start_combiner();
@@ -1383,7 +2387,32 @@ impl Application {
         let weak = Arc::downgrade(self);
         let weak2 = Arc::downgrade(self);
         let weak3 = Arc::downgrade(self);
-        let spawned = self.sink.start(SpawnEvents {
+        // The recovery poll's gate: `ProcessControl::respawn_allowed`,
+        // re-checked INSIDE the start critical section (AshaProcess
+        // Manager::start_gated) - a GUI Kill All that arms the
+        // suspension between the poll's check and the spawn aborts
+        // the respawn instead of resurrecting the killed session.
+        // The startup spawn and the Restart worker pass an always-true
+        // gate (the Restart clears the suspension before spawning).
+        let gate = || self.process_control.respawn_allowed();
+        // Stage D: with ASHA.RUST_SINK_PRESERVE the spawn is an
+        // ENSURE-RUNNING operation: a live Rust sink is reused (no
+        // stop-then-spawn, no PipeWire node destruction). Without it
+        // (the default), start_gated's replacement semantics are
+        // exactly as before.
+        let preserve = self
+            .config
+            .resolver
+            .get(
+                "ASHA.RUST_SINK_PRESERVE",
+                asha_config::TypeHint::Bool,
+                None,
+                None,
+                None,
+            )
+            .as_bool()
+            .unwrap_or(false);
+        let events = SpawnEvents {
             on_line: Arc::new(move |line: &SinkLine| {
                 if let Some(app) = weak.upgrade() {
                     app.handle_sink_line(line);
@@ -1399,7 +2428,14 @@ impl Application {
                     app.handle_sink_timeout();
                 }
             }),
-        });
+        };
+        let spawned = if preserve {
+            // Ensure-running: reuse the live Rust sink (the PipeWire
+            // node survives), respawn only when dead/absent.
+            self.sink.ensure_running(&gate, events)
+        } else {
+            self.sink.start_gated(&gate, events)
+        };
         if let Some(s) = spawned {
             self.logger
                 .info(&format!("[SINK-LIFECYCLE] session pid={}", s.pid));
@@ -1426,7 +2462,11 @@ impl Application {
         // The graceful chain (stop) — not kill_current_session's
         // terminate-only path — because a user-initiated stop gives
         // the sink's PipeWire loop the chance to tear down cleanly.
-        self.sink.stop();
+        // stop_exclusive (not stop): the stop runs under the same
+        // start lock the recovery poll's respawn uses, so a respawn
+        // that was already in flight when the suspension armed cannot
+        // land after this and resurrect what the user just killed.
+        self.sink.stop_exclusive();
         self.logger.info(
             "[GUI] Kill All Processes: the ASHA sink session is down (Restart brings a \
              fresh one)",
@@ -1542,6 +2582,11 @@ impl Application {
             let mut comb = self.combiner.lock().unwrap();
             comb.stop(self.make_backend().as_mut());
             self.observe_sharing_topology(&comb, None);
+            // The combined surface died with the topology: the bridge
+            // moves back to the direct surface at the next ensure
+            // (also called by the run-loop tick).
+            #[cfg(feature = "pipewire")]
+            self.hw_volume_ensure();
         }
         if let Some(m) = self.manager() {
             m.shutdown();
@@ -1671,6 +2716,11 @@ impl Application {
         if matches!(outcome, asha_audio::combiner::StartOutcome::Running) {
             self.seed_channel_selections();
         }
+        // The hardware-volume bridge follows the topology through the
+        // run loop's per-tick ensure: the watched surface name changes
+        // with the topology (combined <-> direct), and the ensure
+        // restarts the watch when the name moves — no explicit hook
+        // needed here (and this context holds no Arc to dispatch one).
     }
 
     /// The RUNTIME enabled state (the GUI's toggle); the startup
@@ -1763,6 +2813,22 @@ impl Application {
     }
 
     fn handle_event(self: &Arc<Self>, event: &ManagerEvent) {
+        // P1.2/P1.3 — every device-lifecycle transition can move the
+        // transport set (a connect exposes transports; a disconnect
+        // suspends them; a removal takes them away): one bounded
+        // re-discovery per event, on the watcher's own snapshot call.
+        if matches!(
+            event,
+            ManagerEvent::DeviceReady { .. }
+                | ManagerEvent::DeviceDisconnected { .. }
+                | ManagerEvent::DeviceAdded { .. }
+                | ManagerEvent::DeviceRemoved { .. }
+        ) {
+            let watcher = self.media_transport.lock().unwrap().clone();
+            if let Some(watcher) = watcher {
+                self.refresh_transport_capabilities(&watcher);
+            }
+        }
         for decision in self.coordinator.on_event(event) {
             self.log_decision(&decision);
             match decision {
@@ -1796,7 +2862,65 @@ impl Application {
                         identity.hi_sync_id,
                         if identity.binaural { " (binaural)" } else { "" }
                     ));
-                    self.device_lifecycle.lock().unwrap().set_identity(identity);
+                    self.device_lifecycle
+                        .lock()
+                        .unwrap()
+                        .set_identity(identity.clone());
+                    // R1: a GATT-VERIFIED identity (the
+                    // ReadOnlyProperties read just succeeded) is a
+                    // known aid — persisted keyed by (hi_sync_id,
+                    // side) so the aid is recognized after a restart
+                    // even when its address rotated in between. An
+                    // advertisement alone never reaches this point.
+                    if let Some(store) = self.known_aids.as_ref() {
+                        if store.remember(&identity) {
+                            tracing::debug!(
+                                "known-aids: remembered {} side of pair {:x} (last seen {mac})",
+                                identity.side.name(),
+                                identity.hi_sync_id
+                            );
+                        }
+                    }
+                    // Stage B shadow verification (RECONN.
+                    // RECOVERY_VERIFICATION, default shadow): the
+                    // DeviceReady evidence is recorded on the
+                    // timeline; the full R12 facts (CoC, streaming
+                    // state) assemble when the sink reports them.
+                    // SHADOW: recorded, never enforced.
+                    self.observation_hub.timeline().record(
+                        asha_bluetooth::recovery_timeline::TimelineEvent::RecoveryVerification,
+                        mac,
+                        Some(&format!(
+                            "{:x}/{}",
+                            identity.hi_sync_id,
+                            identity.side.name()
+                        )),
+                        self.observation_hub.generation(),
+                        None,
+                        None,
+                        asha_bluetooth::recovery_timeline::TimelineSource::App,
+                        "shadow: DeviceReady identity verified via GATT",
+                    );
+                    // Stage B: connection parameters at DeviceReady
+                    // (log-only). The kernel's New Connection
+                    // Parameter event (mgmt) is the observed source;
+                    // the hub records it when the observer runs.
+                    // The hardware-volume bridge's reconnect path: a
+                    // (re)connected device re-applies its requested
+                    // volume byte under the NEW connection generation
+                    // (a no-op when the bridge is not running).
+                    #[cfg(feature = "pipewire")]
+                    self.hw_volume_on_reconnect(mac);
+                    #[cfg(feature = "pipewire")]
+                    self.hw_volume_ensure();
+                    // The per-output volume strategy feed: a
+                    // GATT-verified ASHA identity means the output's
+                    // hardware volume is USABLE (the ASHA byte scale).
+                    // The sink the device's audio routes into is the
+                    // ASHA sink surface (the direct topology's
+                    // `asha_<hisync>` node); the combined topology's
+                    // branches target it, so the note keys on it.
+                    self.note_output_capability_asha(identity.hi_sync_id);
                 }
             }
         }
@@ -1805,7 +2929,97 @@ impl Application {
         // DeviceDisconnected and DeviceReconnected are published by
         // publish_device_event below; this covers the updates that
         // carry no lifecycle transition.
-        if let ManagerEvent::DeviceAdded { mac, .. } = event {
+        if let ManagerEvent::DeviceAdded {
+            mac,
+            connected,
+            rssi,
+            advert,
+            ..
+        } = event
+        {
+            // Stage C: an UNKNOWN MAC whose ASHA advertisement matches
+            // a known aid is the aid under a rotated address. Resolve
+            // it (ambiguity rejected — two aids sharing a prefix+side
+            // never match) and poke the recovery tracked for the
+            // aid's known address. The claim maps the rotated MAC to
+            // the aid's identity for the transport's
+            // find_current_address fallback. A probable (advert)
+            // match never rewrites the STORE: verification stays at
+            // DeviceReady's GATT read.
+            if let Some(advert) = advert {
+                use crate::app::device_lifecycle::Side;
+                let side = if advert.right {
+                    Side::Right
+                } else {
+                    Side::Left
+                };
+                match self
+                    .known_aids_resolver
+                    .resolve_advert(advert.hi_sync_prefix, side)
+                {
+                    crate::app::known_aids_resolver::AdvertResolution::Matched { aid } => {
+                        let rotated = !aid.last_mac.eq_ignore_ascii_case(mac);
+                        if rotated {
+                            tracing::info!(
+                                "[KNOWN-AIDS] {mac} advertises {} of pair {:x}: \
+                                 the known aid {} (a rotated address)",
+                                side.name(),
+                                aid.hi_sync_id,
+                                aid.last_mac
+                            );
+                            self.known_aids_resolver.claim(
+                                aid.hi_sync_id,
+                                aid.side,
+                                mac,
+                                self.observation_hub.generation(),
+                            );
+                            // Wake the recovery tracked under the
+                            // aid's KNOWN address (the worker keyed
+                            // by the identity the store holds).
+                            if let Some(engine) = self.secondary_reconnect.lock().unwrap().as_ref()
+                            {
+                                if engine.tracked(&aid.last_mac) {
+                                    engine.poke(&aid.last_mac);
+                                }
+                            }
+                        }
+                    }
+                    crate::app::known_aids_resolver::AdvertResolution::Ambiguous { candidates } => {
+                        tracing::warn!(
+                            "[KNOWN-AIDS] {mac}'s advert matches {candidates} known \
+                             aids: identity not assumed (ambiguous)"
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            // Stage A presence wake-up: a tracked-but-disconnected
+            // device seen again (RSSI != 0) pokes its reconnect
+            // worker — an aid returning from a drawer/charger wakes
+            // the sleeping backoff at once. The worker's own per-MAC
+            // rate limit absorbs the RSSI property-update storm (a
+            // DeviceAdded fires per property change); RSSI 0 means
+            // "not observed" and is not presence. Only tracked
+            // devices (an active or dormant recovery) are poked —
+            // this never CREATES a worker.
+            //
+            // Discovery-lifecycle honesty: BlueZ only emits these
+            // updates while a discovery session is RUNNING. The
+            // manager owns discovery (its discovery-session machine
+            // stays up while devices are tracked); when no session
+            // runs, no presence events exist and this path is
+            // inert — dormancy then simply persists until an
+            // explicit start() (the previous behavior).
+            if !connected && *rssi != 0 {
+                if let Some(engine) = self.secondary_reconnect.lock().unwrap().as_ref() {
+                    if engine.tracked(mac) {
+                        let verdict = engine.poke(mac);
+                        tracing::debug!(
+                            "[RECONN] presence {mac} (rssi {rssi}): poke -> {verdict:?}"
+                        );
+                    }
+                }
+            }
             self.event_bus
                 .publish(&asha_core::events::Event::DeviceTelemetry { mac: mac.clone() });
         }
@@ -2031,11 +3245,60 @@ impl Application {
         impl ReconnectTransport for AppReconnectTransport {
             fn try_connect(&self, mac: &str) -> bool {
                 // Connect then verify: connect_device succeeds only on
-                // A confirmed Connect (the manager's own path).
-                self.app
-                    .upgrade()
-                    .and_then(|app| app.manager())
-                    .is_some_and(|m| m.connect_device(mac).is_ok())
+                // A confirmed Connect (the manager's own path). A
+                // failure is CLASSIFIED (Stage B 3.5) with the mgmt
+                // evidence the hub holds — log-only: the original
+                // error is preserved verbatim, and nothing
+                // destructive ever follows from a classification.
+                let app = self.app.upgrade();
+                let Some(app) = app else { return false };
+                let outcome = app.manager().map(|m| m.connect_device(mac));
+                match outcome {
+                    Some(Ok(())) => true,
+                    Some(Err(e)) => {
+                        // The full D-Bus error text (the Display of a
+                        // MethodError carries name + message),
+                        // preserved verbatim alongside the
+                        // classification; the classifier matches on
+                        // both markers and plain text.
+                        let text = e.to_string();
+                        let (name, msg) = (text.as_str(), text.as_str());
+                        let evidence = app.observation_hub.evidence_for(mac);
+                        let failure =
+                            asha_bluetooth::auth_failure_classifier::classify_with_evidence(
+                                name,
+                                msg,
+                                mac,
+                                app.observation_hub.generation(),
+                                &evidence,
+                            );
+                        tracing::info!(
+                            "[RECONN] connect to {mac} refused: {name}: {msg} \
+                             (classified {:?}; evidence {} piece(s))",
+                            failure,
+                            evidence.len()
+                        );
+                        // Stage E: the opt-in actor decides on the
+                        // classified failure. Without the explicit
+                        // opt-in this is None and NOTHING happens —
+                        // the log line above is the entire effect.
+                        if let Some(policy) = app.bond_recovery.lock().unwrap().as_ref() {
+                            let action = policy.on_connect_failure(
+                                mac,
+                                name,
+                                msg,
+                                app.observation_hub.generation(),
+                                &evidence,
+                            );
+                            tracing::info!(
+                                "[BOND-RECOVERY] {mac}: {action:?} (fail-closed: only \
+                                 confirmed missing-key evidence may ever remove a bond)"
+                            );
+                        }
+                        false
+                    }
+                    None => false,
+                }
             }
             fn device_present(&self, mac: &str) -> bool {
                 // A device removed from the manager's map stops the
@@ -2044,6 +3307,18 @@ impl Application {
                     .upgrade()
                     .and_then(|app| app.manager())
                     .is_some_and(|m| m.devices().iter().any(|d| d.mac.eq_ignore_ascii_case(mac)))
+            }
+            fn find_current_address(&self, mac: &str) -> (String, bool) {
+                // Stage C: the known-aid fallback — a tracked MAC that
+                // rotated maps to the aid's last-seen (GATT-verified)
+                // address; an unknown MAC keeps the stored-address
+                // behavior. The manager's own R5 re-find (scan
+                // observation, advert) ran first and stays
+                // authoritative when it finds the device.
+                let Some(app) = self.app.upgrade() else {
+                    return (mac.to_owned(), false);
+                };
+                app.known_aids_resolver.find_current_address(mac)
             }
         }
         let Some(manager) = self.manager() else {
@@ -2056,14 +3331,92 @@ impl Application {
             Arc::clone(manager.pair_gate()),
             backoff,
         );
+        // Stage A: the presence-driven knobs
+        // (RECONN.PRESENCE_POKE_MIN_INTERVAL default 3 s —
+        // RECONN.PERSISTENT_RECOVERY default true). Registered in the
+        // registry by Stage F; resolver defaults keep behavior when
+        // absent.
+        let poke_interval = getf("RECONN.PRESENCE_POKE_MIN_INTERVAL", 3.0);
+        let persistent = r
+            .get(
+                "RECONN.PERSISTENT_RECOVERY",
+                asha_config::TypeHint::Bool,
+                None,
+                None,
+                None,
+            )
+            .as_bool()
+            .unwrap_or(true);
+        engine.configure_presence(poke_interval, persistent);
         let weak = Arc::downgrade(self);
         engine.set_reconnected_callback(move |mac| {
             if let Some(app) = weak.upgrade() {
+                // Stage B shadow verification: the worker reported
+                // success; the FULL session evidence (identity, side,
+                // fresh GATT, characteristics, CoC) is assembled when
+                // DeviceReady arrives — the timeline links the two.
+                // Shadow mode: the verdict is RECORDED, never enforced.
+                app.observation_hub.timeline().record(
+                    asha_bluetooth::recovery_timeline::TimelineEvent::DeviceReady,
+                    mac,
+                    None,
+                    app.observation_hub.generation(),
+                    None,
+                    None,
+                    asha_bluetooth::recovery_timeline::TimelineSource::App,
+                    "reconnect worker success (shadow verification follows at DeviceReady)",
+                );
                 app.event_bus.publish(&Event::DeviceReconnected {
                     mac: mac.to_string(),
                 });
             }
         });
+        // Stage E: the bond-recovery actor exists ONLY under an
+        // explicit opt-in. Default OFF: no actor is built, and the
+        // refusal path below can never remove a bond.
+        if r.get(
+            "RECONN.BOND_RECOVERY_ENABLED",
+            asha_config::TypeHint::Bool,
+            None,
+            None,
+            None,
+        )
+        .as_bool()
+        .unwrap_or(false)
+        {
+            struct ManagerBondBackend {
+                app: std::sync::Weak<Application>,
+            }
+            impl asha_bluetooth::bond_recovery::BondRecoveryBackend for ManagerBondBackend {
+                fn remove_bond(&self, mac: &str) -> bool {
+                    // The sanctioned path: the ONE manager's
+                    // remove_device (Disconnect + Adapter1.RemoveDevice
+                    // → mgmt Unpair) — never a storage write.
+                    self.app
+                        .upgrade()
+                        .and_then(|app| app.manager())
+                        .is_some_and(|m| m.remove_device(mac).is_ok())
+                }
+                fn pair_device(&self, mac: &str) -> bool {
+                    self.app
+                        .upgrade()
+                        .and_then(|app| app.manager())
+                        .is_some_and(|m| m.pair_device(mac))
+                }
+            }
+            let policy = Arc::new(asha_bluetooth::bond_recovery::BondRecoveryPolicy::new(
+                Arc::new(ManagerBondBackend {
+                    app: Arc::downgrade(self),
+                }),
+            ));
+            self.logger
+                .info("[WIRING] bond recovery: ENABLED (opt-in) — fail-closed evidence required");
+            *self.bond_recovery.lock().unwrap() = Some(policy);
+        } else {
+            self.logger.info(
+                "[WIRING] bond recovery: disabled (the default) — bonds are never removed automatically",
+            );
+        }
         self.logger
             .info("[WIRING] Secondary reconnect: RUST engine (asha-bluetooth, native)");
         *self.secondary_reconnect.lock().unwrap() = Some(engine);
@@ -2414,6 +3767,8 @@ impl Application {
         if let Some(monitor) = self.connection_health.lock().unwrap().take() {
             monitor.stop();
         }
+        // Stage B: the mgmt observer's reader thread joins here.
+        self.observation_hub.shutdown();
         // Begin_shutdown flags first (abort in-flight starts), then
         // The subsystems in dependency order.
         // ASHA.PERSIST_ON_EXIT : true intentionally leaves
@@ -2656,6 +4011,9 @@ struct AppDeps {
     /// /the per-device lifecycle registry (fed by the
     /// Dual-start reports).
     device_lifecycle: Arc<Mutex<DeviceLifecycleRegistry>>,
+    /// Stage D: ASHA.RUST_SINK_PRESERVE (computed once at wiring —
+    /// the coordinator reads policies, not the registry).
+    sink_preserve: bool,
     ///: the concurrent dual paths + required sides.
     start_concurrent: bool,
     start_min_sides: usize,
@@ -2705,6 +4063,34 @@ fn observe_topology_state(
         state.set_error(message);
     }
     state.pending() || had_error
+}
+
+/// Surface the route probe's diagnostic state on the event bus, once
+/// per distinct outcome: a NEW failure publishes
+/// [`Event::RouteProbeDegraded`] with the user-readable notice and
+/// the observation epoch; a REPEAT of the same failure does not
+/// re-publish (the anti-spam guard — the notice stays visible through
+/// the GUI's model, the log already carries the repeat); a probe that
+/// became healthy again publishes the empty-message event so the GUI
+/// clears the notice. Called right after every
+/// [`crate::app::combined_output::SystemVolumeAuthority::
+/// observe_and_mirror`] pass, on the observation's own worker thread
+/// (never the GUI thread, never the run loop).
+fn publish_route_probe_notice(
+    bus: &asha_core::EventBus,
+    authority: &crate::app::combined_output::SystemVolumeAuthority,
+) {
+    let epoch = authority.epoch();
+    match authority.probe_diagnostic() {
+        Some(d) if !d.published => {
+            authority.mark_probe_diagnostic_published();
+            bus.publish(&asha_core::events::Event::RouteProbeDegraded {
+                message: d.message,
+                epoch,
+            });
+        }
+        _ => {}
+    }
 }
 
 impl CoordinatorDeps for AppDeps {
@@ -2904,12 +4290,28 @@ impl CoordinatorDeps for AppDeps {
         true // the application's recovery poll owns the actual spawn
     }
     fn stop_sink(&self) -> bool {
+        // Stage D: ASHA.RUST_SINK_PRESERVE (default OFF — the
+        // existing behavior) keeps the RUST sink process alive across
+        // a primary disconnect: its PipeWire node survives, the
+        // recovery path re-attaches via ensure_running. The C++
+        // sink's behavior is untouched (the setting only ever
+        // applied to a running RUST sink session).
+        if self.sink_preserve && self.sink.is_running() && self.sink.rust_sink_running() {
+            tracing::info!(
+                "[SINK] primary disconnect with ASHA.RUST_SINK_PRESERVE: \
+                 the Rust sink process stays alive (ensure_running re-attaches on recovery)"
+            );
+            return true;
+        }
         self.sink.stop();
         true
     }
     fn combiner_running(&self) -> bool {
         self.combiner_enabled && self.combiner.lock().unwrap().is_running()
     }
+
+    // -------------------------------------------------- hardware-volume bridge
+
     fn combiner_start(&self) -> bool {
         if !self.combiner_enabled {
             return false;
@@ -2930,6 +4332,7 @@ impl CoordinatorDeps for AppDeps {
         let combiner = Arc::clone(&self.combiner);
         let output_volume = Arc::clone(&self.output_volume);
         let system_volume_for_start = Arc::clone(&self.system_volume);
+        let bus_for_start = Arc::clone(&self.event_bus);
         let volume_target_registry = Arc::clone(&self.target_registry);
         let make = Arc::clone(&self.routing.make_backend);
         let make_for_events = Arc::clone(&make);
@@ -3024,10 +4427,40 @@ impl CoordinatorDeps for AppDeps {
                                     "[system-VOLUME] observed after routing start: {}",
                                     match snapshot.cubic_percent {
                                         Some(p) => format!("{p}% (pulse cubic scale)"),
-                                        None => "no default sink observed".to_owned(),
+                                        None => {
+                                            use crate::app::combined_output::{
+                                                DefaultSinkOutcome, ObservationOutcome,
+                                            };
+                                            match &snapshot.default_sink_outcome {
+                                                DefaultSinkOutcome::Failed(e) => {
+                                                    format!("default-sink lookup failed: {e}")
+                                                }
+                                                DefaultSinkOutcome::Absent => {
+                                                    "no default sink exists".to_owned()
+                                                }
+                                                DefaultSinkOutcome::Discovered(_) => match snapshot
+                                                    .observation_outcome
+                                                {
+                                                    ObservationOutcome::Unavailable => {
+                                                        "the default sink carries no volume surface"
+                                                            .to_owned()
+                                                    }
+                                                    ObservationOutcome::Failed(_) => {
+                                                        "the observation failed".to_owned()
+                                                    }
+                                                    _ => "no observation".to_owned(),
+                                                },
+                                            }
+                                        }
                                     }
                                 ));
                             }
+                            // The route probe's outcome is USER-VISIBLE
+                            // (the audit's finding: the failure text
+                            // must not live in the logs alone). The
+                            // event carries the epoch; an absent sink
+                            // never publishes a notice.
+                            publish_route_probe_notice(&bus_for_start, &system_volume_for_start);
                         }
                     }
                     report.outcome
@@ -3204,6 +4637,50 @@ fn packet_loss_settings(resolver: &asha_config::ConfigResolver) -> PacketLossSet
     }
 }
 
+/// RETRY.VOLUME_* — the GATT volume write retry policy (defaults:
+/// disabled, max 0, delay 1 s, uncertain never), read like the
+/// start/stop twins. ONE constructor shared by the coordinator's
+/// `write_volume` deps AND the hardware-volume bridge host — the two
+/// volume write paths must never diverge on retry behavior.
+fn volume_retry_settings(
+    resolver: &asha_config::ConfigResolver,
+) -> asha_bluetooth::settings::OperationRetrySettings {
+    let getb = |key: &str, default: bool| {
+        resolver
+            .get(key, asha_config::TypeHint::Bool, None, None, None)
+            .as_bool()
+            .unwrap_or(default)
+    };
+    let geti = |key: &str, default: i64| {
+        resolver
+            .get(key, asha_config::TypeHint::Int, None, None, None)
+            .as_i64()
+            .unwrap_or(default)
+    };
+    asha_bluetooth::settings::OperationRetrySettings {
+        enabled: getb("RETRY.VOLUME_ENABLED", false),
+        max_retries: Some(geti("RETRY.VOLUME_MAX_RETRIES", 0).max(0) as u32),
+        unlimited: getb("RETRY.VOLUME_UNLIMITED", false),
+        // The volume retry pacing goes through the DELAYS.OFF master
+        // like every other deliberate wait (RETRY.VOLUME_DELAY_S is on
+        // the forced list).
+        delay_s: crate::delays::seconds(resolver, "RETRY.VOLUME_DELAY_S", 1.0),
+        on_uncertain: match resolver
+            .get(
+                "RETRY.VOLUME_ON_UNCERTAIN",
+                asha_config::TypeHint::Str,
+                None,
+                None,
+                None,
+            )
+            .as_str()
+        {
+            Some("retry") => "retry",
+            _ => "never",
+        },
+    }
+}
+
 fn get_str_lc(resolver: &asha_config::ConfigResolver, key: &str, default: &str) -> String {
     resolver
         .get(key, asha_config::TypeHint::Str, None, None, None)
@@ -3303,4 +4780,70 @@ fn get_bool_via(resolver: &asha_config::ConfigResolver, key: &str, default: bool
         .get(key, asha_config::TypeHint::Bool, None, None, None)
         .as_bool()
         .unwrap_or(default)
+}
+
+/// The FALLBACK sink identity for one transport device (P1.3): the
+/// verified identity is the graph-resolved node name
+/// (`resolve_bluez_sink` — the device global's
+/// `api.bluez5.address` + the node's `device.id` edge). This MAC-
+/// derived fallback is used ONLY when the verified resolution is
+/// missing or ambiguous: it keys the capability/dispatch bookkeeping
+/// so a later refresh can replace it, and an output living on the
+/// fallback is explicitly NOT a verified write target (the software
+/// strategy serves it; no hardware write is dispatched). It is NOT
+/// a guess about a node's existence — WirePlumber names real nodes
+/// `bluez_output.<addr>.<device-id>`, which this prefix never
+/// claimed to match.
+pub fn transport_sink_name(mac: &str) -> String {
+    format!("bluez_output.{}", mac.replace(':', "_"))
+}
+
+/// The scale-bounds tuple helper (the note's (min, max, step)).
+trait ScaleBoundsExt {
+    fn into_scale(self) -> (i32, i32, i32);
+}
+impl ScaleBoundsExt for (i32, i32) {
+    fn into_scale(self) -> (i32, i32, i32) {
+        (self.0, self.1, 1)
+    }
+}
+
+/// Translate a device raw value onto the linear 0.0..=1.0 scale the
+/// PipeWire node-volume publication carries, REFUSING invalid
+/// scales (the pw-publish path's scale authority).
+///
+/// A degenerate range (`max <= min`) or a non-finite bound is a
+/// configuration/probe error: it is answered with `Err` — the caller
+/// refuses the hardware write (the previous valid volume state
+/// stands; the device's own level governs) — NEVER with a
+/// substitute volume. The old behavior returned `1.0` (the AVRCP
+/// maximum) for every degenerate range, silently requesting full
+/// volume.
+///
+/// The arithmetic is overflow-safe: the span and offsets are widened
+/// to `f64` before the division, and the result is clamped into
+/// 0.0..=1.0 (a raw outside the bounds maps onto the nearest end,
+/// never to an out-of-range linear).
+#[cfg(feature = "pipewire")]
+pub fn raw_to_linear(sink: &str, raw: i32, min: i32, max: i32) -> Result<f32, String> {
+    let invalid = |why: &str| {
+        Err(format!(
+            "invalid hardware volume scale for {sink}: min={min}, max={max} ({why}); \
+             the hardware write is refused and the previous valid volume state stands"
+        ))
+    };
+    if max <= min {
+        return invalid(if max == min {
+            "empty range (max == min)"
+        } else {
+            "inverted range (max < min)"
+        });
+    }
+    // i32 -> f64 is exact (f64 holds every i32); the span is a
+    // positive i64 difference computed without overflow.
+    let span = (max as i64 - min as i64) as f64;
+    let offset = (raw as i64 - min as i64) as f64;
+    let linear = (offset / span).clamp(0.0, 1.0);
+    // f64 -> f32 of a clamped [0,1] value is always finite.
+    Ok(linear as f32)
 }

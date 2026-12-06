@@ -35,7 +35,9 @@ fn bin(name: &str) -> String {
         assert!(Path::new(&p).exists(), "{p} missing");
         return p;
     }
-    let p = format!("{}/../../target/release/{name}", env!("CARGO_MANIFEST_DIR"));
+    let target_root = std::env::var("CARGO_TARGET_DIR")
+        .unwrap_or_else(|_| format!("{}/../../target", env!("CARGO_MANIFEST_DIR")));
+    let p = format!("{target_root}/release/{name}");
     assert!(Path::new(&p).exists(), "{p} missing; cargo build --release");
     p
 }
@@ -389,7 +391,9 @@ fn lifecycle_sink_death_with_no_connected_primary_keeps_manager_running() {
     // The sink must be resolvable: point ASHA.TARGET_DIR at this
     // Tree's release dir (the same place bin finds the manager —
     // Same tree, so the stale-binary guard is satisfied too).
-    let target_dir = format!("{}/../../target/release", env!("CARGO_MANIFEST_DIR"));
+    let target_dir = std::env::var("CARGO_TARGET_DIR")
+        .unwrap_or_else(|_| format!("{}/../../target", env!("CARGO_MANIFEST_DIR")))
+        + "/release";
     let mut h = Harness::start(with_sink_wait(
         serde_json::json!({
             "ASHA": {
@@ -450,7 +454,9 @@ fn lifecycle_sink_death_with_no_connected_primary_keeps_manager_running() {
 #[test]
 fn lifecycle_startup_volume_seeds_spawn_and_persists_applied_volume() {
     let _serial = serial();
-    let target_dir = format!("{}/../../target/release", env!("CARGO_MANIFEST_DIR"));
+    let target_dir = std::env::var("CARGO_TARGET_DIR")
+        .unwrap_or_else(|_| format!("{}/../../target", env!("CARGO_MANIFEST_DIR")))
+        + "/release";
     // The wrapper appends every spawn's argv so the test can read
     // What --volume each session got, then execs the real sink.
     let argv_path = std::env::temp_dir().join(format!(
@@ -574,10 +580,17 @@ fn lifecycle_disconnect_during_in_flight_sink_wait_is_processed_once_it_complete
     h.set_connected("AA:BB:CC:DD:EE:01", false);
 
     // The in-flight start completes with the deterministic outcome...
-    h.wait_for_log("Audio combiner start outcome: TargetMissing", 20_000);
+    // (60 s headroom, not 20: with a `pactl` on PATH and no reachable
+    // server, the app's subscriber churn reports "server restarted"
+    // repeatedly and each rebuild the app runs is serialized on the
+    // same combiner mutex as this start — the disconnect handling can
+    // legitimately queue behind more than one full wait span. The
+    // mechanism pins below (ordering + the >=5 s hold) are unaffected
+    // by the headroom.)
+    h.wait_for_log("Audio combiner start outcome: TargetMissing", 60_000);
     //...and only then is the queued disconnect processed (the stop is
     // Serialized behind the mutex the start held).
-    h.wait_for_log("LeftAid disconnected", 20_000);
+    h.wait_for_log("LeftAid disconnected", 60_000);
     // Mechanism pin, not incidental: the start outcome is logged (the
     // Audio-start thread still holds the mutex) strictly before the
     // Disconnect decisions (logged after combiner_stop returns).
@@ -764,17 +777,28 @@ fn lifecycle_repeated_startup_shutdown_cycles() {
 #[test]
 fn production_on_connect_failure_after_terminal_missing_object() {
     let _serial = serial();
-    let mut h = Harness::start(serde_json::json!({
-        "DELAY": {
-            "CONNECTION_ENABLED": true,
-            "CONNECTION_SECONDS": 8.0,
-            "ONLY_AFTER_BOTH": false,
-            "APPLY_TO": "all",
-            "RESET_AFTER_DISCONNECT": false
-        },
-        "REMOVAL": {"ON_CONNECT_FAILURE": true},
-        "APP": {"DEBUG": true}
-    }));
+    // The sink-wait pin (every other process-level test's fixture):
+    // this test drives a full connect/disconnect/reconnect cycle, and
+    // the audio-combiner start attempt it triggers holds the combiner
+    // mutex for the whole SAMPLED `random:15.0,25.0` wait in an
+    // audio-less environment. Unpinned, the final SIGTERM raced the
+    // 15 s exit deadline purely on the per-run sample (observed
+    // failing 5/5 with a `pactl` on PATH, 12-13 s against the 15 s
+    // deadline even without one).
+    let mut h = Harness::start(with_sink_wait(
+        serde_json::json!({
+            "DELAY": {
+                "CONNECTION_ENABLED": true,
+                "CONNECTION_SECONDS": 8.0,
+                "ONLY_AFTER_BOTH": false,
+                "APPLY_TO": "all",
+                "RESET_AFTER_DISCONNECT": false
+            },
+            "REMOVAL": {"ON_CONNECT_FAILURE": true},
+            "APP": {"DEBUG": true}
+        }),
+        "1.0",
+    ));
     h.wait_manager_ready();
 
     // The primary connects (pairing the device and arming the pacing

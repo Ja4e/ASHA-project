@@ -28,7 +28,12 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
 }
 
 fn bin(name: &str) -> String {
-    let p = format!("{}/../../target/release/{name}", env!("CARGO_MANIFEST_DIR"));
+    // CARGO_TARGET_DIR overrides the workspace's default `target/`
+    // (CI and sandbox builds redirect it); the release binary lives
+    // under the OVERRIDE when set, the default path otherwise.
+    let target_root = std::env::var("CARGO_TARGET_DIR")
+        .unwrap_or_else(|_| format!("{}/../../target", env!("CARGO_MANIFEST_DIR")));
+    let p = format!("{target_root}/release/{name}");
     assert!(Path::new(&p).exists(), "{p} missing; cargo build --release");
     p
 }

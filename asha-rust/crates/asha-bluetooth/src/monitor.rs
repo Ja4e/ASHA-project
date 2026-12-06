@@ -480,6 +480,12 @@ impl Monitor {
         let mac = device.mac.clone();
         let is_asha = device.is_asha();
         let name_match = name_matches(&self.monitor_settings.name_filters, &device.alias);
+        // R2: an ASHA Service Data advertisement is a third candidate
+        // route — the device advertised the ASHA service's data, so it
+        // is a hearing aid even before its GATT services resolve. It
+        // widens ONLY the candidate classification; the DeviceReady
+        // gate below still demands the five resolved characteristics.
+        let advert_match = device.asha_advert.is_some();
         let connected = device.connected;
         let resolved = device.services_resolved;
         let rssi = device.rssi;
@@ -504,9 +510,9 @@ impl Monitor {
         // Services actually resolve and expose the five ASHA
         // Characteristics, so a misconfigured name can connect but is
         // Never adopted or reported to the sink.
-        if !is_asha && !name_match {
-            // Neither ASHA-verified nor a configured name: not a
-            // Candidate, never reported.
+        if !is_asha && !name_match && !advert_match {
+            // Neither ASHA-verified nor a configured name nor an ASHA
+            // advertiser: not a candidate, never reported.
             if known {
                 self.reported_ready.lock().unwrap().remove(&mac);
             }
@@ -524,7 +530,13 @@ impl Monitor {
                 rssi,
                 resolved,
                 device.characteristics.len(),
-                if is_asha { "asha" } else { "name-match" }
+                if is_asha {
+                    "asha"
+                } else if advert_match {
+                    "asha-advert"
+                } else {
+                    "name-match"
+                }
             );
             tracing::debug!(
                 "[BT-DEVICE] Device properties resolved: path={} alias={:?} mac={} paired={} \
@@ -543,6 +555,21 @@ impl Monitor {
                      yet resolved; ASHA validation happens at readiness): {} ({})",
                     device.alias,
                     mac
+                );
+            }
+            if let Some(advert) = device.asha_advert {
+                // Recognition BEFORE any connection (R2): the side and
+                // the 4-byte HiSyncId prefix off the air. Explicitly a
+                // PROBABLE identity — the complete HiSyncId arrives
+                // only with the GATT ReadOnlyProperties read.
+                tracing::info!(
+                    "[BT-DEVICE] ASHA advertisement: {} ({}) is the {} side of pair {:08x}{} \
+                     (advertisement identity; GATT verification at readiness)",
+                    device.alias,
+                    mac,
+                    if advert.right { "right" } else { "left" },
+                    advert.prefix_le(),
+                    if advert.binaural { " (binaural)" } else { "" }
                 );
             }
             self.emit(MonitorEvent::DeviceAdded(Box::new(device.clone())));

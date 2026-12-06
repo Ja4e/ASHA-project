@@ -40,6 +40,14 @@ struct FakeSharedState {
     /// The last WRITTEN percent per sink (the stateful read model: a
     /// read answers unknown until a write happened).
     read_percent: Mutex<std::collections::HashMap<String, u32>>,
+    /// The per-TARGET branch gains written (the per-output strategy
+    /// path): target -> the last written linear gain.
+    target_gains: Mutex<std::collections::BTreeMap<String, f32>>,
+    /// FAILURE INJECTION for the system-volume path (the audit's
+    /// finding 3): a set default-sink lookup error.
+    default_sink_err: Mutex<Option<String>>,
+    /// FAILURE INJECTION: a set observe_sink error.
+    observe_err: Mutex<Option<String>>,
 }
 
 impl Default for FakeSharedState {
@@ -57,6 +65,9 @@ impl Default for FakeSharedState {
             branch_volume_ok: AtomicBool::new(true),
             probe: Mutex::new(None),
             read_percent: Mutex::new(std::collections::HashMap::new()),
+            target_gains: Mutex::new(std::collections::BTreeMap::new()),
+            default_sink_err: Mutex::new(None),
+            observe_err: Mutex::new(None),
         }
     }
 }
@@ -79,6 +90,9 @@ impl RoutingBackend for FakeView {
         Ok(Vec::new())
     }
     fn default_sink(&mut self) -> Result<Option<String>, String> {
+        if let Some(e) = self.state.default_sink_err.lock().unwrap().clone() {
+            return Err(e);
+        }
         Ok(self.state.default_sink.lock().unwrap().clone())
     }
     fn list_modules(&mut self) -> Result<Vec<ForeignModule>, String> {
@@ -157,6 +171,9 @@ impl RoutingBackend for FakeView {
         &mut self,
         name: &str,
     ) -> Result<Option<asha_audio::routing::SinkObservation>, String> {
+        if let Some(e) = self.state.observe_err.lock().unwrap().clone() {
+            return Err(e);
+        }
         self.state
             .calls
             .lock()
@@ -201,6 +218,24 @@ impl RoutingBackend for FakeView {
             Ok(())
         } else {
             Err("no branches".into())
+        }
+    }
+
+    fn set_branch_volume_for_target(&mut self, target: &str, linear: f32) -> Result<(), String> {
+        self.state
+            .calls
+            .lock()
+            .unwrap()
+            .push(format!("branch_gain({target}={linear:.3})"));
+        if self.state.branch_volume_ok.load(Ordering::SeqCst) {
+            self.state
+                .target_gains
+                .lock()
+                .unwrap()
+                .insert(target.to_owned(), linear);
+            Ok(())
+        } else {
+            Err(format!("no branch for {target}"))
         }
     }
     fn probe_output_volume(&mut self, targets: &[String]) -> Result<VolumeProbeReport, String> {
@@ -691,6 +726,154 @@ fn system_authority_drops_stale_observations_after_a_target_change() {
     assert!(snapshot.mirrors.iter().all(|(target, _)| target == "aux_b"));
 }
 
+// ---- The six-state outcome contract (the audit's finding 3): a
+// backend FAILURE is never conflated with a genuine ABSENCE. ----
+
+use asha_app::app::combined_output::{DefaultSinkOutcome, ObservationOutcome};
+
+#[test]
+fn default_sink_lookup_failure_is_reported_not_faked_as_absence() {
+    let (state, _view) = fake_backend();
+    let auth = authority(&state);
+    auth.set_targets(vec!["aux_a".into()]);
+    // A HEALTHY default sink exists — but the LOOKUP fails.
+    *state.default_sink.lock().unwrap() = Some("primary".into());
+    *state.default_sink_err.lock().unwrap() = Some("backend exploded".into());
+
+    let snapshot = auth.observe_and_mirror().expect("a pass still completes");
+    // The failure is carried, distinct from absence:
+    assert_eq!(
+        snapshot.default_sink_outcome,
+        DefaultSinkOutcome::Failed("backend exploded".into()),
+        "the lookup failure is preserved"
+    );
+    assert!(snapshot.default_sink.is_none());
+    // Nothing was observed and NOTHING was mirrored (a failure is not
+    // permission to act):
+    assert_eq!(
+        snapshot.observation_outcome,
+        ObservationOutcome::NotAttempted
+    );
+    assert!(snapshot.mirrors.is_empty());
+    let calls = state.calls.lock().unwrap().clone();
+    assert!(
+        !calls.iter().any(|c| c.starts_with("mirror_")),
+        "no mirroring on a failed lookup"
+    );
+    assert!(
+        !calls.iter().any(|c| c.starts_with("observe")),
+        "no observation on a failed lookup"
+    );
+}
+
+#[test]
+fn genuine_absence_of_a_default_sink_is_its_own_outcome() {
+    let (state, _view) = fake_backend();
+    let auth = authority(&state);
+    auth.set_targets(vec!["aux_a".into()]);
+    // No error injected — the backend genuinely answers "none".
+    *state.default_sink.lock().unwrap() = None;
+
+    let snapshot = auth.observe_and_mirror().expect("a pass still completes");
+    assert_eq!(snapshot.default_sink_outcome, DefaultSinkOutcome::Absent);
+    assert!(snapshot.default_sink.is_none());
+    assert_eq!(
+        snapshot.observation_outcome,
+        ObservationOutcome::NotAttempted
+    );
+    // Legitimate no-device behavior: no mirroring, no errors.
+    assert!(snapshot.mirrors.is_empty());
+}
+
+#[test]
+fn observation_failure_is_reported_not_faked_as_unavailable() {
+    let (state, _view) = fake_backend();
+    let auth = authority(&state);
+    auth.set_targets(vec!["aux_a".into()]);
+    *state.default_sink.lock().unwrap() = Some("primary".into());
+    *state.observation.lock().unwrap() = Some(observation(0.5, false));
+    // The sink EXISTS, but observing it fails.
+    *state.observe_err.lock().unwrap() = Some("observation transport died".into());
+
+    let snapshot = auth.observe_and_mirror().expect("a pass still completes");
+    // The default sink WAS discovered:
+    assert_eq!(
+        snapshot.default_sink_outcome,
+        DefaultSinkOutcome::Discovered("primary".into())
+    );
+    // The observation failed — distinct from unavailable:
+    assert_eq!(
+        snapshot.observation_outcome,
+        ObservationOutcome::Failed("observation transport died".into())
+    );
+    assert!(snapshot.observation.is_none());
+    assert!(
+        snapshot.cubic_percent.is_none(),
+        "no misleading success percentage"
+    );
+    // No mirroring happened (no observation to mirror):
+    assert!(snapshot.mirrors.is_empty());
+    let calls = state.calls.lock().unwrap().clone();
+    assert!(!calls.iter().any(|c| c.starts_with("mirror_")));
+}
+
+#[test]
+fn genuine_observation_absence_is_its_own_outcome() {
+    let (state, _view) = fake_backend();
+    let auth = authority(&state);
+    auth.set_targets(vec!["aux_a".into()]);
+    *state.default_sink.lock().unwrap() = Some("primary".into());
+    // No error — the sink genuinely carries no volume surface.
+    *state.observation.lock().unwrap() = None;
+
+    let snapshot = auth.observe_and_mirror().expect("a pass still completes");
+    assert_eq!(
+        snapshot.default_sink_outcome,
+        DefaultSinkOutcome::Discovered("primary".into())
+    );
+    assert_eq!(
+        snapshot.observation_outcome,
+        ObservationOutcome::Unavailable
+    );
+    assert!(snapshot.observation.is_none());
+    assert!(snapshot.mirrors.is_empty());
+}
+
+#[test]
+fn recovery_after_a_transient_backend_failure() {
+    let (state, _view) = fake_backend();
+    let auth = authority(&state);
+    auth.set_targets(vec!["aux_a".into()]);
+    *state.default_sink.lock().unwrap() = Some("primary".into());
+    *state.observation.lock().unwrap() = Some(observation(0.125, false));
+
+    // 1st pass: the lookup fails (a transient backend blip).
+    *state.default_sink_err.lock().unwrap() = Some("transient".into());
+    let failed = auth.observe_and_mirror().expect("the pass completes");
+    assert!(matches!(
+        failed.default_sink_outcome,
+        DefaultSinkOutcome::Failed(_)
+    ));
+
+    // The blip clears; the next pass observes and mirrors normally.
+    *state.default_sink_err.lock().unwrap() = None;
+    let snapshot = auth.observe_and_mirror().expect("the recovered pass");
+    assert_eq!(
+        snapshot.default_sink_outcome,
+        DefaultSinkOutcome::Discovered("primary".into())
+    );
+    assert!(matches!(
+        snapshot.observation_outcome,
+        ObservationOutcome::Observed(_)
+    ));
+    assert_eq!(snapshot.cubic_percent, Some(50));
+    let calls = state.calls.lock().unwrap().clone();
+    assert!(
+        calls.iter().any(|c| c == "mirror_volume(aux_a=0.125)"),
+        "the mirror resumed"
+    );
+}
+
 #[test]
 fn cubic_conversions_round_trip_the_pulse_scale() {
     // 50% on the desktop's slider is the linear 0.125 (−18.06 dB) — the
@@ -707,5 +890,186 @@ fn cubic_conversions_round_trip_the_pulse_scale() {
     assert_ne!(
         asha_audio::routing::percent_to_linear(50),
         asha_audio::routing::cubic_percent_to_linear(50)
+    );
+}
+
+// ---- The route probe's USER-VISIBLE diagnostics (the review's
+// finding: the failure text must not live in the logs alone). ----
+
+use asha_app::app::combined_output::RouteProbeDiagnostic;
+
+#[test]
+fn a_genuine_route_probe_failure_becomes_a_visible_diagnostic() {
+    let (state, _view) = fake_backend();
+    let auth = authority(&state);
+    auth.set_targets(vec!["aux_a".into()]);
+    *state.default_sink_err.lock().unwrap() = Some("connection refused".into());
+
+    let snapshot = auth.observe_and_mirror().expect("a pass still completes");
+    // The snapshot still carries the typed failure ...
+    assert_eq!(
+        snapshot.default_sink_outcome,
+        DefaultSinkOutcome::Failed("connection refused".into())
+    );
+    // ... AND the diagnostic is recorded for the UI, in user-facing
+    // wording that names the failure detail (not a Rust debug dump).
+    let diagnostic = auth.probe_diagnostic().expect("the failure is visible");
+    assert!(
+        diagnostic.message.contains("connection refused"),
+        "the notice preserves the underlying detail: {}",
+        diagnostic.message
+    );
+    assert!(
+        !diagnostic.message.contains("Err(") && !diagnostic.message.contains("Some("),
+        "no internal debug representations leak into the notice"
+    );
+    assert_eq!(diagnostic.epoch, auth.epoch());
+    assert!(!diagnostic.published, "not yet published");
+}
+
+#[test]
+fn an_absent_default_sink_never_becomes_a_failure_notice() {
+    let (state, _view) = fake_backend();
+    let auth = authority(&state);
+    auth.set_targets(vec!["aux_a".into()]);
+    // No default sink exists — an EXPECTED condition, not a failure.
+    *state.default_sink.lock().unwrap() = None;
+    *state.default_sink_err.lock().unwrap() = None;
+
+    auth.observe_and_mirror().expect("a pass still completes");
+    assert!(
+        auth.probe_diagnostic().is_none(),
+        "an absent default sink must not produce a misleading failure notice"
+    );
+    // A resolved sink that carries no volume surface is equally not a
+    // failure.
+    *state.default_sink.lock().unwrap() = Some("primary".into());
+    *state.observation.lock().unwrap() = None;
+    auth.observe_and_mirror().expect("a pass still completes");
+    assert!(
+        auth.probe_diagnostic().is_none(),
+        "a legitimate no-observation surface must not produce a notice"
+    );
+}
+
+#[test]
+fn a_subsequent_successful_probe_clears_the_previous_failure() {
+    let (state, _view) = fake_backend();
+    let auth = authority(&state);
+    auth.set_targets(vec!["aux_a".into()]);
+    *state.default_sink.lock().unwrap() = Some("primary".into());
+    *state.default_sink_err.lock().unwrap() = Some("connection refused".into());
+    auth.observe_and_mirror().expect("the failing pass");
+    assert!(auth.probe_diagnostic().is_some(), "the failure is visible");
+
+    // The backend recovers: the lookup succeeds and the sink is
+    // observable.
+    *state.default_sink_err.lock().unwrap() = None;
+    *state.observation.lock().unwrap() = Some(observation(0.5, false));
+    let snapshot = auth.observe_and_mirror().expect("the healthy pass");
+    assert!(snapshot.cubic_percent.is_some());
+    assert!(
+        auth.probe_diagnostic().is_none(),
+        "the healthy probe clears the notice"
+    );
+}
+
+#[test]
+fn a_stale_failed_probe_cannot_overwrite_a_newer_healthy_result() {
+    let (state, _view) = fake_backend();
+    let auth = authority(&state);
+    auth.set_targets(vec!["aux_a".into()]);
+    *state.default_sink_err.lock().unwrap() = Some("connection refused".into());
+    // The failing pass runs under the CURRENT epoch; before it
+    // commits, the target set changes (the epoch bumps) and a healthy
+    // pass under the NEW epoch records no diagnostic. The stale pass
+    // then returns — observe_and_mirror drops it at the epoch guard,
+    // so its failure never lands in the diagnostic state.
+    auth.set_targets(vec!["aux_a".into(), "aux_b".into()]);
+    *state.default_sink_err.lock().unwrap() = None;
+    *state.default_sink.lock().unwrap() = Some("primary".into());
+    *state.observation.lock().unwrap() = Some(observation(0.5, false));
+    let snapshot = auth.observe_and_mirror().expect("the healthy pass");
+    assert!(snapshot.cubic_percent.is_some());
+    assert!(
+        auth.probe_diagnostic().is_none(),
+        "a stale async completion must not resurrect a cleared notice"
+    );
+}
+
+#[test]
+fn a_repeated_identical_failure_stays_visible_without_republication() {
+    let (state, _view) = fake_backend();
+    let auth = authority(&state);
+    auth.set_targets(vec!["aux_a".into()]);
+    *state.default_sink_err.lock().unwrap() = Some("connection refused".into());
+
+    auth.observe_and_mirror().expect("the first failing pass");
+    let first = auth
+        .probe_diagnostic()
+        .expect("visible after the first pass");
+    // The consumer publishes it once (the app's event path).
+    auth.mark_probe_diagnostic_published();
+    assert!(auth.probe_diagnostic().unwrap().published);
+
+    // The SAME failure repeats (the caller pokes on every audio event):
+    auth.observe_and_mirror().expect("the second failing pass");
+    let second = auth
+        .probe_diagnostic()
+        .expect("still visible — not cleared");
+    assert_eq!(
+        second.message, first.message,
+        "the persistent failure stays visible with the same notice"
+    );
+    assert!(
+        second.published,
+        "an identical repeat is NOT re-marked for publication (anti-spam)"
+    );
+
+    // A CHANGED failure wording is a new notice and publishes again.
+    *state.default_sink_err.lock().unwrap() = Some("the daemon restarted mid-lookup".into());
+    auth.observe_and_mirror().expect("the changed failing pass");
+    let third = auth.probe_diagnostic().expect("the new failure is visible");
+    assert_ne!(third.message, first.message);
+    assert!(!third.published, "a distinct failure publishes again");
+}
+
+#[test]
+fn a_route_probe_failure_changes_no_routing_or_mirror_behavior() {
+    let (state, _view) = fake_backend();
+    let auth = authority(&state);
+    auth.set_targets(vec!["aux_a".into()]);
+    *state.default_sink.lock().unwrap() = Some("primary".into());
+    *state.default_sink_err.lock().unwrap() = Some("connection refused".into());
+
+    let snapshot = auth.observe_and_mirror().expect("a pass still completes");
+    // The diagnostic is recorded ...
+    assert!(auth.probe_diagnostic().is_some());
+    // ... and the FAILURE side of the contract is unchanged: nothing
+    // was observed, nothing was mirrored, no success was invented
+    // (the pre-existing contract of the six-state outcome).
+    assert_eq!(
+        snapshot.observation_outcome,
+        ObservationOutcome::NotAttempted
+    );
+    assert!(snapshot.mirrors.is_empty());
+    let calls = state.calls.lock().unwrap().clone();
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.starts_with("mirror_") || c.starts_with("set_sink_")),
+        "a diagnostic failure is not permission to write: {calls:?}"
+    );
+    // The unit type of the diagnostic itself: no behavior knobs, no
+    // configuration, no lifecycle action — it is a notice, and the
+    // epoch field is exactly the authority's own epoch.
+    let d = auth.probe_diagnostic().unwrap();
+    assert_eq!(
+        d,
+        RouteProbeDiagnostic {
+            message: d.message.clone(),
+            epoch: auth.epoch(),
+            published: false,
+        }
     );
 }

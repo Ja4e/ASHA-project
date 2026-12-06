@@ -289,6 +289,12 @@ impl PactlRunner for ScriptedRunner {
         }
         String::new()
     }
+
+    fn try_run(&mut self, args: &[String]) -> Result<String, ()> {
+        // The scripted double never fails; a FAILING command is
+        // modeled only by the gate tests in routing.rs.
+        Ok(self.run(args))
+    }
 }
 
 fn combiner() -> Combiner {
@@ -715,6 +721,11 @@ mod subscriber_events {
                 return "Volume: front-left: 65536 / 100% / -0.00 dB".into();
             }
             "1".into()
+        }
+
+        fn try_run(&mut self, args: &[String]) -> Result<String, ()> {
+            // The scripted double never fails.
+            Ok(self.run(args))
         }
     }
 

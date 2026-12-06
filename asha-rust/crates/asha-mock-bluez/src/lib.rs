@@ -604,6 +604,82 @@ impl MockBus {
         path
     }
 
+    /// Set a Device1 `ServiceData` advertisement payload on a device
+    /// (R2 testing): `payload` is the Service Data of the 16-bit
+    /// service `uuid16` (the bytes AFTER the UUID, exactly as BlueZ
+    /// reports them in the ServiceData dict value).
+    pub fn set_service_data(&self, device_path: &str, uuid16: &str, payload: &[u8]) {
+        // ServiceData is a{sv}: rebuild the whole dict from the
+        // objects map (existing entries kept, this UUID replaced) and
+        // store it back as one OwnedValue.
+        let key = uuid16.to_ascii_lowercase();
+        let mut dict: std::collections::BTreeMap<String, OwnedValue> =
+            self.service_data_map(device_path).unwrap_or_default();
+        dict.insert(key, ov(payload.to_vec()));
+        let dict_value = self.owned_dict(dict.clone());
+        {
+            let mut state = self.state.lock().unwrap();
+            state
+                .objects
+                .entry(device_path.to_owned())
+                .or_default()
+                .entry("org.bluez.Device1".to_owned())
+                .or_default()
+                .insert("ServiceData".to_owned(), dict_value);
+        }
+        // Emit the property change the way bluetoothd does.
+        let emit_value = self
+            .service_data_of(device_path)
+            .unwrap_or_else(|| self.owned_dict(std::collections::BTreeMap::new()));
+        self.set_property(device_path, "org.bluez.Device1", "ServiceData", emit_value);
+    }
+
+    /// A `a{sv}` OwnedValue from a plain map (the ServiceData shape
+    /// BlueZ reports).
+    fn owned_dict(&self, map: std::collections::BTreeMap<String, OwnedValue>) -> OwnedValue {
+        let value: zbus::zvariant::Value<'_> =
+            zbus::zvariant::Value::Dict(zbus::zvariant::Dict::from(map));
+        value.try_into().expect("owned ServiceData dict")
+    }
+
+    /// The device's ServiceData entries as a plain map (test
+    /// assertions and the dict rebuild above).
+    fn service_data_map(
+        &self,
+        device_path: &str,
+    ) -> Option<std::collections::BTreeMap<String, OwnedValue>> {
+        let state = self.state.lock().unwrap();
+        let value = state
+            .objects
+            .get(device_path)?
+            .get("org.bluez.Device1")?
+            .get("ServiceData")?
+            .clone();
+        let v: zbus::zvariant::Value<'_> = value.into();
+        let d = match v {
+            zbus::zvariant::Value::Dict(d) => d,
+            _ => return None,
+        };
+        let mut out = std::collections::BTreeMap::new();
+        for (k, val) in d.iter() {
+            let key: String = k.try_into().ok()?;
+            let owned: OwnedValue = val.clone().try_into().ok()?;
+            out.insert(key, owned);
+        }
+        Some(out)
+    }
+
+    /// The device's current ServiceData property (test assertions).
+    pub fn service_data_of(&self, device_path: &str) -> Option<OwnedValue> {
+        let state = self.state.lock().unwrap();
+        state
+            .objects
+            .get(device_path)?
+            .get("org.bluez.Device1")?
+            .get("ServiceData")
+            .cloned()
+    }
+
     /// Add (and serve) a GattService1 wrapper entry with one
     /// characteristic (unique service/char indexes per device).
     pub fn add_characteristic(&self, device_path: &str, uuid: &str) -> String {

@@ -120,6 +120,10 @@ thread_local! {
     static DEVICE_LABELS: RefCell<Vec<(VolumeSide, [gtk::Label; 3])>> =
         const { RefCell::new(Vec::new()) };
     static SINK_NAME_LABEL: RefCell<Option<gtk::Label>> = const { RefCell::new(None) };
+    /// The route probe's degradation notice label (system volume
+    /// mode): shown only while a genuine route-probe failure is
+    /// current, updated in place by a refresh.
+    static ROUTE_PROBE_LABEL: RefCell<Option<gtk::Label>> = const { RefCell::new(None) };
     /// The GUI thread's main loop (quit at destroy).
     static LOOP: RefCell<Option<glib::MainLoop>> = const { RefCell::new(None) };
 }
@@ -197,6 +201,10 @@ pub struct SliderSnapshot {
     pub target_selected: Option<(Option<String>, Option<String>)>,
     /// The target-save result line's text.
     pub target_save_status: Option<String>,
+    /// The route probe's degradation notice: the label's text when a
+    /// genuine probe failure is current, `None` when the notice is
+    /// hidden (healthy / absent sink / not in system mode).
+    pub route_probe_notice: Option<String>,
     /// How many times the grid was BUILT (the rebuild counter): an
     /// ordinary status update must not increment it (the in-place
     /// path), while a structural change must.
@@ -729,6 +737,12 @@ impl OriginalHost {
                         .as_ref()
                         .map(|live| live.save_status.label().to_string())
                 }),
+                route_probe_notice: ROUTE_PROBE_LABEL.with(|l| {
+                    l.borrow()
+                        .as_ref()
+                        .filter(|label| label.is_visible())
+                        .map(|label| label.label().to_string())
+                }),
                 rebuild_count: BUILD_COUNT.load(Ordering::SeqCst),
             };
             let _ = tx.send(snapshot);
@@ -834,6 +848,7 @@ fn destroy_tracked_window() {
     STRUCTURE.with(|s| *s.borrow_mut() = None);
     DEVICE_LABELS.with(|labels| labels.borrow_mut().clear());
     SINK_NAME_LABEL.with(|l| *l.borrow_mut() = None);
+    ROUTE_PROBE_LABEL.with(|l| *l.borrow_mut() = None);
 }
 
 /// Build a fresh window with `model`, wire its signals, track it and
@@ -1016,6 +1031,20 @@ fn update_window_in_place(model: &OriginalWindowModel) {
             } else {
                 format!("Devices: {}", model.devices.join(", "))
             });
+        }
+    });
+    // The route probe's degradation notice: a label text/visibility
+    // swap, never a rebuild. `None` HIDES the notice (a healthy
+    // probe — or an expected absent default sink — never shows one).
+    ROUTE_PROBE_LABEL.with(|l| {
+        if let Some(label) = l.borrow().as_ref() {
+            match &model.route_probe_diagnostic {
+                Some(text) => {
+                    label.set_text(text);
+                    label.set_visible(true);
+                }
+                None => label.set_visible(false),
+            }
         }
     });
     UPDATE_LOCK.store(false, Ordering::Relaxed);
@@ -1707,6 +1736,50 @@ fn build_grid(
     // level stays where it always was: the desktop's own volume
     // control.)
 
+    // P2 — THE PER-OUTPUT VOLUME DIAGNOSTICS: one line per physical
+    // output the strategy layer serves (identity, mechanism,
+    // requested/confirmed values, published gain, pending operation,
+    // failure/capability state). Rendered only when the diagnostics
+    // exist (the model feed renders them from the controller's
+    // output_report); the existing layout is untouched otherwise.
+    if !model.output_volume_lines.is_empty() {
+        let frame = gtk::Frame::new(Some("Output Volume"));
+        let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        list.set_margin_start(8);
+        list.set_margin_end(8);
+        list.set_margin_top(4);
+        list.set_margin_bottom(4);
+        for line in &model.output_volume_lines {
+            let label = gtk::Label::new(Some(line));
+            label.set_halign(gtk::Align::Start);
+            label.set_wrap(true);
+            list.append(&label);
+        }
+        frame.set_child(Some(&list));
+        frame.set_hexpand(true);
+        layout.attach(&frame, 0, row, 2, 1);
+        row += 1;
+    }
+    // The route probe's degradation notice (system volume mode): a
+    // genuine route-probe failure the user must see. A dedicated
+    // always-present label (kept in a thread-local for the in-place
+    // refresh) — the notice appears and disappears with the probe's
+    // health, an absent default sink never sets it, and the SAME
+    // persistent failure does not stack repeats (the model carries
+    // one notice, deduplicated at the source).
+    {
+        let notice = gtk::Label::new(None);
+        notice.set_halign(gtk::Align::Start);
+        notice.set_wrap(true);
+        notice.set_visible(false);
+        if let Some(text) = &model.route_probe_diagnostic {
+            notice.set_text(text);
+            notice.set_visible(true);
+        }
+        layout.attach(&notice, 0, row, 2, 1);
+        row += 1;
+        ROUTE_PROBE_LABEL.with(|l| *l.borrow_mut() = Some(notice));
+    }
     // The standalone latency block (the Python design's) below the
     // devices — only when NO combiner section carries the latency
     // controls (the two would duplicate each other) and the block is

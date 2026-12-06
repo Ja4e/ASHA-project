@@ -56,7 +56,13 @@ pub struct AshaIdentity {
 }
 
 /// Which ear a device is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// `Serialize`/`Deserialize` (string form, "Left"/"Right") exist for
+/// the known-aids store ([`crate::app::known_aids`]); the wire form is
+/// the enum's name, not a number, so a hand-edited file stays legible.
+/// `Hash`/`Eq` make `(hi_sync_id, Side)` usable as a HashMap key — the
+/// known-aids resolver's claim table keys by exactly that composite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Side {
     Left,
     Right,
@@ -72,15 +78,23 @@ impl Side {
 }
 
 /// Parse the 17-byte ReadOnlyProperties blob (mirrors
-/// `asha-sink/src/side.rs::AshaProps::parse`):
-/// `version(1) capabilities(1) hi_sync_id(8 LE) feature_map(2 LE)
-/// Render_delay(2 LE) reserved(2) codecs(1)`.
+/// `asha-sink/src/side.rs::AshaProps::parse` and BlueCaster's
+/// `core/src/asha.rs::parse_properties`):
+/// `version(1) capabilities(1) hi_sync_id(8 LE) feature_map(1)
+/// render_delay(2 LE) reserved(2 LE) codecs(2 LE)`.
 pub fn parse_asha_props(mac: &str, blob: &[u8]) -> Option<AshaIdentity> {
     if blob.len() < 17 {
         return None;
     }
     let capabilities = blob[1];
     let hi_sync_id = u64::from_le_bytes(blob[2..10].try_into().expect("8 bytes"));
+    // The codecs field is a LITTLE-ENDIAN u16 at bytes 15..17 (the
+    // G.722 bit is 0x0002). The pre-fix shape read only byte 16 —
+    // the HIGH byte, which is zero for every G.722 aid, so the
+    // recorded codecs value was 0 instead of 0x2. The diagnostic
+    // field only; the identity key (hi_sync_id + side) was never
+    // affected.
+    let codecs = u16::from_le_bytes([blob[15], blob[16]]);
     Some(AshaIdentity {
         mac: mac.to_owned(),
         side: if capabilities & CAPABILITY_RIGHT_SIDE != 0 {
@@ -90,7 +104,7 @@ pub fn parse_asha_props(mac: &str, blob: &[u8]) -> Option<AshaIdentity> {
         },
         hi_sync_id,
         binaural: capabilities & CAPABILITY_BINAURAL != 0,
-        codecs: blob[16],
+        codecs: codecs as u8,
     })
 }
 
@@ -122,6 +136,18 @@ pub struct DeviceLifecycleRegistry {
     reconnect_counts: HashMap<String, u32>,
     next_generation: AtomicU64,
     last_summary: String,
+    /// The hardware-volume bridge's shared slot (weak participation:
+    /// the registry only NOTIFIES it on device removal; it never
+    /// reads bridge state, so no lock cycles are possible). None in
+    /// tests and before the App wires the bridge.
+    #[cfg(feature = "pipewire")]
+    pub hw_volume: Option<
+        Arc<
+            crate::app::hw_volume_bridge::HardwareVolumeBridge<
+                crate::app::hw_volume_bridge::AppHwVolumeHost,
+            >,
+        >,
+    >,
 }
 
 impl Default for DeviceLifecycleRegistry {
@@ -135,6 +161,8 @@ impl Default for DeviceLifecycleRegistry {
             reconnect_counts: HashMap::new(),
             next_generation: AtomicU64::new(1),
             last_summary: String::new(),
+            #[cfg(feature = "pipewire")]
+            hw_volume: None,
         }
     }
 }
@@ -206,6 +234,14 @@ impl DeviceLifecycleRegistry {
                 self.identities.remove(mac);
                 self.telemetry.remove(mac);
                 self.generations.remove(mac);
+                // The hardware-volume bridge's participant set follows
+                // the identity set: a removed device leaves the volume
+                // group (its in-flight operation dies; a late
+                // completion is stale by construction).
+                #[cfg(feature = "pipewire")]
+                if let Some(bridge) = self.hw_volume.as_ref() {
+                    bridge.on_device_gone(mac);
+                }
             }
             _ => {}
         }
@@ -342,6 +378,28 @@ impl DeviceLifecycleRegistry {
             .or_insert_with(|| next.fetch_add(1, Ordering::SeqCst))
     }
 
+    /// The device's CURRENT connection generation, read-only (0 =
+    /// never seen). The hardware-volume bridge's staleness check: a
+    /// GATT completion carrying an older generation belongs to a dead
+    /// connection and must not touch confirmed state.
+    pub fn connection_generation(&self, mac: &str) -> u64 {
+        self.generations.get(mac).copied().unwrap_or(0)
+    }
+
+    /// The identity of any device this registry holds a GATT-verified
+    /// identity for (the `asha_<hisync>` sink node suffix source).
+    /// Read-only, for the hardware-volume bridge's node resolution.
+    pub fn any_identity(&self) -> Option<&AshaIdentity> {
+        self.identities.values().next()
+    }
+
+    /// Every MAC with a GATT-verified identity (the hardware-volume
+    /// bridge's device set: exactly the devices whose sink node
+    /// exists and whose volume characteristic is addressable).
+    pub fn identity_macs(&self) -> Vec<String> {
+        self.identities.keys().cloned().collect()
+    }
+
     fn bump(&mut self, mac: &str) -> u64 {
         let bumped = self.next_generation.fetch_add(1, Ordering::SeqCst);
         self.generations.insert(mac.to_owned(), bumped);
@@ -412,6 +470,7 @@ mod telemetry_tests {
             connected: true,
             rssi,
             battery,
+            advert: None,
         }
     }
 

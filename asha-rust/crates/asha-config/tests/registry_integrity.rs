@@ -18,7 +18,7 @@ use asha_config::registry::REGISTRY;
 
 #[test]
 fn options_count_is_pinned() {
-    // 709 = 705 + the combiner/sharing keys (AUDIO.COMBINER_ENABLED,
+    // 715 = 705 + the combiner/sharing keys (AUDIO.COMBINER_ENABLED,
     // AUDIO.SHARING_ENABLED, AUDIO.SHARING_COUNT — the restored Python
     // design's live controls) + AUDIO.COMBINER_TAKE_DEFAULT (the
     // main-audio routing gate).
@@ -28,8 +28,9 @@ fn options_count_is_pinned() {
     // + the three dual-output keys (AUDIO.DUAL_BARRIER,
     // AUDIO.OUTPUT_VOLUME_MODE, AUDIO.OUTPUT_VOLUME_DEFAULT). The
     // earlier 699 pins predated the phase-80 additions.
-    assert_eq!(REGISTRY.options.len(), 709);
-    assert_eq!(REGISTRY.schema.len(), 709);
+    // 715 = 709 + the six 2026-12-02 event-driven-recovery keys.
+    assert_eq!(REGISTRY.options.len(), 715);
+    assert_eq!(REGISTRY.schema.len(), 715);
 }
 
 #[test]
@@ -61,7 +62,7 @@ fn schema_and_pinned_change_class_cover_exactly_the_options() {
 }
 
 #[test]
-fn defaults_tree_is_37_sections_and_701_leaves() {
+fn defaults_tree_is_37_sections_and_707_leaves() {
     let sections = REGISTRY
         .defaults
         .as_object()
@@ -75,21 +76,27 @@ fn defaults_tree_is_37_sections_and_701_leaves() {
         .values()
         .map(|v| v.as_object().map_or(1, |m| m.len()))
         .sum();
+    // 708 = 707 + the 2026-12-02 event-driven-recovery defaults
+    // (RECONN: PRIMARY_ENABLED, PERSISTENT_RECOVERY,
+    // PRESENCE_POKE_MIN_INTERVAL, MGMT_OBSERVER, BOND_RECOVERY_ENABLED
+    // + ASHA.RUST_SINK_PRESERVE: five leaves, one flat ASHA leaf —
+    // six leaves total).
     assert_eq!(
-        leaves, 701,
+        leaves, 708,
         "defaults leaf count (shallow: one per section entry) — APP.BLACKLIST gained its Python default; DELAYS.OFF, APP.FIRST_ATTMEPT and MONITOR.ENABLED were later additions; the routing/GUI keys and the main-audio routing gate came last"
     );
 }
 
 #[test]
-fn canonical_maps_689_registered_names_onto_685_targets() {
+fn canonical_maps_715_registered_names_onto_685_targets() {
     // The 7 alias_ids collapse onto their targets: not a bijection.
-    // 709/702: 699/692 + the three phase-80 recovery keys, the three
-    // dual-output keys and the main-audio routing gate (each its own
+    // 715 names / 708 targets: 709/702 + the three phase-80 recovery
+    // keys, the three dual-output keys, the main-audio routing gate
+    // + the six 2026-12-02 event-driven-recovery keys (each its own
     // canonical target).
-    assert_eq!(REGISTRY.canonical.len(), 709);
+    assert_eq!(REGISTRY.canonical.len(), 715);
     let targets: HashSet<&str> = REGISTRY.canonical.values().map(|v| v.as_str()).collect();
-    assert_eq!(targets.len(), 702);
+    assert_eq!(targets.len(), 708);
     assert_eq!(REGISTRY.alias_ids.len(), 7);
     // The canonical keyset is exactly the registered options.
     let keys: HashSet<&str> = REGISTRY.options.iter().map(|o| o.key.as_str()).collect();
