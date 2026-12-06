@@ -557,6 +557,102 @@ impl VolumePersistenceSettings {
     }
 }
 
+/// The GUI's reconnect-RSSI slider save: writes `BT.RSSI_PAIRED`
+/// (the window's single scale) to the live config file. The monitor
+/// reads the threshold from the ManagerSettings at startup, so the
+/// saved value takes effect on the next manager start — the save
+/// itself is what makes the previously dead control configurable.
+pub fn save_reconnect_rssi_to_config(
+    settings: &VolumePersistenceSettings,
+    logger: &Logger,
+    rssi: i64,
+) -> Result<bool, String> {
+    if !settings.enabled {
+        return Ok(false);
+    }
+    let config_path = real_path(&settings.config_path);
+    let tmp_path = config_path.with_extension("json.tmp");
+    let lock_path = config_path.with_extension("json.lock");
+    if let Some(dir) = config_path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let mut lock_file = if settings.config_lock {
+        fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+            .ok()
+    } else {
+        None
+    };
+    if let Some(f) = lock_file.as_mut() {
+        let _ = fs2_lock(f);
+    }
+    let result = (|| -> Result<bool, String> {
+        let raw = match fs::read_to_string(&config_path) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(format!("Failed to save config: {e}")),
+        };
+        let mut cfg: Value = if raw.trim().is_empty() {
+            json!({})
+        } else {
+            match serde_json::from_str(&raw) {
+                Ok(v) => v,
+                Err(e) => {
+                    logger.error(&format!(
+                        "Config {} is not valid JSON ({}); reconnect RSSI not saved, file left unchanged",
+                        config_path.display(),
+                        e
+                    ));
+                    return Ok(false);
+                }
+            }
+        };
+        let Some(obj) = cfg.as_object_mut() else {
+            logger.error(&format!(
+                "Config {} is not an object; file left unchanged",
+                config_path.display()
+            ));
+            return Ok(false);
+        };
+        if obj.get("BT").map(|b| !b.is_object()).unwrap_or(false) {
+            logger.error(&format!(
+                "Config {}: BT is not an object; file left unchanged",
+                config_path.display()
+            ));
+            return Ok(false);
+        }
+        obj.entry("BT".to_string())
+            .or_insert_with(|| Value::Object(Map::new()));
+        write_canonical(obj, "BT.RSSI_PAIRED", rssi);
+        let mode = fs::metadata(&config_path).map(|m| m.permissions()).ok();
+        let body = serde_json::to_string_pretty(&cfg).unwrap_or_default();
+        {
+            let mut f =
+                fs::File::create(&tmp_path).map_err(|e| format!("Failed to save config: {e}"))?;
+            if let Some(p) = &mode {
+                let _ = crate::persistence::fs_compat::set_permissions(&f, p);
+            }
+            f.write_all(body.as_bytes())
+                .and_then(|_| f.sync_all())
+                .map_err(|e| format!("Failed to save config: {e}"))?;
+        }
+        fs::rename(&tmp_path, &config_path).map_err(|e| format!("Failed to save config: {e}"))?;
+        if let Some(dir) = config_path.parent() {
+            let _ = crate::persistence::fs_compat::fsync_dir(dir);
+        }
+        logger.info(&format!("Config saved: reconnect RSSI threshold {rssi}"));
+        Ok(true)
+    })();
+    if let Some(f) = lock_file.as_mut() {
+        let _ = fs2_unlock(f);
+    }
+    let _ = fs::remove_file(&lock_path);
+    result
+}
+
 /// Persist the last applied volume as `ASHA.SINK_VOLUME` (written to
 /// Its canonical hierarchical path `ASHA.VOLUME.SINK.SINK_VOLUME`),
 /// So the next manager start seeds the sink launch and the

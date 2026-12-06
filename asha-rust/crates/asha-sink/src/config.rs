@@ -78,10 +78,37 @@ pub struct SinkConfig {
     pub silence_forever: bool,
     /// Control socket path ("" and "none" disable the interface).
     pub control_socket: String,
+    /// The render-delay hold (`ASHA.RENDER_DELAY_HOLD`, the CLI
+    /// `--render_delay_hold`): after every side's AudioStatus OK —
+    /// the point the ASHA Start sequence is complete — the freshly
+    /// armed stream holds its audio for the devices' reported render
+    /// delay (ReadOnlyProperties bytes 11-12, the maximum across the
+    /// sides) before the first audio packet is released. Both aids
+    /// are then past their render pipelines' fill time and the two
+    /// channels start at the same sample.
+    ///
+    /// * `"auto"` (the default) — hold for max(render_delay of the
+    ///   sides), the spec-declared value the aid itself reports.
+    /// * `"off"` — no hold (the pre-R13 behavior: audio flows the
+    ///   moment the state is Streaming).
+    /// * `"<ms>"` — hold a fixed number of milliseconds (0..=1000).
+    pub render_delay_hold: RenderDelayHold,
     pub description: String,
     /// Persisted/updated items (SetConfigItem); the sink keeps last-set
     /// Values for the volume keys the sides write.
     pub modified: bool,
+}
+
+/// The `--render_delay_hold` policy (see `SinkConfig::render_delay_hold`).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum RenderDelayHold {
+    /// Hold for the devices' reported render delay (the default).
+    #[default]
+    Auto,
+    /// No hold — audio flows the moment the state is Streaming.
+    Off,
+    /// Hold a fixed number of milliseconds.
+    FixedMs(u32),
 }
 
 impl Default for SinkConfig {
@@ -103,6 +130,7 @@ impl Default for SinkConfig {
             silence_hold_seconds: 30.0,
             silence_forever: false,
             control_socket: String::new(),
+            render_delay_hold: RenderDelayHold::Auto,
             description: "Implementation of ASHA streaming protocol for pipewire.".into(),
             modified: false,
         }
@@ -187,6 +215,12 @@ const HELP_OPTIONS: &str =
                        trigger pairing and connection for a previously unseen
                        device. A value around -50 would indicate close proximity
                        to the transmitter.
+  --render_delay_hold  Hold the freshly armed stream for the devices' reported
+                       render delay (ReadOnlyProperties bytes 11-12, the max
+                       across the sides) before releasing the first audio
+                       packet, so both aids start at the same sample.
+                       'auto' (default) uses the reported value, 'off'
+                       disables the hold, or a fixed 0..1000 ms.
   --control_socket     Path of the local unix control socket used to hold or
                        release audio forwarding at runtime (see
                        docs/forwarding_gate.md). Defaults to
@@ -341,6 +375,15 @@ impl SinkConfig {
                     return Err(format!("Argument required for {key}"));
                 }
                 self.control_socket = value.to_owned();
+            }
+            "render_delay_hold" => {
+                self.render_delay_hold = if value.eq_ignore_ascii_case("auto") {
+                    RenderDelayHold::Auto
+                } else if value.eq_ignore_ascii_case("off") || value.eq_ignore_ascii_case("false") {
+                    RenderDelayHold::Off
+                } else {
+                    RenderDelayHold::FixedMs(parse_int(value, key, 0, 1000)? as u32)
+                };
             }
             "rssi_paired" => {
                 self.rssi_paired = parse_int(value, key, -127, 0)? as i16;

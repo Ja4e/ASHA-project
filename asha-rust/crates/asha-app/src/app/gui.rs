@@ -823,6 +823,24 @@ impl Application {
                 let coordinator_for_feed = Arc::clone(&self.coordinator);
                 let output_volume_for_feed = Arc::clone(&self.output_volume);
                 let system_volume_for_feed = Arc::clone(&self.system_volume);
+                // The reconnect-RSSI scale's CONFIGURED value
+                // (BT.RSSI_PAIRED, -127 by default). Read once at
+                // window construction — the slider writes through
+                // `set_reconnect_rssi`, the next window build (or the
+                // next app start) reflects the saved value.
+                let reconnect_rssi_for_feed = self
+                    .config
+                    .resolver
+                    .get(
+                        "BT.RSSI_PAIRED",
+                        asha_config::TypeHint::Int,
+                        None,
+                        None,
+                        None,
+                    )
+                    .as_i64()
+                    .unwrap_or(-127)
+                    .clamp(-127, 0);
                 let volume = asha_gui::original::VolumeActions {
                     set_stream_volume: Arc::new(move |side, value| {
                         let app_side = match side {
@@ -995,6 +1013,7 @@ impl Application {
                                 coordinator_for_feed.last_volume().map(|byte| byte as i8);
                             let mut model =
                                 super::gui_original::feed_model(&lifecycle, stream_volume);
+                            model.reconnect_rssi = Some(reconnect_rssi_for_feed);
                             // The AUDIO COMBINER section's state: the
                             // configured enable/sharing/count/channel
                             // values, the LIVE latencies, the automatic
@@ -1173,6 +1192,18 @@ impl Application {
                                 let _ = std::thread::Builder::new()
                                     .name("gtk-restart".to_owned())
                                     .spawn(move || app.gui_restart_processes());
+                            }),
+                            // The reconnect-RSSI scale's write-back:
+                            // BT.RSSI_PAIRED saved to the live config
+                            // (the monitor reads it at its next start).
+                            // Runs on the slider's worker thread (the
+                            // host spawns it) — the save takes the
+                            // config file lock.
+                            set_reconnect_rssi: Some({
+                                let app: Arc<Application> = Arc::clone(self);
+                                let f: Arc<dyn Fn(i64) + Send + Sync> =
+                                    Arc::new(move |rssi: i64| app.gui_set_reconnect_rssi(rssi));
+                                f
                             }),
                         }),
                         combiner: Some(combiner),

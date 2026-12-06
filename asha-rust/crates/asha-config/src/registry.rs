@@ -288,8 +288,11 @@ mod tests {
         // RECONN.PRESENCE_POKE_MIN_INTERVAL, RECONN.MGMT_OBSERVER,
         // RECONN.BOND_RECOVERY_ENABLED, ASHA.RUST_SINK_PRESERVE —
         // the 2026-12-02 recovery phase).
-        assert_eq!(REGISTRY.options.len(), 715);
-        assert_eq!(REGISTRY.schema.len(), 715);
+        // 720 = 715 + the five 2026-12-06 keys (ASHA.RENDER_DELAY_HOLD,
+        // BT.RSSI_PAIRED, BT.RSSI_UNPAIRED, RECONN.IMMEDIATE_FIRST,
+        // ASHA.TERMINATE_WAIT).
+        assert_eq!(REGISTRY.options.len(), 720);
+        assert_eq!(REGISTRY.schema.len(), 720);
         assert!(!REGISTRY.canonical.is_empty());
     }
 

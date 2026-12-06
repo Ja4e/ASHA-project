@@ -285,6 +285,11 @@ pub struct SessionActions {
     /// "Restart": clear the suspension and start a FRESH sink session
     /// (the spawn path replaces any live session first).
     pub restart: Arc<dyn Fn() + Send + Sync>,
+    /// The reconnect-RSSI scale's write-back: called (off the GUI
+    /// thread, from a worker) with the slider's current value the
+    /// moment the user releases it. `None` (a headless/no-session
+    /// build) leaves the scale display-only, exactly as before.
+    pub set_reconnect_rssi: Option<Arc<dyn Fn(i64) + Send + Sync>>,
 }
 
 /// The C++ `DeviceWidget::PendingEvent` port: rapid slider bursts
@@ -925,7 +930,7 @@ fn update_window_in_place(model: &OriginalWindowModel) {
     });
     RSSI_SLIDERS.with(|sliders| {
         if let Some(scale) = sliders.borrow().first() {
-            scale.set_value(model.reconnect_rssi.unwrap_or(0) as f64);
+            scale.set_value(model.reconnect_rssi.unwrap_or(-127) as f64);
         }
     });
     // The combiner section's per-side output-device dropdowns: the
@@ -1707,14 +1712,32 @@ fn build_grid(
     row += 1;
 
     // Row 2: "Reconnect Rssi:" + the scale (-127..0, drawn value,
-    // rounded to integers — the C++ row).
+    // rounded to integers — the C++ row). The default is -127 (every
+    // observable signal reconnects) — NOT 0, which reads as "never
+    // reconnect" in the threshold's semantics; the C++ control
+    // started at its range floor too. The scale WRITES through the
+    // session action the moment the user releases it (the C++ row
+    // was a dead control; the port keeps the write-back).
     let rssi_label = right_aligned("Reconnect Rssi:");
     layout.attach(&rssi_label, 0, row, 1, 1);
     let rssi = gtk::Scale::with_range(gtk::Orientation::Horizontal, -127.0, 0.0, 1.0);
     rssi.set_round_digits(0);
     rssi.set_draw_value(true);
     rssi.set_value_pos(gtk::PositionType::Right);
-    rssi.set_value(model.reconnect_rssi.unwrap_or(0) as f64);
+    rssi.set_value(model.reconnect_rssi.unwrap_or(-127) as f64);
+    if let Some(write) = session.and_then(|actions| actions.set_reconnect_rssi.as_ref()) {
+        let write = Arc::clone(write);
+        // connect_value_changed (NOT only release): the scale's
+        // step is one dB, so every detent is a deliberate stop;
+        // the write path itself is off-thread and idempotent.
+        rssi.connect_value_changed(move |scale| {
+            let value = scale.value().round() as i64;
+            let write = Arc::clone(&write);
+            let _ = std::thread::Builder::new()
+                .name("gui-rssi-write".to_owned())
+                .spawn(move || write(value));
+        });
+    }
     RSSI_SLIDERS.with(|sliders| *sliders.borrow_mut() = vec![rssi.clone()]);
     rssi.set_hexpand(true);
     layout.attach(&rssi, 1, row, 1, 1);

@@ -119,17 +119,17 @@
                                 "KILL_RETRY_COUNT": 10,
                                 "KILL_SETTLE_DELAY": 1.0,
                                 "PERSIST_ON_EXIT": false,
-                                "POST_SIGKILL_WAIT_TIMEOUT": 2.0,
+                                "POST_SIGKILL_WAIT_TIMEOUT": 1.0,
                                 "RESTART_ON_CRITICAL": true,
                                 "RESTART_SINK_MIN_PAUSE_SECONDS": 30.0,
                                 "RESTART_SINK_ON_STREAMING_TRANSITION": false,
-                                "SHUTDOWN_GRACE_TIMEOUT": 5.0,
+                                "SHUTDOWN_GRACE_TIMEOUT": 2.0,
                                 "SHUTDOWN_SIGNAL": "SIGINT",
                                 "SUPPRESS_RESTART_DURING_PARTIAL_RESTART": true,
                                 "TERMINATE_GRACE": 1.0,
                                 "TERMINATE_POLL": 0.1,
                                 "TERMINATE_SIGNAL": "SIGTERM",
-                                "TERMINATE_WAIT_TIMEOUT": 3.0,
+                                "TERMINATE_WAIT_TIMEOUT": 1.5,
                                 "TIMEOUT_TEARDOWN": true
                         },
                         "PARSER": {
@@ -162,6 +162,12 @@
                                 "USE_PROCESS_GROUP": true,
                                 "USE_PTY": true
                         },
+                        "RENDER": {
+                                "DELAY": {
+                                        "HOLD": "auto"
+                                }
+                        },
+                        "RUST_SINK_PRESERVE": false,
                         "SILENCE": {
                                 "FOREVER": false,
                                 "HOLD_SECONDS": 30.0
@@ -191,6 +197,9 @@
                                 "STARTUP_DELAY": 0.5,
                                 "STARTUP_READY_MARKER": "",
                                 "STARTUP_READY_TIMEOUT": 10.0
+                        },
+                        "TERMINATE": {
+                                "WAIT": 1.5
                         }
                 },
                 "STREAM": {
@@ -512,8 +521,13 @@
                         "RECONNECT": {
                                 "APPLY_GATT_ON_RECONNECT": true,
                                 "ASYNC_TIMEOUT_BUFFER": 5.0,
+                                "BOND_RECOVERY_ENABLED": false,
+                                "MGMT_OBSERVER": true,
                                 "PARTIAL_RESTART_CLEAR_DEVICES": true,
                                 "PARTIAL_RESTART_CLEAR_PROCESSED": true,
+                                "PERSISTENT_RECOVERY": true,
+                                "PRESENCE_POKE_MIN_INTERVAL": 3.0,
+                                "PRIMARY_ENABLED": false,
                                 "SECONDARY_BACKOFF_MULTIPLIER": 1.5,
                                 "SECONDARY_ENABLED": true,
                                 "SECONDARY_INITIAL_DELAY": 5.0,
@@ -627,6 +641,12 @@
                         "USE_DBUS": false,
                         "UUID_BASE_FMT": "0000%s-0000-1000-8000-00805f9b34fb",
                         "WORKER_JOIN_TIMEOUT": 5.0
+                },
+                "DEVICE": {
+                        "RSSI": {
+                                "PAIRED": -127,
+                                "UNPAIRED": -127
+                        }
                 },
                 "DISCOVERY": {
                         "BLACKLIST": {
@@ -907,6 +927,13 @@
                         "SAVE_CONFIG_COOLDOWN": 1.0,
                         "SAVE_ON_APPLY": true,
                         "VOLUMES_ENABLED": true
+                }
+        },
+        "RECONNECT": {
+                "WORKER": {
+                        "IMMEDIATE": {
+                                "FIRST": true
+                        }
                 }
         },
         "RUNTIME": {

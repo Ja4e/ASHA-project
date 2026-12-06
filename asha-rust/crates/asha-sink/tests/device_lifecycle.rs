@@ -35,8 +35,17 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        // render_delay_hold Off: these suites pin the AUDIO DATA
+        // path (sequence, separation, encoder continuity); a fresh
+        // stream holding its first frames for the sides' reported
+        // render delay is the render_delay_hold.rs suite's contract,
+        // not this one's.
+        let config = Arc::new(std::sync::Mutex::new(SinkConfig {
+            render_delay_hold: asha_sink::config::RenderDelayHold::Off,
+            ..SinkConfig::default()
+        }));
         Self {
-            d: Device::new("MockDevice", Some(Arc::new(ForwardingGate::new()))),
+            d: Device::with_config("MockDevice", Some(Arc::new(ForwardingGate::new())), config),
             left: MockSideHandle::new(true, HISYNC),
             right: MockSideHandle::new(false, HISYNC),
         }

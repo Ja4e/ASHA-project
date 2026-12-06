@@ -54,6 +54,9 @@ pub struct LaunchProfile {
     pub silence_hold_seconds: f64,
     /// ASHA.SILENCE_FOREVER : never stop on a pause.
     pub silence_forever: bool,
+    /// ASHA.RENDER_DELAY_HOLD : the sink-side render-delay hold
+    /// ("auto" / "off" / fixed ms), forwarded as `--render_delay_hold`.
+    pub render_delay_hold: String,
     pub wrapper_cmd: Option<Vec<String>>,
     pub use_pty: bool,
     /// ASHA.CLOSE_FDS (documented; the Rust spawn closes inherited fds
@@ -127,6 +130,26 @@ impl LaunchProfile {
                 )
                 .as_bool()
                 .unwrap_or(false),
+            render_delay_hold: {
+                let v = resolver
+                    .get(
+                        "ASHA.RENDER_DELAY_HOLD",
+                        asha_config::TypeHint::Str,
+                        None,
+                        None,
+                        None,
+                    )
+                    .as_str()
+                    .unwrap_or("auto")
+                    .to_string();
+                // A number arrives as its string form from every
+                // tier; keep it verbatim. The sink validates.
+                if v.is_empty() {
+                    "auto".to_string()
+                } else {
+                    v
+                }
+            },
             wrapper_cmd,
             use_pty: resolver
                 .get(
@@ -188,6 +211,11 @@ impl LaunchProfile {
             cmd.push("--silence_forever".to_string());
             cmd.push("true".to_string());
         }
+        // ASHA.RENDER_DELAY_HOLD ("auto"/"off"/fixed ms) — forwarded
+        // BEFORE ARGS/EXTRA_ARGS so an explicit --render_delay_hold
+        // there still wins (the argv loop applies in order).
+        cmd.push("--render_delay_hold".to_string());
+        cmd.push(self.render_delay_hold.clone());
         cmd.extend(self.args.iter().cloned());
         cmd.extend(self.extra_args.iter().cloned());
         cmd
@@ -761,14 +789,16 @@ impl AshaProcessManager {
                     None,
                 )
                 .as_f64()
-                .unwrap_or(5.0),
+                .unwrap_or(1.5),
             terminate_signal: signal_by_name(
                 &get_str("ASHA.TERMINATE_SIGNAL", "SIGTERM"),
                 libc::SIGTERM,
             ),
             // ASHA.SHUTDOWN_SIGNAL (SIGINT) + SHUTDOWN_GRACE_TIMEOUT
-            // (5 s): the Python's graceful nonpersistent-exit phase —
-            // Sent FIRST on every stop, before the terminate chain.
+            // (2 s default): the Python's graceful nonpersistent-exit
+            // phase — sent FIRST on every stop, before the terminate
+            // chain. The Rust sink's teardown is sub-second; the bound
+            // only matters for a WEDGED sink.
             shutdown_signal: signal_by_name(
                 &get_str("ASHA.SHUTDOWN_SIGNAL", "SIGINT"),
                 libc::SIGINT,
@@ -782,7 +812,7 @@ impl AshaProcessManager {
                     None,
                 )
                 .as_f64()
-                .unwrap_or(5.0)
+                .unwrap_or(2.0)
                 .max(0.0),
             // ASHA.FORCE_KILL_SIGNAL (SIGKILL): the last resort.
             force_kill_signal: signal_by_name(
@@ -1750,6 +1780,7 @@ mod tests {
             startup_volume_enabled: true,
             silence_hold_seconds: 0.0,
             silence_forever: false,
+            render_delay_hold: "auto".into(),
             wrapper_cmd: Some(vec!["stdbuf".into(), "-oL".into()]),
             use_pty: false,
             close_fds: true,
@@ -1769,6 +1800,8 @@ mod tests {
                 "-64",
                 "--silence_hold",
                 "0",
+                "--render_delay_hold",
+                "auto",
                 "--buffer_algorithm",
                 "threaded",
                 "--phy2m",
@@ -2012,6 +2045,7 @@ mod tests {
                 startup_volume_enabled: false,
                 silence_hold_seconds: 30.0,
                 silence_forever: false,
+                render_delay_hold: "auto".into(),
                 wrapper_cmd: None,
                 use_pty: false,
                 close_fds: true,
@@ -2079,6 +2113,7 @@ mod tests {
                 startup_volume_enabled: false,
                 silence_hold_seconds: 30.0,
                 silence_forever: false,
+                render_delay_hold: "auto".into(),
                 wrapper_cmd: None,
                 use_pty: false,
                 close_fds: true,
@@ -2156,6 +2191,7 @@ mod tests {
                 startup_volume_enabled: false,
                 silence_hold_seconds: 30.0,
                 silence_forever: false,
+                render_delay_hold: "auto".into(),
                 wrapper_cmd: None,
                 use_pty: false,
                 close_fds: true,
@@ -2235,6 +2271,7 @@ mod tests {
                 startup_volume_enabled: false,
                 silence_hold_seconds: 30.0,
                 silence_forever: false,
+                render_delay_hold: "auto".into(),
                 wrapper_cmd: None,
                 use_pty: false,
                 close_fds: true,
@@ -2321,6 +2358,7 @@ mod tests {
                 startup_volume_enabled: false,
                 silence_hold_seconds: 0.0,
                 silence_forever: false,
+                render_delay_hold: "auto".into(),
                 wrapper_cmd: Some(vec!["sh".into(), "-c".into(), script.into(), "sh".into()]),
                 use_pty: false,
                 close_fds: true,

@@ -37,7 +37,13 @@ fn fresh() -> Encoder {
 
 #[test]
 fn stereo_forty_restarts_each_begin_from_fresh_independent_encoders() {
-    let d = Device::new("MockDevice", Some(Arc::new(ForwardingGate::new())));
+    // render_delay_hold Off: this suite pins the ENCODER restart
+    // behavior, not the fresh-stream hold (render_delay_hold.rs).
+    let config = Arc::new(std::sync::Mutex::new(asha_sink::config::SinkConfig {
+        render_delay_hold: asha_sink::config::RenderDelayHold::Off,
+        ..asha_sink::config::SinkConfig::default()
+    }));
+    let d = Device::with_config("MockDevice", Some(Arc::new(ForwardingGate::new())), config);
     let (left, right) = (
         MockSideHandle::new(true, HISYNC),
         MockSideHandle::new(false, HISYNC),
@@ -107,7 +113,13 @@ fn stereo_forty_restarts_each_begin_from_fresh_independent_encoders() {
 
 #[test]
 fn mono_twenty_restarts_each_begin_from_a_fresh_encoder() {
-    let d = Device::new("MockDevice", Some(Arc::new(ForwardingGate::new())));
+    // render_delay_hold Off: this suite pins the ENCODER restart
+    // behavior, not the fresh-stream hold (render_delay_hold.rs).
+    let config = Arc::new(std::sync::Mutex::new(asha_sink::config::SinkConfig {
+        render_delay_hold: asha_sink::config::RenderDelayHold::Off,
+        ..asha_sink::config::SinkConfig::default()
+    }));
+    let d = Device::with_config("MockDevice", Some(Arc::new(ForwardingGate::new())), config);
     let left = MockSideHandle::new(true, HISYNC);
     d.add_side(LEFT, left.clone().boxed());
     d.stream_start();

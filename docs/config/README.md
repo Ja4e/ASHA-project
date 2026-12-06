@@ -1,6 +1,6 @@
 # Configuration Reference
 
-Navigation and shared rules for **709 registered settings across 36 section pages**.
+Navigation and shared rules for **720 registered settings across 36 section pages**.
 Counts below reflect the current the generated registry (`asha-rust/crates/asha-config/src/registry.json`) catalog. Every
 per-key entry's description, Values line, default, CLI flag and environment name
 matches the generated registry (`tools/doc_check.py` and

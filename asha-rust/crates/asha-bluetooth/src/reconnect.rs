@@ -142,6 +142,13 @@ pub struct ReconnectBackoff {
     pub retry_attempts: u32,
     /// The delay between inner Connect retries (`APP.RETRY_DELAY`).
     pub retry_delay_s: f64,
+    /// `RECONN.IMMEDIATE_FIRST` (default true): the FIRST attempt of
+    /// a fresh reconnect worker runs AT ONCE — a 0x48-class
+    /// disconnect (the link dropped while the aid stays in range and
+    /// bonded) reconnects with no artificial wait. A first failure
+    /// still falls back to the normal backoff; `false` restores the
+    /// always-wait-first behavior.
+    pub immediate_first: bool,
 }
 
 impl Default for ReconnectBackoff {
@@ -154,6 +161,7 @@ impl Default for ReconnectBackoff {
             backoff_multiplier: 1.5,
             retry_attempts: 2,
             retry_delay_s: 1.0,
+            immediate_first: true,
         }
     }
 }
@@ -592,23 +600,35 @@ impl SecondaryReconnectionManager {
             // the backoff AND resets the next delay to the initial
             // one (the aid came back — the failure history that grew
             // the backoff is obsolete). Cancellation always wins.
-            match waiter.wait(delay) {
-                WaitOutcome::Stopped => break,
-                WaitOutcome::Poked => {
-                    tracing::debug!(
-                        "[RECONN] {mac} presence poke: retrying at once \
-                         (delay reset {}s -> {}s)",
-                        delay,
-                        policy.initial_delay_s
-                    );
-                    delay = policy.initial_delay_s;
-                    // Do NOT count a poke as an attempt: the next
-                    // loop pass re-checks the stop flag, then waits
-                    // the (reset) delay before attempting. The aid is
-                    // back — attempt immediately instead of sleeping:
-                    // fall through to the attempt below.
+            //
+            // RECONN.IMMEDIATE_FIRST (the default): the worker's
+            // FIRST attempt skips this wait entirely — a 0x48-class
+            // disconnect (the link dropped; the aid is still in
+            // range, still bonded) reconnects the moment the
+            // disconnect event lands, not one initial-delay later.
+            // Every subsequent attempt waits normally.
+            let first_immediate = policy.immediate_first && attempts == 0;
+            if !first_immediate {
+                match waiter.wait(delay) {
+                    WaitOutcome::Stopped => break,
+                    WaitOutcome::Poked => {
+                        tracing::debug!(
+                            "[RECONN] {mac} presence poke: retrying at once \
+                             (delay reset {}s -> {}s)",
+                            delay,
+                            policy.initial_delay_s
+                        );
+                        delay = policy.initial_delay_s;
+                        // Do NOT count a poke as an attempt: the next
+                        // loop pass re-checks the stop flag, then waits
+                        // the (reset) delay before attempting. The aid is
+                        // back — attempt immediately instead of sleeping:
+                        // fall through to the attempt below.
+                    }
+                    WaitOutcome::Elapsed => {}
                 }
-                WaitOutcome::Elapsed => {}
+            } else {
+                tracing::debug!("[RECONN] {mac} immediate first attempt (RECONN.IMMEDIATE_FIRST)");
             }
             // The device may have been removed during the backoff.
             if !self.transport.device_present(mac) {
@@ -783,6 +803,7 @@ mod stage_a_tests {
             backoff_multiplier: 1.0,
             retry_attempts: 1,
             retry_delay_s: 0.01,
+            immediate_first: false,
         }
     }
 
@@ -798,6 +819,7 @@ mod stage_a_tests {
             backoff_multiplier: 1.0,
             retry_attempts: 1,
             retry_delay_s: 0.01,
+            immediate_first: false,
         }
     }
 
@@ -1162,6 +1184,43 @@ mod stage_a_tests {
     /// 3. Reconnect after cleanup: a fresh cycle starts with a CLEAN
     ///    rate-limit slate (a stale timestamp from the dead cycle
     ///    must not throttle the new cycle's first poke).
+    ///
+    /// RECONN.IMMEDIATE_FIRST (the default): a fresh worker's first
+    /// attempt runs the moment `start` lands (no initial delay). The
+    /// probe uses a transport whose first connect succeeds, with a
+    /// slow initial delay: with `immediate_first` the reconnected
+    /// callback fires in well under that delay.
+    #[test]
+    fn immediate_first_attempts_at_once() {
+        let t = FakeTransport::new(0); // every connect succeeds
+        let mut backoff = slow_backoff();
+        backoff.immediate_first = true;
+        let m = engine_with(&t, backoff);
+        let reconnected = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = Arc::clone(&reconnected);
+        m.set_reconnected_callback(move |_mac| {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let start = std::time::Instant::now();
+        assert!(m.start(A, "immediate"), "the worker starts");
+        // The FIRST attempt succeeds immediately: the callback lands
+        // without ever waiting the 10 s initial delay.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < deadline
+            && !reconnected.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            reconnected.load(std::sync::atomic::Ordering::SeqCst),
+            "the immediate first attempt reconnected"
+        );
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "no initial delay elapsed before the first attempt"
+        );
+    }
+
     #[test]
     fn reconnect_after_cleanup_is_not_throttled() {
         let t = FakeTransport::new(0);
