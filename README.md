@@ -179,7 +179,7 @@ latency Apply/Reset controls.
 **Full reference:**
 
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md) — the complete
-  catalog and detailed behaviour notes (720 registered settings);
+  catalog and detailed behaviour notes (721 registered settings);
 - [docs/config/README.md](docs/config/README.md) —
   shared rules and one page per section (`wiki/Configuration-*.md`);
 - [docs/config/RECOMMENDATIONS.md](docs/config/RECOMMENDATIONS.md) — what to change first and what to

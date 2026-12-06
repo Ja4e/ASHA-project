@@ -57,6 +57,11 @@ pub struct LaunchProfile {
     /// ASHA.RENDER_DELAY_HOLD : the sink-side render-delay hold
     /// ("auto" / "off" / fixed ms), forwarded as `--render_delay_hold`.
     pub render_delay_hold: String,
+    /// ASHA.L2CAP_PENDING_BOUND_MS : the per-candidate upper bound
+    /// (ms) for a genuinely pending L2CAP CoC connect, forwarded as
+    /// `--l2cap_pending_bound_ms` (0 = the walk's state-aware
+    /// defaults).
+    pub l2cap_pending_bound_ms: i64,
     pub wrapper_cmd: Option<Vec<String>>,
     pub use_pty: bool,
     /// ASHA.CLOSE_FDS (documented; the Rust spawn closes inherited fds
@@ -150,6 +155,17 @@ impl LaunchProfile {
                     v
                 }
             },
+            l2cap_pending_bound_ms: resolver
+                .get(
+                    "ASHA.L2CAP_PENDING_BOUND_MS",
+                    asha_config::TypeHint::Int,
+                    None,
+                    None,
+                    None,
+                )
+                .as_i64()
+                .unwrap_or(0)
+                .clamp(0, 60_000),
             wrapper_cmd,
             use_pty: resolver
                 .get(
@@ -216,6 +232,10 @@ impl LaunchProfile {
         // there still wins (the argv loop applies in order).
         cmd.push("--render_delay_hold".to_string());
         cmd.push(self.render_delay_hold.clone());
+        // ASHA.L2CAP_PENDING_BOUND_MS — ALWAYS forwarded (0 is the
+        // meaningful "use the state-aware defaults" value).
+        cmd.push("--l2cap_pending_bound_ms".to_string());
+        cmd.push(self.l2cap_pending_bound_ms.to_string());
         cmd.extend(self.args.iter().cloned());
         cmd.extend(self.extra_args.iter().cloned());
         cmd
@@ -1781,6 +1801,7 @@ mod tests {
             silence_hold_seconds: 0.0,
             silence_forever: false,
             render_delay_hold: "auto".into(),
+            l2cap_pending_bound_ms: 0,
             wrapper_cmd: Some(vec!["stdbuf".into(), "-oL".into()]),
             use_pty: false,
             close_fds: true,
@@ -1802,6 +1823,8 @@ mod tests {
                 "0",
                 "--render_delay_hold",
                 "auto",
+                "--l2cap_pending_bound_ms",
+                "0",
                 "--buffer_algorithm",
                 "threaded",
                 "--phy2m",
@@ -2046,6 +2069,7 @@ mod tests {
                 silence_hold_seconds: 30.0,
                 silence_forever: false,
                 render_delay_hold: "auto".into(),
+                l2cap_pending_bound_ms: 0,
                 wrapper_cmd: None,
                 use_pty: false,
                 close_fds: true,
@@ -2114,6 +2138,7 @@ mod tests {
                 silence_hold_seconds: 30.0,
                 silence_forever: false,
                 render_delay_hold: "auto".into(),
+                l2cap_pending_bound_ms: 0,
                 wrapper_cmd: None,
                 use_pty: false,
                 close_fds: true,
@@ -2192,6 +2217,7 @@ mod tests {
                 silence_hold_seconds: 30.0,
                 silence_forever: false,
                 render_delay_hold: "auto".into(),
+                l2cap_pending_bound_ms: 0,
                 wrapper_cmd: None,
                 use_pty: false,
                 close_fds: true,
@@ -2272,6 +2298,7 @@ mod tests {
                 silence_hold_seconds: 30.0,
                 silence_forever: false,
                 render_delay_hold: "auto".into(),
+                l2cap_pending_bound_ms: 0,
                 wrapper_cmd: None,
                 use_pty: false,
                 close_fds: true,
@@ -2359,6 +2386,7 @@ mod tests {
                 silence_hold_seconds: 0.0,
                 silence_forever: false,
                 render_delay_hold: "auto".into(),
+                l2cap_pending_bound_ms: 0,
                 wrapper_cmd: Some(vec!["sh".into(), "-c".into(), script.into(), "sh".into()]),
                 use_pty: false,
                 close_fds: true,

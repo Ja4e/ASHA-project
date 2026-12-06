@@ -28,9 +28,10 @@ fn options_count_is_pinned() {
     // + the three dual-output keys (AUDIO.DUAL_BARRIER,
     // AUDIO.OUTPUT_VOLUME_MODE, AUDIO.OUTPUT_VOLUME_DEFAULT). The
     // earlier 699 pins predated the phase-80 additions.
-    // 715 = 709 + the six 2026-12-02 event-driven-recovery keys.
-    assert_eq!(REGISTRY.options.len(), 715);
-    assert_eq!(REGISTRY.schema.len(), 715);
+    // 721 = 720 + ASHA.L2CAP_PENDING_BOUND_MS (the L2CAP
+    // candidate-walk pending bound).
+    assert_eq!(REGISTRY.options.len(), 721);
+    assert_eq!(REGISTRY.schema.len(), 721);
 }
 
 #[test]
@@ -82,7 +83,7 @@ fn defaults_tree_is_37_sections_and_707_leaves() {
     // + ASHA.RUST_SINK_PRESERVE: five leaves, one flat ASHA leaf —
     // six leaves total).
     assert_eq!(
-        leaves, 708,
+        leaves, 714,
         "defaults leaf count (shallow: one per section entry) — APP.BLACKLIST gained its Python default; DELAYS.OFF, APP.FIRST_ATTMEPT and MONITOR.ENABLED were later additions; the routing/GUI keys and the main-audio routing gate came last"
     );
 }
@@ -94,9 +95,9 @@ fn canonical_maps_715_registered_names_onto_685_targets() {
     // keys, the three dual-output keys, the main-audio routing gate
     // + the six 2026-12-02 event-driven-recovery keys (each its own
     // canonical target).
-    assert_eq!(REGISTRY.canonical.len(), 715);
+    assert_eq!(REGISTRY.canonical.len(), 721);
     let targets: HashSet<&str> = REGISTRY.canonical.values().map(|v| v.as_str()).collect();
-    assert_eq!(targets.len(), 708);
+    assert_eq!(targets.len(), 714);
     assert_eq!(REGISTRY.alias_ids.len(), 7);
     // The canonical keyset is exactly the registered options.
     let keys: HashSet<&str> = REGISTRY.options.iter().map(|o| o.key.as_str()).collect();

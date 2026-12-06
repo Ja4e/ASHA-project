@@ -93,6 +93,13 @@ pub struct SinkConfig {
     ///   moment the state is Streaming).
     /// * `"<ms>"` — hold a fixed number of milliseconds (0..=1000).
     pub render_delay_hold: RenderDelayHold,
+    /// The per-candidate upper bound (ms) a GENUINELY pending L2CAP
+    /// CoC connect is waited for (`ASHA.L2CAP_PENDING_BOUND_MS`, the
+    /// CLI `--l2cap_pending_bound_ms`): the walk's free first poll
+    /// and the state-aware ordering do the real work; this bound only
+    /// caps a pending socket. 0 = the built-in defaults (750 ms on a
+    /// connected device, 2500 ms while dialing).
+    pub l2cap_pending_bound_ms: u32,
     pub description: String,
     /// Persisted/updated items (SetConfigItem); the sink keeps last-set
     /// Values for the volume keys the sides write.
@@ -131,6 +138,7 @@ impl Default for SinkConfig {
             silence_forever: false,
             control_socket: String::new(),
             render_delay_hold: RenderDelayHold::Auto,
+            l2cap_pending_bound_ms: 0,
             description: "Implementation of ASHA streaming protocol for pipewire.".into(),
             modified: false,
         }
@@ -219,8 +227,12 @@ const HELP_OPTIONS: &str =
                        render delay (ReadOnlyProperties bytes 11-12, the max
                        across the sides) before releasing the first audio
                        packet, so both aids start at the same sample.
-                       'auto' (default) uses the reported value, 'off'
-                       disables the hold, or a fixed 0..1000 ms.
+                       'auto'/'on' (default) uses the reported value,
+                       'off' disables the hold, or a fixed 0..1000 ms.
+  --l2cap_pending_bound_ms  The upper bound (ms) waited on a genuinely PENDING
+                       L2CAP CoC candidate (an immediate rejection or a
+                       completed connect never waits). 0 = the built-in
+                       state-aware defaults (750 connected / 2500 dialing).
   --control_socket     Path of the local unix control socket used to hold or
                        release audio forwarding at runtime (see
                        docs/forwarding_gate.md). Defaults to
@@ -377,13 +389,22 @@ impl SinkConfig {
                 self.control_socket = value.to_owned();
             }
             "render_delay_hold" => {
-                self.render_delay_hold = if value.eq_ignore_ascii_case("auto") {
+                self.render_delay_hold = if value.eq_ignore_ascii_case("auto")
+                    || value.eq_ignore_ascii_case("on")
+                    || value.eq_ignore_ascii_case("true")
+                {
+                    // ON: the devices' reported render delay (the
+                    // default policy — "on", "auto" and "true" all
+                    // spell it).
                     RenderDelayHold::Auto
                 } else if value.eq_ignore_ascii_case("off") || value.eq_ignore_ascii_case("false") {
                     RenderDelayHold::Off
                 } else {
                     RenderDelayHold::FixedMs(parse_int(value, key, 0, 1000)? as u32)
                 };
+            }
+            "l2cap_pending_bound_ms" => {
+                self.l2cap_pending_bound_ms = parse_int(value, key, 0, 60_000)? as u32;
             }
             "rssi_paired" => {
                 self.rssi_paired = parse_int(value, key, -127, 0)? as i16;
@@ -550,6 +571,61 @@ mod tests {
         assert_eq!(c.celength, 12);
         assert_eq!(c.left_volume, -64);
         assert_eq!(c.right_volume, -64);
+    }
+
+    #[test]
+    fn render_delay_hold_accepts_on_off_auto_and_fixed_ms() {
+        // "on" = the auto policy (the user-facing ON spelling — the
+        // hold IS on by default); "off"/"false" disable it; "auto"
+        // is the default; a plain number is a fixed 0..1000 ms hold.
+        let mut c = SinkConfig::default();
+        assert_eq!(c.render_delay_hold, RenderDelayHold::Auto);
+        // ON.
+        c.parse_config_item("render_delay_hold", "on").unwrap();
+        assert_eq!(c.render_delay_hold, RenderDelayHold::Auto);
+        c.parse_config_item("render_delay_hold", "auto").unwrap();
+        assert_eq!(c.render_delay_hold, RenderDelayHold::Auto);
+        c.parse_config_item("render_delay_hold", "true").unwrap();
+        assert_eq!(c.render_delay_hold, RenderDelayHold::Auto);
+        // OFF.
+        c.parse_config_item("render_delay_hold", "off").unwrap();
+        assert_eq!(c.render_delay_hold, RenderDelayHold::Off);
+        c.parse_config_item("render_delay_hold", "false").unwrap();
+        assert_eq!(c.render_delay_hold, RenderDelayHold::Off);
+        // Fixed milliseconds.
+        c.parse_config_item("render_delay_hold", "250").unwrap();
+        assert_eq!(c.render_delay_hold, RenderDelayHold::FixedMs(250));
+        c.parse_config_item("render_delay_hold", "0").unwrap();
+        assert_eq!(c.render_delay_hold, RenderDelayHold::FixedMs(0));
+        // Out of range rejects.
+        assert!(c.parse_config_item("render_delay_hold", "1001").is_err());
+        // And via argv (the manager forwards the string verbatim).
+        let mut c2 = SinkConfig::default();
+        c2.read_args(&["--render_delay_hold".to_string(), "off".to_string()]);
+        assert_eq!(c2.render_delay_hold, RenderDelayHold::Off);
+    }
+
+    #[test]
+    fn l2cap_pending_bound_ms_parses_and_defaults_to_zero() {
+        let mut c = SinkConfig::default();
+        assert_eq!(c.l2cap_pending_bound_ms, 0, "0 = state-aware defaults");
+        c.parse_config_item("l2cap_pending_bound_ms", "1200")
+            .unwrap();
+        assert_eq!(c.l2cap_pending_bound_ms, 1200);
+        c.parse_config_item("l2cap_pending_bound_ms", "0").unwrap();
+        assert_eq!(c.l2cap_pending_bound_ms, 0);
+        // The bound is capped at 60 s and rejects negatives.
+        c.parse_config_item("l2cap_pending_bound_ms", "60000")
+            .unwrap();
+        assert_eq!(c.l2cap_pending_bound_ms, 60_000);
+        assert!(c
+            .parse_config_item("l2cap_pending_bound_ms", "60001")
+            .is_err());
+        assert!(c.parse_config_item("l2cap_pending_bound_ms", "-1").is_err());
+        // And via argv.
+        let mut c2 = SinkConfig::default();
+        c2.read_args(&["--l2cap_pending_bound_ms".to_string(), "1500".to_string()]);
+        assert_eq!(c2.l2cap_pending_bound_ms, 1500);
     }
 
     #[test]

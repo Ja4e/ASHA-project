@@ -407,6 +407,24 @@ Minimum duration (seconds) the reported PAUSED state must have held before a PAU
 - **CLI:** `--asha-restart-sink-min-pause-seconds`
 - **Environment:** `ASHA_ASHA_RESTART_SINK_MIN_PAUSE_SECONDS`
 
+### `ASHA.L2CAP_PENDING_BOUND_MS`
+
+The L2CAP candidate-walk pending bound: the upper bound (in milliseconds) the sink waits on a GENUINELY PENDING L2CAP LE CoC connect candidate before moving to the next address candidate. This is a bound for a pending socket only — the walk's connection-state-aware ordering and its free first poll do the real work: an already-connected device's exact (address, type) hit answers in milliseconds (the kernel completes it inside its own HCI-event context), and an immediately rejected candidate (the async SO_ERROR, e.g. ECONNREFUSED) moves on at once with no wait at all. The default 0 keeps the built-in state-aware pacing: 750 ms while the BlueZ device is Connected (a wrong-keyed candidate can never complete there — the aid is not advertising, so the kernel's background scan finds nothing), and 2500 ms while dialing a disconnected device (a genuine LE connect attempt). Raise it only for adapters whose connect attempts land unusually late; the per-candidate cost of a full miss is bounded by this value.
+
+**Default:**
+
+```json
+2500
+```
+
+**Values / validation:** 100..60000 milliseconds (0 selects the state-aware defaults described above; the registered default is 2500).
+
+- **Canonical name:** `ASHA.SINK.L2CAP.PENDING.BOUND.MS` (CLI `--asha-sink-l2cap-pending-bound-ms`, ENV `ASHA_ASHA_SINK_L2CAP_PENDING_BOUND_MS`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--asha-l2cap-pending-bound-ms`
+- **Environment:** `ASHA_ASHA_L2CAP_PENDING_BOUND_MS`
+
+**Restart class:** session_restart — the bound is read at the sink's launch (forwarded as the sink argument `l2cap_pending_bound_ms` before ARGS/EXTRA_ARGS), so a change applies at the next sink session.
+
 ### `ASHA.SILENCE_HOLD_SECONDS`
 
 The pause hold: On a PipeWire PAUSED the sink does NOT stop the hearing-aid streams for up to this many seconds — the sides keep streaming synthesized silence (the threaded delivery algorithm's dry-ring synthesis paces it itself; the other algorithms get a 20 ms zero-packet ticker), so a resume inside the window needs NO ACP Stop/Start at all — the smoothest possible transition with zero added latency (the resumed stream's real frames simply continue in the same ring; the accumulator resets as always). When the window expires without a resume the normal pause stop runs, exactly like the legacy behavior delayed. This setting pairs with ASHA_CONTROL.STOP_MIN_PAUSE_SECONDS (the manager-side deferred stop): Both default to 30 seconds, so the sink's own immediate stop (which used to fire on every pause and made the manager's window unreachable) no longer churns the transport. 0 restores the legacy immediate-stop behavior. Streaming silence keeps the ISO link up: The aids render silence instead of tearing down and re-syncing, at the cost of their streaming battery draw for the window's duration.
