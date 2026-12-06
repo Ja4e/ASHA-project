@@ -171,12 +171,11 @@ pub fn parse_route_props(pod: &Pod) -> Option<ParsedVolumes> {
     None
 }
 
-/// Read one scalar `Float` pod.
+/// Read one scalar `Bool` pod (the `downcast_as` shape of the older
+/// bindings is gone in 0.10; the typed getter is `get_bool`). A
+/// non-Bool pod reads as None — the Props `mute` is always a Bool.
 fn read_bool(pod: &Pod) -> Option<bool> {
-    match pod.downcast_as::<bool>() {
-        Ok(value) => Some(value),
-        Err(pod) => pod.downcast_as::<i32>().ok().map(|v| v != 0),
-    }
+    pod.get_bool().ok()
 }
 
 fn read_float(pod: &Pod) -> Option<f32> {
