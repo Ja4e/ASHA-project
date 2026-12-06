@@ -19,6 +19,13 @@ asha-rust/core
 /config.json
 *.local.json
 
+# Core dumps (WirePlumber / PipeWire / our own test binaries can drop
+# these next to their working directory; never commit them).
+core.*
+*.core
+vgcore.*
+
+
 # Editors / OS
 .idea/
 .vscode/

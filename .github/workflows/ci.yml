@@ -1,18 +1,29 @@
 # CI for asha_manager
 #
+# Layout note (the working-directory verdict, 2026-12-02): the
+# repository root carries asha-rust/ as its only Rust workspace
+# (verified against the GitHub layout), so working-directory:
+# asha-rust is CORRECT and stays. rust-toolchain.toml lives at the
+# repository root.
+#
 # Honest scope: everything here runs against MOCKED Bluetooth (the
 # in-repo asha-mock-bluez D-Bus service) and a headless X11 display.
 # Nothing in CI touches physical Bluetooth hardware or real hearing
 # aids — see docs/HARDWARE_SUPPORT.md.
 #
-# The two process-level lifecycle tests that were formerly excluded
-# here (environment-sensitive when `pactl` existed on PATH without a
+# The process-level lifecycle tests that were formerly excluded here
+# (environment-sensitive when `pactl` existed on PATH without a
 # reachable audio server) were made deterministic by pinning the
 # combiner's sink wait per test through the config file while every
-# production default stays untouched. Verified stable in both variants
-# — 10 consecutive full-suite runs without `pactl`, and 3 consecutive
-# runs with a fast-failing `pactl` on PATH (the CI-like condition).
+# production default stays untouched — the review round of 2026-11-30
+# pinned the ONE test that had been missed
+# (`production_on_connect_failure_after_terminal_missing_object`).
 # Details: docs/TESTING.md ("Former environment-dependent flake").
+#
+# The Xvfb display is not decorative: the process-level suite's GUI
+# lifecycle tests and the asha-gui window tests SKIP themselves
+# without a DISPLAY (they report "SKIPPED: no display"), so every
+# GUI-bearing test below runs under `xvfb-run -a`.
 
 name: ci
 
@@ -34,9 +45,21 @@ jobs:
         working-directory: asha-rust
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      # The toolchain comes from rust-toolchain.toml (1.100.0 + its
+      # own components list): bare `rustup toolchain install` reads
+      # that file and preinstalls exactly it. A `@stable` action here
+      # would install a second, never-used toolchain — rust-toolchain
+      # .toml overrides every cargo/rustc invocation anyway.
+      # (rustup itself: the runner image ships it, but be explicit —
+      # the toolchain-file reading used below needs rustup >= 1.27.)
+      - name: Ensure rustup is present and current
+        run: |
+          command -v rustup >/dev/null || (
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          )
+          rustup update rustup 2>/dev/null || rustup self update 2>/dev/null || true
+      - run: rustup toolchain install
       - name: Install native dependencies
         run: |
           sudo apt-get update
@@ -53,7 +76,14 @@ jobs:
         working-directory: asha-rust
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Ensure rustup is present and current
+        run: |
+          command -v rustup >/dev/null || (
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          )
+          rustup self update 2>/dev/null || true
+      - run: rustup toolchain install
       - name: Install native dependencies
         run: |
           sudo apt-get update
@@ -74,7 +104,14 @@ jobs:
         working-directory: asha-rust
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Ensure rustup is present and current
+        run: |
+          command -v rustup >/dev/null || (
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          )
+          rustup self update 2>/dev/null || true
+      - run: rustup toolchain install
       - name: Install native dependencies
         run: |
           sudo apt-get update
@@ -95,7 +132,14 @@ jobs:
         working-directory: asha-rust
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Ensure rustup is present and current
+        run: |
+          command -v rustup >/dev/null || (
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          )
+          rustup self update 2>/dev/null || true
+      - run: rustup toolchain install
       - name: Install native dependencies
         run: |
           sudo apt-get update
@@ -108,8 +152,16 @@ jobs:
         run: cargo test -p asha-bluetooth --tests
       - name: Build process-level test binaries
         run: cargo build --release --locked -p asha-app -p asha-mock-bluez -p asha-sink-app
-      - name: Process-level lifecycle tests
-        run: cargo test -p asha-app --tests
+      # Under xvfb-run: without a DISPLAY the GUI lifecycle tests in
+      # this suite skip themselves ("SKIPPED: no display") and pass
+      # vacuously — the X display is what makes them real coverage.
+      - name: Process-level lifecycle tests (GUI tests under the X display)
+        run: xvfb-run -a cargo test -p asha-app --tests
+      # The widget/window suite: same story, feature-gated on gtk,
+      # self-skipping without a display (the "42 Xvfb GTK tests" of
+      # the verification log — this job now actually exercises them).
+      - name: GTK window tests (asha-gui)
+        run: xvfb-run -a cargo test -p asha-gui
 
   docs:
     name: documentation consistency
@@ -119,21 +171,86 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+      # (doc_check.py needs no git history: it walks the checked-out
+      # tree only — verified against a checkout with .git removed.)
       - name: config.example.json vs registry
         run: python -B tools/example_config.py --check
       - name: registry structure
         run: python -B asha-rust/scripts/extract_registry.py --verify
-      # doc_check.py needs a git checkout with history metadata
       - name: Markdown consistency
         run: python -B tools/doc_check.py --quick
 
+  # The hardware-volume feature path: the pipewire-feature build is a
+  # DIFFERENT compile surface (the native PipeWire backend, the node
+  # route cache, the pw-node dispatch path) — the default-feature
+  # jobs above never see it. This job builds, lints and tests that
+  # surface explicitly. It needs the same native dev packages as the
+  # other jobs (libpipewire-0.3-dev + libspa-0.2-dev are already in
+  # the list every job installs); if the runner image ever drops
+  # them, the apt step fails LOUDLY rather than the job skipping.
+  pipewire-feature:
+    name: pipewire feature (build, clippy, tests)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: asha-rust
+    steps:
+      - uses: actions/checkout@v5
+      - name: Ensure rustup is present and current
+        run: |
+          command -v rustup >/dev/null || (
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          )
+          rustup self update 2>/dev/null || true
+      - run: rustup toolchain install
+      - name: Install native dependencies (explicit — never skip feature validation)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config clang libclang-dev \
+            libglib2.0-dev libgtk-4-dev libpipewire-0.3-dev libspa-0.2-dev xvfb
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: asha-rust
+      # Formatting first (the feature-gated code must be fmt-clean
+      # too — `cargo fmt --all` covers every cfg in one pass).
+      - run: cargo fmt --all -- --check
+      # The feature surface, workspace-wide: every crate that carries
+      # a `pipewire` feature compiles it ON, all targets, zero
+      # warnings allowed.
+      - run: cargo clippy --workspace --all-targets
+          --features asha-app/pipewire,asha-audio/pipewire,asha-sink/pipewire -- -D warnings
+      # The feature-gated BUILD (release, locked — the same
+      # guarantee the default build job gives the default surface).
+      - run: cargo build --release --locked
+          --features asha-app/pipewire,asha-audio/pipewire,asha-sink/pipewire
+      # The feature-gated TESTS: the unit suites of the crates that
+      # own the gated modules (the route cache lifecycle, the scale
+      # authority's degenerate-range refusal), plus the hw-volume
+      # integration suites that are themselves feature-gated. No
+      # Bluetooth hardware is involved — the live-daemon suites stay
+      # #[ignore]d exactly as on the default job (they need a real
+      # PipeWire daemon; CI runs the mock/graph-unit surface).
+      - run: cargo test -p asha-audio --features pipewire --lib
+      # The app's OWN feature-gated unit suite (restored 2026-12-05):
+      # hw_volume_bridge's tests — including the observation-adapter
+      # delegation that pins the production connection-generation
+      # fallback contract — are #[cfg(feature = "pipewire")] inside
+      # the lib, so the default-feature `unit` job never compiles
+      # them. This step is what catches a fixture or contract
+      # regression in the gated bridge code (it caught the
+      # `unwrap_or(1)` fallback drift once; its removal let the same
+      # drift land silently — never again).
+      - run: cargo test -p asha-app --features pipewire --lib
+      - run: cargo test -p asha-app --features pipewire --test pw_scale
+      - run: cargo test -p asha-app --features pipewire --test pw_node_concurrency
+      - run: cargo test -p asha-app --features pipewire --test pw_node_dispatch
+
   full-suite:
     name: full suite (manual)
-    # The complete `cargo test --workspace` including the two
-    # environment-sensitive lifecycle tests — run manually when the
-    # runner has a quiescent audio environment. NOT a pass/fail gate
-    # for the reasons above; its result must be read with
-    # docs/TESTING.md in hand.
+    # The complete `cargo test --workspace` — run manually when the
+    # runner has a quiescent audio environment. NOT a pass/fail gate;
+    # its result must be read with docs/TESTING.md in hand.
     runs-on: ubuntu-latest
     if: github.event_name == 'workflow_dispatch'
     defaults:
@@ -141,7 +258,14 @@ jobs:
         working-directory: asha-rust
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Ensure rustup is present and current
+        run: |
+          command -v rustup >/dev/null || (
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          )
+          rustup self update 2>/dev/null || true
+      - run: rustup toolchain install
       - name: Install native dependencies
         run: |
           sudo apt-get update
