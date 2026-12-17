@@ -1,3 +1,38 @@
+## [Unreleased] — 2026-12-18: release qualification fixes
+
+- **CI portability fix (`pidfd_tests` / subprocess tests):** the timeout
+  tests no longer execute a symlinked `sleep` from a temporary directory
+  (CI temp mounts can be `noexec` and BusyBox-style `sleep` dispatches on
+  `argv[0]`). Each direct-child probe now uses the real `sleep` binary
+  with a unique fractional duration and finds the exact process through
+  `/proc/<pid>/cmdline`; module/process-unique probes prevent parallel
+  collisions (the coverage run exposed the collision case).
+- **Live pipeline tests fixed and enabled:** `pw_live_pipeline` was
+  ignored on PipeWire 1.6.12/WirePlumber 0.5.21 because its `TeeBuffer`
+  test double hard-coded `is_device_streaming() == true` and inherited
+  the default `silence_flow_ok() == true`. The initial PipeWire PAUSED
+  at stream connect engages the pause-hold policy, and the next
+  PAUSED→STREAMING edge therefore wrongly concluded the device never
+  stopped, skipping the ACP Start. `TeeBuffer` now delegates both
+  queries to the real aggregator buffer; both pipeline tests pass and
+  are no longer ignored.
+- **Live native-routing tests enabled:** `pw_live_routes`
+  (`native_dual_output_end_to_end`,
+  `native_per_target_branch_gains_end_to_end`) and `pw_live_registry`
+  now run in the live-PipeWire verification surface; the registry test
+  honors `ASHA_REQUIRE_LIVE_PW=1` instead of skipping when required.
+- **Release archive gate hardened:** `make_release_archive.sh` now
+  excludes root-level as well as nested `.git`, `target`, `core`,
+  `__pycache__`, `.pytest_cache` and coverage-profile artifacts (the
+  previous `*/.git/*` pattern still packed the root `.git/` tree into
+  the archive). `check_archive_clean.py` rejects `.git`/`.pytest_cache`
+  metadata and `*.profraw`/`*.profdata`; CI's release-archive job added
+  a VCS-negative control. `.gitignore` ignores coverage profiles.
+- **Documentation:** verification status updated to reflect the
+  2026-12-18 partial single-aid hardware validation and the current
+  automated-suite counts; remaining hardware gates remain explicitly
+  unverified where evidence does not exist.
+
 ## [Unreleased] — 2026-12-13: CI verification fixes (on the r17 tree)
 
 - `registry_integrity` pinned counts updated to the r17 registry, each re-derived from

@@ -51,34 +51,28 @@ fn kill_descendant(pid: u32) {
     );
 }
 
-fn sleep_binary() -> std::path::PathBuf {
-    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-        .map(|dir| dir.join("sleep"))
-        .find(|candidate| candidate.is_file())
-        .expect("sleep in PATH")
-}
-
-/// A long-running direct child whose kernel `comm` is unique to this
-/// test, so the timeout test can prove it is gone without racing a
-/// shell that writes its pid after the deadline.
-fn unique_probe(dir: &std::path::Path) -> (String, std::path::PathBuf) {
+/// A long-running direct child identified by a unique fractional
+/// `sleep` duration, so the timeout test can prove that exact child is
+/// gone without racing a shell that writes its pid after the deadline
+/// and without executing a symlink from a temp directory (CI temp
+/// mounts may be noexec).
+fn unique_probe() -> (String, std::path::PathBuf) {
     use std::sync::atomic::{AtomicU32, Ordering};
     static NEXT: AtomicU32 = AtomicU32::new(0);
-    let name = format!(
-        "ashaa{:x}x{}",
+    let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+    let sleep = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|dir| dir.join("sleep"))
+        .find(|candidate| candidate.is_file())
+        .expect("sleep in PATH");
+    let token = format!(
+        "30.3{:09}{:03}",
         std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
+        u64::from(serial) % 1000
     );
-    assert!(
-        name.len() <= 15,
-        "probe name must fit the 15-byte comm: {name}"
-    );
-    let link = dir.join(&name);
-    std::os::unix::fs::symlink(sleep_binary(), &link).expect("probe symlink");
-    (name, link)
+    (token, sleep)
 }
 
-fn assert_probe_gone(name: &str) {
+fn assert_probe_gone(token: &str) {
     let mut found = Vec::new();
     for entry in std::fs::read_dir("/proc").expect("/proc") {
         let entry = entry.expect("/proc entry");
@@ -89,17 +83,20 @@ fn assert_probe_gone(name: &str) {
         else {
             continue;
         };
-        let Ok(comm) = std::fs::read_to_string(format!("/proc/{pid}/comm")) else {
+        let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
             continue;
         };
-        if comm.trim_end() == name {
+        if cmdline
+            .split(|byte| *byte == 0)
+            .any(|arg| arg == token.as_bytes())
+        {
             found.push(pid);
         }
     }
     for pid in &found {
-        // SAFETY: this is the uniquely named probe child that survived
-        // the timeout; kill it before failing so the suite leaves no
-        // helper behind.
+        // SAFETY: this is the uniquely identified probe child that
+        // survived the timeout; kill it before failing so the suite
+        // leaves no helper behind.
         unsafe {
             libc::kill(*pid as libc::pid_t, libc::SIGKILL);
             libc::waitpid(*pid as libc::pid_t, std::ptr::null_mut(), libc::WNOHANG);
@@ -107,7 +104,7 @@ fn assert_probe_gone(name: &str) {
     }
     assert!(
         found.is_empty(),
-        "timed-out direct child {name:?} was not killed and reaped (live pids: {found:?})"
+        "timed-out direct child with probe {token:?} was not killed and reaped (live pids: {found:?})"
     );
 }
 
@@ -132,16 +129,15 @@ fn nonzero_exit_and_spawn_failure_are_errors() {
 
 #[test]
 fn timeout_kills_and_reaps_the_direct_child() {
-    let dir = tempfile::tempdir().unwrap();
-    let (name, probe) = unique_probe(dir.path());
+    let (token, sleep) = unique_probe();
     let mut r = SubprocessRunner::with_timeout(
-        probe.to_string_lossy().into_owned(),
+        sleep.to_string_lossy().into_owned(),
         Duration::from_millis(150),
     );
     let started = Instant::now();
-    assert_eq!(r.try_run(&["30".into()]), Err(()));
+    assert_eq!(r.try_run(std::slice::from_ref(&token)), Err(()));
     assert!(started.elapsed() < Duration::from_secs(2));
-    assert_probe_gone(&name);
+    assert_probe_gone(&token);
 }
 
 #[test]

@@ -233,9 +233,19 @@ fn live_resource_and_timing_profile() {
             0,
             "quantum {quantum}: the real-time thread must not allocate in steady state"
         );
-        assert_eq!(
-            c1.buffers_dequeued - c1.buffers_released + (c0.buffers_released - c0.buffers_dequeued),
-            0
+        // The two counters are separate relaxed atomics: the snapshot
+        // loads dequeued before released, so an in-flight callback can
+        // make `a1 - b1` or `a0 - b0` transiently +/-1. Compute the
+        // balance in signed arithmetic (no u64 underflow) and allow one
+        // in-flight buffer; a real leak grows the balance by the whole
+        // window (hundreds of buffers).
+        let outstanding = |c: asha_sink::pw::StreamCountersSnapshot| -> i128 {
+            i128::from(c.buffers_dequeued) - i128::from(c.buffers_released)
+        };
+        let balance_delta = outstanding(c1) - outstanding(c0);
+        assert!(
+            balance_delta.abs() <= 1,
+            "quantum {quantum}: buffer dequeue/release balance drifted by {balance_delta}"
         );
         assert!(
             rss1 <= rss0 + 4096,

@@ -36,3 +36,6 @@ vgcore.*
 config.example.json.new
 target/
 fresh-cargo/
+# Coverage profiling artifacts
+*.profraw
+*.profdata

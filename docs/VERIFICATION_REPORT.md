@@ -1,5 +1,102 @@
 # Verification Report
 
+## r20 release qualification (2026-12-18, Rust 1.100.1)
+
+Environment: Linux host, kernel `7.4.0-rc6-1-mainline`, Rust
+1.100.1 (LLVM 23.1.7), PipeWire 1.6.12, WirePlumber 0.5.21, GTK4,
+Xvfb, BlueZ active on USB `hci0` with one physical ASHA hearing aid
+(device MAC redacted) for the partial hardware pass.
+
+Commands executed on the release-qualification tree:
+
+```bash
+cd asha-rust
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets \
+  --features asha-app/pipewire,asha-audio/pipewire,asha-sink/pipewire -- -D warnings
+cargo build --release --locked
+cargo build --release --locked \
+  --features asha-app/pipewire,asha-audio/pipewire,asha-sink/pipewire
+./target/release/asha-manager --version   # asha-manager 0.0.1
+
+# Required-mode full suites (Xvfb + live isolated PipeWire; no silent skips)
+ASHA_REQUIRE_DISPLAY=1 ASHA_REQUIRE_LIVE_PW=1 xvfb-run -a \
+  cargo test --workspace --locked
+ASHA_REQUIRE_DISPLAY=1 ASHA_REQUIRE_LIVE_PW=1 xvfb-run -a \
+  cargo test --workspace --locked \
+  --features asha-app/pipewire,asha-audio/pipewire,asha-sink/pipewire
+
+# CI-specific sink-app suites
+ASHA_REQUIRE_DISPLAY=1 ASHA_REQUIRE_LIVE_PW=1 xvfb-run -a \
+  cargo test -p asha-sink-app --features fault-injection --test panic_containment
+ASHA_REQUIRE_DISPLAY=1 ASHA_REQUIRE_LIVE_PW=1 xvfb-run -a \
+  cargo test -p asha-sink-app --test panic_injection_gated
+ASHA_REQUIRE_DISPLAY=1 ASHA_REQUIRE_LIVE_PW=1 xvfb-run -a \
+  cargo test -p asha-sink-app --test process
+
+# Documentation validators
+python3 -B tools/example_config.py --check
+python3 -B asha-rust/scripts/extract_registry.py --verify
+python3 -B tools/doc_check.py
+
+# Release archive gate + reproducible extraction build
+bash asha-rust/scripts/make_release_archive.sh <out.zip> .
+python3 -B asha-rust/scripts/check_archive_clean.py <out.zip>
+# extraction: rm -rf target; cargo build --release --locked; cargo build --release --locked -p asha-mock-bluez
+# extraction: ASHA_REQUIRE_DISPLAY=1 ASHA_REQUIRE_LIVE_PW=1 xvfb-run -a cargo test --workspace --locked
+```
+
+Results:
+
+- **fmt + both Clippy feature surfaces:** clean, exit 0.
+- **Release builds (default + pipewire features):** clean; version
+  smoke prints `asha-manager 0.0.1`.
+- **Default workspace required-mode suite:** **1514 passed, 0 failed,
+  3 ignored**.
+- **All-feature workspace required-mode suite:** **1598 passed, 0
+  failed, 4 ignored**. The 4 ignored tests are the two `pw::tests`
+  microbenchmarks, the minutes-long `pw_live_soak` (also exercised
+  separately with required live mode), and the `pw_dual_debug`
+  diagnostic (also executed separately). No GUI or live-PipeWire test
+  self-skipped.
+- **Sink-app CI suites:** `panic_containment` 7 passed,
+  `panic_injection_gated` 1 passed, `process` 5 passed.
+- **Docs validators:** `config.example.json` 727 settings up to date;
+  registry 734 options verified; `doc_check.py` checked 86 Markdown
+  files, all current.
+- **Release archive:** 6.6 MB, 1052 entries, `check_archive_clean.py`
+  **CLEAN**; the negative controls rejected both a planted
+  core/pycache/`.git` archive and a VCS-only (`.git/config`) archive.
+  Extracted tree with empty target built `cargo build --release
+  --locked` cleanly (`asha-manager 0.0.1`; extracted
+  `asha-manager` SHA-256 `f9c16731c7dcfce279227692ceec3418b50e2250365373ba1200f5814d8894c6`,
+  `asha-sink-app` SHA-256
+  `b5327541af795ffd61c592b5b458d412b1f93b67b5afa125690fae897e1e4b7d`),
+  and the extracted tree passed the required default workspace suite
+  **1514 passed, 0 failed, 3 ignored**.
+- **Coverage:** recorded in [COVERAGE.md](COVERAGE.md) — source paths
+  under `*/src/`: **82.98% lines** (55,388 / 66,751), **83.41%
+  regions**, **80.65% functions**; all covered crate files including
+  test sources: **85.02% lines**. The coverage snapshot run was
+  **1596 passed, 0 failed, 4 ignored** before the two final test-only
+  additions.
+- **Hardware:** partial single-aid validation only (adapter OFF/ON for
+  65 s, rapid OFF/ON cycles, power-off during in-flight Connect,
+  BlueZ daemon restart, shutdown while OFF/Connect-pending, and sink
+  `STREAMING` with aid `AudioStatus OK`). Reconnect/routing/combiner
+  limitations and the unverified H5/H6 gates remain as documented in
+  [HARDWARE_SUPPORT.md](HARDWARE_SUPPORT.md).
+- **Release-qualification fixes in this round:** portable direct-child
+  timeout probes (no temp-dir symlink execution; no parallel token
+  collision), fixed live `pw_live_pipeline` test-double state delegation
+  (and re-enabled it), enabled live `pw_live_routes` / `pw_live_registry`
+  under required mode, made `pw_live_perf`'s counter-balance check
+  signed (no u64 snapshot underflow), accounted for the 100 ms loopback
+  latency in the live routes hold residual bound, excluded root `.git`/
+  `target`/cache/coverage artifacts from release archives, and rejected
+  VCS/coverage metadata in the archive validator.
+
 ## r16 re-verification (2026-12-11, Rust 1.100.1)
 
 The r16 round bumped the pinned toolchain to Rust 1.100.1 and

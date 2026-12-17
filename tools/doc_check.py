@@ -107,6 +107,8 @@ FOREIGN_FLAGS = frozenset({
     '--test-threads', '--ignored', '--version',
     '--locked', '--lib', '--modversion',   # cargo / pkg-config, quoted in docs/BUILDING.md and docs/TESTING.md
     '--nocapture',   # libtest runner flag (see the self-skip disclosure in docs/TESTING.md)
+    # coverage tooling documented in docs/COVERAGE.md (cargo / llvm-cov)
+    '--no-run', '--instr-profile', '--include-filename-regex', '--object',
 })
 ENV_PLACEHOLDERS = frozenset({'ASHA_SECTION_KEY', 'ASHA_SECTION_OPTION'})
 # Config keys that code READS but that are deliberately NOT registered

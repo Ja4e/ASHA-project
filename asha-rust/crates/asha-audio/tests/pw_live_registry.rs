@@ -58,10 +58,14 @@ fn have(bin: &str) -> bool {
 }
 
 #[test]
-#[ignore = "needs the pipewire daemon + pw-cli; run with --ignored"]
 fn native_backend_registry_events_against_a_live_daemon() {
     if !have("pipewire") || !have("pw-cli") {
-        eprintln!("skipped: pipewire / pw-cli not installed");
+        let required = std::env::var("ASHA_REQUIRE_LIVE_PW").as_deref() == Ok("1");
+        assert!(
+            !required,
+            "ASHA_REQUIRE_LIVE_PW=1 but pipewire / pw-cli is not installed"
+        );
+        eprintln!("NOT RUN: pipewire / pw-cli not installed (live daemon unavailable)");
         return;
     }
     let mut env = LiveEnv::new();

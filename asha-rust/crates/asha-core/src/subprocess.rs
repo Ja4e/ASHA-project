@@ -515,28 +515,24 @@ mod tests {
             .expect("sleep in PATH")
     }
 
-    /// A long-running direct child whose kernel `comm` is unique to this
-    /// test (the kernel takes it from the executed path's basename). The
-    /// timeout test can then prove the child is gone without racing a
-    /// shell that writes its pid after the deadline.
-    fn unique_probe(dir: &std::path::Path) -> (String, std::path::PathBuf) {
+    /// A long-running direct child identified by a unique fractional
+    /// `sleep` duration, so the timeout test can prove that exact child
+    /// is gone without racing a shell that writes its pid after the
+    /// deadline and without executing a symlink from a temp directory
+    /// (CI temp mounts may be noexec).
+    fn unique_probe() -> (String, std::path::PathBuf) {
         use std::sync::atomic::{AtomicU32, Ordering};
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        let name = format!(
-            "ashap{:x}x{}",
+        let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+        let token = format!(
+            "30.4{:09}{:03}",
             std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
+            u64::from(serial) % 1000
         );
-        assert!(
-            name.len() <= 15,
-            "probe name must fit the 15-byte comm: {name}"
-        );
-        let link = dir.join(&name);
-        std::os::unix::fs::symlink(sleep_binary(), &link).expect("probe symlink");
-        (name, link)
+        (token, sleep_binary())
     }
 
-    fn assert_probe_gone(name: &str) {
+    fn assert_probe_gone(token: &str) {
         let mut found = Vec::new();
         for entry in std::fs::read_dir("/proc").expect("/proc") {
             let entry = entry.expect("/proc entry");
@@ -547,15 +543,18 @@ mod tests {
             else {
                 continue;
             };
-            let Ok(comm) = std::fs::read_to_string(format!("/proc/{pid}/comm")) else {
+            let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
                 continue;
             };
-            if comm.trim_end() == name {
+            if cmdline
+                .split(|byte| *byte == 0)
+                .any(|arg| arg == token.as_bytes())
+            {
                 found.push(pid);
             }
         }
         for pid in &found {
-            // SAFETY: this is the uniquely named probe child that
+            // SAFETY: this is the uniquely identified probe child that
             // survived the timeout; kill it before failing so the suite
             // leaves no helper behind.
             unsafe {
@@ -565,7 +564,7 @@ mod tests {
         }
         assert!(
             found.is_empty(),
-            "timed-out child {name:?} was not killed and reaped (live pids: {found:?})"
+            "timed-out child with probe {token:?} was not killed and reaped (live pids: {found:?})"
         );
     }
 
@@ -663,21 +662,25 @@ mod tests {
 
     #[test]
     fn timeout_kills_and_reaps_the_direct_child() {
-        let dir = tempfile::tempdir().unwrap();
-        let (name, probe) = unique_probe(dir.path());
-        let mut cmd = Command::new(&probe);
-        cmd.arg("30")
+        let (token, sleep) = unique_probe();
+        let mut cmd = Command::new(&sleep);
+        cmd.arg(&token)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
         let started = Instant::now();
         let err = run_command_bounded(&mut cmd, Duration::from_millis(150), DEFAULT_CAPTURE_LIMIT)
             .expect_err("must time out");
-        assert!(matches!(err, CommandRunError::TimedOut { .. }), "{err:?}");
+        match err {
+            CommandRunError::TimedOut { cleanup_errors } => {
+                assert!(cleanup_errors.is_empty(), "{cleanup_errors:?}");
+            }
+            other => panic!("expected timeout, got {other:?}"),
+        }
         assert!(
             started.elapsed() < Duration::from_secs(2),
             "timeout must bound the call"
         );
-        assert_probe_gone(&name);
+        assert_probe_gone(&token);
     }
 
     #[test]

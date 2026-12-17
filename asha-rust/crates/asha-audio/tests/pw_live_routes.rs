@@ -469,7 +469,6 @@ fn enum_format_bytes() -> Vec<u8> {
     .into_inner()
 }
 
-#[ignore = "needs the pipewire daemon + wireplumber; run with --ignored"]
 #[test]
 fn native_dual_output_end_to_end() {
     let Some(graph) = LiveGraph::start() else {
@@ -602,11 +601,16 @@ fn native_dual_output_end_to_end() {
     };
     let residual: Vec<u64> = {
         let s = backend.routing_gate_state().expect("state");
-        // The ring content at hold time plus the in-flight quantum,
-        // bounded by a few cycles of slack.
+        // The branch loopbacks were configured with 100 ms of latency
+        // (4800 frames at 48 kHz). Audio already in that pipeline at
+        // hold time may still reach the target monitor during the
+        // 300 ms settle window even though no NEW frames are forwarded;
+        // the post-settle `forwarded == 0` assertion below is the
+        // strict no-forwarding check.
+        const LOOPBACK_LATENCY_FRAMES: u64 = 100 * 48_000 / 1000;
         s.branches
             .iter()
-            .map(|b| (b.frames_in - b.frames_out).min(8192) + 2048)
+            .map(|b| (b.frames_in - b.frames_out).min(8192) + 2048 + LOOPBACK_LATENCY_FRAMES)
             .collect()
     };
     let generation = backend.routing_gate_hold().expect("hold");
@@ -717,7 +721,6 @@ fn native_dual_output_end_to_end() {
 /// blanket write must still reach both. The gain itself is proven at
 /// the data level: the branch's forwarded frame accounting moves
 /// while the OTHER branch is untouched.
-#[ignore = "needs the pipewire daemon + wireplumber; run with --ignored"]
 #[test]
 fn native_per_target_branch_gains_end_to_end() {
     let Some(graph) = LiveGraph::start() else {

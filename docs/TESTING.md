@@ -44,9 +44,10 @@ harness likewise counts as a pass. **A plain `cargo test --workspace`
 on a minimal/headless machine therefore does NOT exercise the live
 PipeWire path.** Set `ASHA_REQUIRE_LIVE_PW=1` to make an unavailable
 graph a hard failure (the verification mode), and run `pw_live_soak`
-explicitly with `-- --ignored` (it is the only `#[ignore]`d live test:
-Minutes-long by design; the two `pw::tests` microbenchmarks are also
-`#[ignore]`d, mock-environment timing probes). `pw_integration`
+explicitly with `-- --ignored` (the minutes-long live soak; the two
+`pw::tests` microbenchmarks are also `#[ignore]`d mock-environment
+timing probes, and `pw_dual_debug` is an `#[ignore]`d diagnostic dump).
+`pw_integration`
 connects to an already-running daemon socket
 (`$PIPEWIRE_TEST_SOCKET` or `$XDG_RUNTIME_DIR/pipewire-0`); it
 self-skips when none is reachable — and likewise treats that as a
@@ -63,7 +64,7 @@ hard failure under `ASHA_REQUIRE_LIVE_PW=1` .
 | Protocol byte-level | G.722 frame bytes, ASHA audio packet layout, volume trigger byte | `asha-g722`, `asha-protocol` |
 | GUI lifecycle | open/close/reopen, simultaneous reopen, shutdown-during-reopen, SIGUSR2 | `asha-app/tests/gui_reopen_lifecycle.rs` |
 | Live PipeWire | the real sink against a real (private) PipeWire instance | `asha-sink` `pw_live*` (self-skip as pass when the graph binaries are absent; `ASHA_REQUIRE_LIVE_PW=1` = verification mode; `pw_live_soak` `#[ignore]`d) |
-| Hardware / over-the-air | **none automated; none recorded** | — |
+| Hardware / over-the-air | **not automated; partial single-aid hardware validation recorded 2026-12-18** (adapter OFF/ON, BlueZ restart, reconnect, shutdown, STREAMING/`AudioStatus OK`; no second aid/combiner or soak) | manual, see [HARDWARE_SUPPORT.md](HARDWARE_SUPPORT.md) |
 
 ## Documentation validators
 
@@ -75,38 +76,51 @@ python -B asha-rust/scripts/extract_registry.py --verify
 
 ## Current result (this tree)
 
-Recorded from a full `cargo test --workspace --release --no-fail-fast`
-run on the final tree, with the live PipeWire runtime
-provisioned (pipewire 1.4.2 + wireplumber 0.5.10 from source; see the
- report) and `ASHA_REQUIRE_LIVE_PW` unset for the main run:
+Recorded from the release-qualification run on 2026-12-18 with Rust
+1.100.1, PipeWire 1.6.12, WirePlumber 0.5.21, and the live-graph /
+display gates in required mode:
 
-- **464 passed, 0 failed, 3 ignored** (62 test-result lines). The count
- is 6 above the record (458): Five new
- `asha-config/tests/validator_timing.rs` tests and one new lifecycle
- regression test — no test was removed or merged.
-- **The live PipeWire tests genuinely executed inside this run** (the
- live-graph binaries are on `PATH` in this environment; the per-target
- durations prove real graphs: `pw_live_audio` 18.6 s, `pw_live_perf`
- 38.5 s, `pw_live_pipeline` 15.2 s, `pw_live_resample` 7.0 s,
- `pw_live_resilience` 3.2 s). The 3 ignored tests are the two
- `pw::tests` mock benchmarks and the minutes-long `pw_live_soak`
- (the soak was additionally executed explicitly: See below).
- `pw_integration` self-skipped in the main run (no daemon socket) and
- was executed separately against the isolated harness daemon under
- `ASHA_REQUIRE_LIVE_PW=1`.
+```bash
+cd asha-rust
+ASHA_REQUIRE_DISPLAY=1 ASHA_REQUIRE_LIVE_PW=1 xvfb-run -a cargo test --workspace --locked
+# and with the pipewire feature surface enabled:
+ASHA_REQUIRE_DISPLAY=1 ASHA_REQUIRE_LIVE_PW=1 xvfb-run -a \
+  cargo test --workspace --locked \
+  --features asha-app/pipewire,asha-audio/pipewire,asha-sink/pipewire
+```
+
+- **1514 passed, 0 failed, 3 ignored** on the default workspace
+ surface; **1598 passed, 0 failed, 4 ignored** on the pipewire-feature
+ surface. The default surface's 3 ignored tests are the two
+ `pw::tests` mock benchmarks and the minutes-long `pw_live_soak`; the
+ feature surface additionally ignores the `pw_dual_debug` diagnostic.
+- **The live PipeWire tests genuinely executed inside these runs**:
+  `pw_live_audio`, `pw_live_pipeline` (both stream/reconnect and
+  device-restart tests), `pw_live_perf`, `pw_live_resample`,
+  `pw_live_resilience`, `pw_integration`, `pw_live_routes` and
+  `pw_live_registry`, plus the app/sink process suites. No live or GUI
+  test self-skipped under the required-mode environment variables
+  (`ASHA_REQUIRE_DISPLAY` / `ASHA_REQUIRE_LIVE_PW`).
+- The minutes-long `pw_live_soak` was exercised explicitly with
+  `ASHA_REQUIRE_LIVE_PW=1` (30 s gate run: 1504 packets, 0 drops,
+  callback max 61 us, RSS 13976→14168 kB); the full two-minute default
+  is available via `cargo test -p asha-sink --features pipewire
+  --test pw_live_soak -- --ignored --nocapture`.
 - All byte-level differential suites, the removal/delay/cooldown
- policy suites, the bus-level Bluetooth integration suites, the
- lock lifecycle, the ON_CONNECT_FAILURE production-path test and the
- full lifecycle suite (including the formerly flaky pair — see the
- fixed-flake note below) passed. The lifecycle suite additionally
- passed 10 consecutive times (stability demonstration).
-- **GUI tests were executed for real under a manual Xvfb display**
- (`Xvfb:99`): `gui_lifecycle`, `gui_reopen_lifecycle` (9/9, real
- close/reopen cycles), `gtk_window`, `gtk_reopen_state`,
- `gtk_window_gatt_only`, plus `gui_reopen_live_graph` (close/reopen
- inside a live isolated PipeWire graph, `ASHA_REQUIRE_LIVE_PW=1`).
- (In a display-less run the display-gated tests self-skip, as
- disclosed above — **unless `ASHA_REQUIRE_DISPLAY=1` is set**.)
+  policy suites, the bus-level Bluetooth integration suites, the lock
+  lifecycle, the ON_CONNECT_FAILURE production-path test and the full
+  lifecycle suite passed. Rust coverage in the same environment is
+  recorded in [COVERAGE.md](COVERAGE.md).
+- **GUI tests were executed for real under Xvfb** with
+  `ASHA_REQUIRE_DISPLAY=1`: `gui_lifecycle`, `gui_reopen_lifecycle`
+  (9/9 real close/reopen cycles), `gtk_window`, `gtk_reopen_state`,
+  `gtk_window_gatt_only`, the original-design window suites, and
+  `gui_reopen_live_graph` (inside a live isolated PipeWire graph).
+  (In a display-less run the display-gated tests self-skip, as
+  disclosed above — **unless `ASHA_REQUIRE_DISPLAY=1` is set**.)
+- Partial single-aid hardware validation was also run on 2026-12-18;
+  see [HARDWARE_SUPPORT.md](HARDWARE_SUPPORT.md) for the exact scope
+  and remaining unverified gates.
 
 #### GUI skip semantics (updated r20 follow-up)
 

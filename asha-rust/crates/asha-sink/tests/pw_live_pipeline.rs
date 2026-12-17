@@ -80,7 +80,10 @@ impl Buffer for TeeBuffer {
         true
     }
     fn is_device_streaming(&self) -> bool {
-        true
+        self.inner.lock().unwrap().is_device_streaming()
+    }
+    fn silence_flow_ok(&self) -> bool {
+        self.inner.lock().unwrap().silence_flow_ok()
     }
 }
 
@@ -432,7 +435,6 @@ fn oracle_for(tmp: &std::path::Path) -> Option<std::path::PathBuf> {
 /// the buffer inserts silence packets when starved, and the encoder
 /// state is ONE continuous state per side throughout.
 #[test]
-#[ignore = "pre-existing live-graph timeout on PipeWire 1.6.12/WirePlumber 0.5.21; baseline-reproduced"]
 fn live_audio_becomes_correct_g722_with_the_default_threaded_buffer() {
     let Some(p) = Pipeline::start(SinkConfig::default()) else {
         return;
@@ -492,7 +494,6 @@ fn live_audio_becomes_correct_g722_with_the_default_threaded_buffer() {
 /// sequence at 0 AND reset both encoders: the second run verifies ONLY
 /// from a fresh encoder state (a missing reset cannot match).
 #[test]
-#[ignore = "pre-existing live-graph timeout on PipeWire 1.6.12/WirePlumber 0.5.21; baseline-reproduced"]
 fn live_audio_device_restart_resets_both_encoders_and_the_sequence() {
     let Some(p) = Pipeline::start(SinkConfig::default()) else {
         return;

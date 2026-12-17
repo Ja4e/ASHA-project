@@ -342,6 +342,15 @@ jobs:
             echo "FAIL: the validator accepted a dirty archive"; exit 1
           fi
           echo "negative control OK: the dirty archive was rejected"
+          # VCS metadata is rejected too (the r20 root-`.git` packaging
+          # escape): an archive carrying only .git must still fail.
+          mkdir -p vcs/asha-rust/.git
+          echo "[core]" > vcs/asha-rust/.git/config
+          (cd vcs && zip -qr "$PWD/vcs.zip" .)
+          if python3 "$GITHUB_WORKSPACE/asha-rust/scripts/check_archive_clean.py" vcs.zip; then
+            echo "FAIL: the validator accepted VCS metadata"; exit 1
+          fi
+          echo "negative control OK: the VCS-metadata archive was rejected"
       - uses: actions/upload-artifact@v4
         with:
           name: ASHA-release-validated

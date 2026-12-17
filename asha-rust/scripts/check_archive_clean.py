@@ -7,11 +7,13 @@ legitimate runtime binaries. Checks are RECURSIVE (any depth):
   1. core dumps: entries named core / core.* / *.core / *.crash / *.dump
   2. build trees: any path segment 'target'
   3. Python bytecode: any __pycache__/ path segment or *.pyc/*.pyo entry
-  4. linker artifacts: *.rlib *.o *.a *.d
-  5. unintended binaries: ELF magic sniff OUTSIDE the runtime allowlist
+  4. VCS/development caches: any .git or .pytest_cache path segment
+  5. coverage artifacts: *.profraw / *.profdata
+  6. linker artifacts: *.rlib *.o *.a *.d
+  7. unintended binaries: ELF magic sniff OUTSIDE the runtime allowlist
      (asha-manager, asha-sink-app, mock_bluez) - NOT filename-based
-  6. oversized entries: >64MB (adjustable --size-limit-mb) unless allowlisted
-  7. unreadable/missing archives fail loudly, never silently skipped
+  8. oversized entries: >64MB (adjustable --size-limit-mb) unless allowlisted
+  9. unreadable/missing archives fail loudly, never silently skipped
 
 Usage: check_archive_clean.py [--size-limit-mb N] [--allow NAME]... ARCHIVE
 Exit 0 = clean; 1 = rejected (each offender listed).
@@ -33,6 +35,8 @@ CORE_PATTERNS = ("core", "core.*", "*.core", "*.crash", "*.dump")
 # drift from the .py sources, and they trip security scanners).
 PYCACHE_DIRS = ("__pycache__",)
 PYSUFFIXES = (".pyc", ".pyo")
+VCS_CACHE_SEGMENTS = (".git", ".pytest_cache")
+COVERAGE_SUFFIXES = (".profraw", ".profdata")
 
 
 def is_core(name):
@@ -50,6 +54,10 @@ def is_pycache(name):
     if any(seg == "__pycache__" for seg in name.split("/")[:-1]):
         return True
     return name.endswith(PYSUFFIXES)
+
+
+def has_vcs_cache(name):
+    return any(seg in VCS_CACHE_SEGMENTS for seg in name.split("/"))
 
 
 def main():
@@ -82,8 +90,12 @@ def main():
                 why = "core dump"
             elif is_pycache(name):
                 why = "Python bytecode cache/__pycache__ artifact"
+            elif has_vcs_cache(name):
+                why = "VCS/development cache metadata"
             elif in_build_tree(name):
                 why = "inside a target/ build tree"
+            elif name.endswith(COVERAGE_SUFFIXES):
+                why = "coverage profiling artifact"
             elif name.endswith(ARTIFACT_SUFFIXES):
                 why = "linker/build artifact"
             elif info.file_size > limit and base not in allow:

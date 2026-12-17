@@ -27,11 +27,12 @@ Optional features:
 > | --- | --- |
 > | Implemented and unit/integration-tested (mocked BlueZ D-Bus, mock bus, Xvfb GUI) | Yes — `cargo test --workspace` |
 > | Tested against live D-Bus / PipeWire services | Partially — live PipeWire sink tests, the native dual-output end-to-end suite (`asha-audio/tests/pw_live_routes.rs`, a private PipeWire + WirePlumber graph: server-acknowledged topology, real audio through both branches, strict HOLD/RELEASE, verified volume readback), and GUI tests under Xvfb |
-> | Verified with real hearing aids over the air | **No. No real-device verification is recorded for any version of this code.** |
+> | Verified with real hearing aids over the air | **Partially — one ASHA hearing aid on one Linux/BlueZ/PipeWire host (2026-12-18): adapter power cycles, BlueZ restart, reconnect retries, shutdown while OFF/Connect-pending, and sink `STREAMING` with aid `AudioStatus OK`. No second aid/combiner, no subjective audibility test, and no long-duration hardware soak.** |
 >
-> All automated tests mock Bluetooth and audio. A passing test suite is
-> **not** a claim that the application works with real hearing devices.
-> See [HARDWARE_SUPPORT](HARDWARE_SUPPORT.md) for what is known
+> All automated tests mock Bluetooth and audio. The automated suite is
+> **not** an over-the-air claim; the recorded single-aid hardware
+> validation is separate and has the limits above. See
+> [HARDWARE_SUPPORT](HARDWARE_SUPPORT.md) for what is known
 > and what is not.
 
 ## Contents

@@ -483,6 +483,66 @@ fn transient_connected_while_connect_pending_does_not_mask_failed_reply() {
 }
 
 #[test]
+fn pending_connected_success_reply_returns_ok_without_second_connect() {
+    let _guard = BUS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let bus = MockBus::start();
+    bus.add_manager_interfaces();
+    let device = add_asha(&bus, MAC, "LeftHA", false, false);
+    let mut settings = manager_settings(&bus.address);
+    settings.dbus.connect_timeout_s = 2.0;
+    let manager = Arc::new(BluetoothManager::start(settings).expect("manager start"));
+    assert!(wait_for(
+        || manager.adapter_state() == AdapterPowerState::Ready,
+        5000
+    ));
+
+    let hold = bus.hold_next_connect(MAC).expect("device exists");
+    let mgr = Arc::clone(&manager);
+    let caller = std::thread::spawn(move || mgr.connect_device_classified(MAC));
+    assert!(wait_for(|| connect_calls(&bus, MAC) == 1, 3000));
+    bus.set_property(&device, "org.bluez.Device1", "Connected", ov(true));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!caller.is_finished(), "wait for the actual Connect reply");
+    hold.complete_ok();
+    let result = caller.join().expect("caller thread");
+    assert!(result.is_ok(), "actual Connect success: {result:?}");
+    assert_eq!(connect_calls(&bus, MAC), 1);
+    assert_eq!(bus.max_concurrent_connects(MAC), 1);
+    manager.shutdown();
+}
+
+#[test]
+fn pending_connected_times_out_unresolved_when_link_drops() {
+    let _guard = BUS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let bus = MockBus::start();
+    bus.add_manager_interfaces();
+    let device = add_asha(&bus, MAC, "LeftHA", false, false);
+    let mut settings = manager_settings(&bus.address);
+    settings.dbus.connect_timeout_s = 0.5;
+    let manager = Arc::new(BluetoothManager::start(settings).expect("manager start"));
+    assert!(wait_for(
+        || manager.adapter_state() == AdapterPowerState::Ready,
+        5000
+    ));
+
+    let hold = bus.hold_next_connect(MAC).expect("device exists");
+    let mgr = Arc::clone(&manager);
+    let caller = std::thread::spawn(move || mgr.connect_device_classified(MAC));
+    assert!(wait_for(|| connect_calls(&bus, MAC) == 1, 3000));
+    bus.set_property(&device, "org.bluez.Device1", "Connected", ov(true));
+    std::thread::sleep(Duration::from_millis(300));
+    bus.set_property(&device, "org.bluez.Device1", "Connected", ov(false));
+    let result = caller.join().expect("caller thread");
+    let failure = result.expect_err("reply timeout with dropped link is unresolved");
+    assert_eq!(failure.kind, ConnectFailureKind::Timeout);
+    assert_eq!(connect_calls(&bus, MAC), 1);
+    assert_eq!(bus.concurrent_connects(MAC), 1);
+    hold.complete_error("le-connection-abort-by-local");
+    assert!(wait_for(|| bus.concurrent_connects(MAC) == 0, 3000));
+    manager.shutdown();
+}
+
+#[test]
 fn in_progress_reconciles_without_stacking_a_second_connect() {
     let _guard = BUS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let bus = MockBus::start();
