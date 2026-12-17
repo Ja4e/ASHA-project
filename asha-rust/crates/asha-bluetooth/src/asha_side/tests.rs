@@ -125,7 +125,7 @@ fn the_freshness_boundary_is_inclusive() {
 #[test]
 fn extracts_the_rpa_from_a_bluez_device_path() {
     // The 21:38 run: identity AA:BB:CC:DD:EE:11, live link keyed
-    // By the RPA 4A:BB:CC:DD:EE:01 (0x5C & 0xC0 == 0x40 ⇒ RPA).
+    // By the RPA 4A:BB:CC:DD:EE:01 (0x4A & 0xC0 == 0x40 ⇒ RPA).
     assert_eq!(
         rpa_from_device_path("/org/bluez/hci0/dev_4A_BB_CC_DD_EE_01"),
         Some("4A:BB:CC:DD:EE:01".to_owned())
@@ -319,7 +319,7 @@ fn rejects_paths_that_are_not_device_addresses() {
     assert_eq!(rpa_from_device_path("/org/bluez/hci0/dev_4A_BB"), None);
     // Non-hex bytes.
     assert_eq!(
-        rpa_from_device_path("/org/bluez/hci0/dev_4A_BB_B0_21_F6_ZZ"),
+        rpa_from_device_path("/org/bluez/hci0/dev_4A_BB_CC_DD_EE_ZZ"),
         None
     );
     // The adapter path has no dev_ segment: rsplit returns the

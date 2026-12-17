@@ -697,7 +697,7 @@ mod tests {
         v
     }
 
-    const ADDR: [u8; 6] = [0x95, 0xF6, 0x21, 0xB0, 0x09, 0x5C]; // 4A:BB:CC:DD:EE:01
+    const ADDR: [u8; 6] = [0x01, 0xEE, 0xDD, 0xCC, 0xBB, 0x4A]; // 4A:BB:CC:DD:EE:01
     const ADDR_STR: &str = "4A:BB:CC:DD:EE:01";
 
     #[test]
