@@ -28,6 +28,11 @@
   the archive). `check_archive_clean.py` rejects `.git`/`.pytest_cache`
   metadata and `*.profraw`/`*.profdata`; CI's release-archive job added
   a VCS-negative control. `.gitignore` ignores coverage profiles.
+- **CI live-graph runtime:** the integration job now installs the
+  `pipewire` / `wireplumber` daemon binaries alongside the development
+  libraries, so the required-mode sink panic-containment and process
+  tests can actually start their isolated live PipeWire graph instead
+  of failing on a missing binary.
 - **Documentation:** verification status updated to reflect the
   2026-12-18 partial single-aid hardware validation and the current
   automated-suite counts; remaining hardware gates remain explicitly
