@@ -35,12 +35,45 @@ fn main() -> ExitCode {
             print!("{}", cli.help());
             return ExitCode::SUCCESS;
         }
+        Err(CliError(msg)) if msg == "__help_advanced__" => {
+            print!("{}", cli.help_advanced());
+            return ExitCode::SUCCESS;
+        }
         Err(CliError(msg)) => {
             eprintln!("usage: asha-manager [options]");
             eprintln!("asha-manager: error: {msg}");
             return ExitCode::from(asha_app::app::exit_code_lock_failed() as u8);
         }
     };
+
+    // The read-only diagnostic dump (Task 5): collected and printed
+    // BEFORE any bootstrap stage — no lock taken, no bus connection,
+    // no Bluetooth/PipeWire/ASHA state touched. --diagnose prints the
+    // human-readable report, --diagnose-json the machine-readable one;
+    // the two flags combine (JSON wins).
+    let diag = args
+        .get("diagnose")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let diag_json = args
+        .get("diagnose_json")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if diag || diag_json {
+        let d = asha_app::diagnose::Diagnostics::collect_with_cli(args.as_map());
+        if diag_json {
+            match serde_json::to_string_pretty(&d.to_json()) {
+                Ok(rendered) => println!("{rendered}"),
+                Err(e) => {
+                    eprintln!("asha-manager: could not render diagnostics JSON: {e}");
+                    return ExitCode::from(1);
+                }
+            }
+        } else {
+            print!("{}", d.render());
+        }
+        return ExitCode::SUCCESS;
+    }
 
     // Differential-test hook: dump the parsed argument map exactly as
     // The loader receives it and exit (never a production path). Runs
@@ -53,7 +86,13 @@ fn main() -> ExitCode {
             "__argv__".into(),
             serde_json::json!(std::env::args().skip(1).collect::<Vec<_>>()),
         );
-        println!("{}", serde_json::to_string_pretty(&map).unwrap());
+        match serde_json::to_string_pretty(&map) {
+            Ok(rendered) => println!("{rendered}"),
+            Err(e) => {
+                eprintln!("asha-manager: could not render CLI dump JSON: {e}");
+                return ExitCode::from(1);
+            }
+        }
         return ExitCode::SUCCESS;
     }
 

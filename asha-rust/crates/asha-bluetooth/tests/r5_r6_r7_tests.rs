@@ -101,6 +101,7 @@ fn quick_backoff() -> ReconnectBackoff {
         retry_attempts: 1,
         retry_delay_s: 0.01,
         immediate_first: false,
+        ..ReconnectBackoff::default()
     }
 }
 

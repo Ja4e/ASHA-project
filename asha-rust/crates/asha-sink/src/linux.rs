@@ -63,18 +63,22 @@ const POLLOUT: libc::c_short = libc::POLLOUT as libc::c_short;
 /// `struct sockaddr_l2` — the kernel ABI order is `l2_family,
 /// L2_psm, l2_bdaddr, l2_cid, l2_bdaddr_type` (l2cap(7) and
 /// Include/uapi/linux/bluetooth.h): family(2) + psm(2,
-/// Little-endian on LE) + b[6] + cid(2) + bdaddr_type(2) = 14
-/// Bytes. THE PSM SITS AT OFFSET 2, directly after the family —
-/// Swapping it with the address makes the kernel read the MAC's
-/// First bytes as the PSM (0x0110 = 272 > 0xFF ⇒ invalid LE PSM ⇒
-/// Connect EINVAL — the failure).
-#[repr(C, packed)]
+/// Little-endian on LE) + b[6] + cid(2) + bdaddr_type(1) + trailing
+/// pad(1) = 14 Bytes. THE PSM SITS AT OFFSET 2, directly after the
+/// family — Swapping it with the address makes the kernel read the
+/// MAC's First bytes as the PSM (0x0110 = 272 > 0xFF ⇒ invalid LE
+/// PSM ⇒ Connect EINVAL — the failure).
+// The trailing byte is explicit so every byte crossing the FFI
+// boundary is initialized (the C struct pads the 13-byte payload to
+// 14 for its 2-byte alignment).
+#[repr(C)]
 struct SockaddrL2 {
     l2_family: libc::sa_family_t,
     l2_psm: u16,
     l2_bdaddr: [u8; 6],
     l2_cid: u16,
-    l2_bdaddr_type: u16,
+    l2_bdaddr_type: u8,
+    _trailing_pad: u8,
 }
 
 impl SockaddrL2 {
@@ -85,6 +89,7 @@ impl SockaddrL2 {
             l2_psm: 0,
             l2_cid: 0,
             l2_bdaddr_type: 0,
+            _trailing_pad: 0,
         }
     }
 }
@@ -137,8 +142,10 @@ impl ConnectOutcome {
     }
 }
 
-// The socket is a raw fd with no shared interior state; the device
-// Serializes all access through its state machine.
+// SAFETY: the L2CAP socket is a raw fd with no shared interior state;
+// ownership and every syscall on it are serialized by the owning
+// device/state machine, and moving the wrapper between threads moves
+// the sole owner of the fd.
 unsafe impl Send for L2capSocket {}
 
 impl L2capSocket {
@@ -199,7 +206,7 @@ impl L2capSocket {
         }
         tracing::info!("L2CAP: socket created (fd={fd})");
         let mut addr = SockaddrL2::any();
-        addr.l2_bdaddr_type = BDADDR_LE_PUBLIC;
+        addr.l2_bdaddr_type = u8::try_from(BDADDR_LE_PUBLIC).unwrap_or(0);
         // SAFETY: addr is a valid sockaddr of its own length.
         if unsafe {
             libc::bind(
@@ -211,6 +218,10 @@ impl L2capSocket {
         {
             let e = io::Error::last_os_error();
             tracing::error!("Failed to bind l2cap socket: {e}");
+            // SAFETY: fd is this function's owned socket on the
+            // error path (created above, not shared); close releases
+            // it exactly once before the early return; no memory is
+            // passed and fd is never reused after.
             unsafe { libc::close(fd) };
             return Err(e);
         }
@@ -248,6 +259,9 @@ impl L2capSocket {
             } else {
                 tracing::error!("Unable to set CoC flow control mode: {e}");
             }
+            // SAFETY: fd is this function's owned socket on an error
+            // path (created above, never shared); close releases it
+            // exactly once before the early return; no memory passed.
             unsafe { libc::close(fd) };
             return Err(e);
         }
@@ -259,7 +273,10 @@ impl L2capSocket {
         // The connect address type must match what the aid actually
         // Uses (bluez Device1.AddressType) — LE_PUBLIC for a public
         // Identity, LE_RANDOM for an RPA. The C++ hardcoded PUBLIC.
-        addr.l2_bdaddr_type = addr_type;
+        // The kernel reads a single `u8` address-type byte here; keep
+        // the low byte of the u16 API value (all defined types fit).
+        let [addr_type_byte, _] = addr_type.to_le_bytes();
+        addr.l2_bdaddr_type = addr_type_byte;
         let type_name = if addr_type == BDADDR_LE_RANDOM {
             "random"
         } else {
@@ -286,6 +303,9 @@ impl L2capSocket {
                     // Not tell WHICH syscall returned EINVAL; now each
                     // Step names itself.
                     tracing::error!("Error connecting to l2cap socket: {e}");
+                    // SAFETY: the owned socket on the connect-failure
+                    // path (sole owner, never shared); close runs once,
+                    // before the return; no memory; fd never reused.
                     unsafe { libc::close(fd) };
                     return Err(e);
                 }
@@ -701,329 +721,4 @@ impl SideTransport for L2capSide {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The kernel ABI of `struct sockaddr_l2`, byte for byte
-    /// (l2cap(7): family, PSM, address, cid, address type). Would
-    /// Have caught: the MAC's first bytes landing at offset 2
-    /// Made connect see PSM 0x0110 > 0xFF and fail with EINVAL.
-    #[test]
-    fn sockaddr_l2_matches_the_kernel_abi() {
-        let mut a = SockaddrL2::any();
-        a.l2_family = 31; // AF_BLUETOOTH
-        a.l2_psm = 0x00A8u16.to_le(); // PSM 168, little-endian on the wire
-        a.l2_bdaddr = [0x11, 0xEE, 0xDD, 0xCC, 0xBB, 0xAA]; // AA:BB:CC:DD:EE:11
-        a.l2_cid = 0;
-        a.l2_bdaddr_type = BDADDR_LE_PUBLIC;
-
-        assert_eq!(std::mem::size_of::<SockaddrL2>(), 14);
-        // SAFETY: packed 14-byte struct into a 14-byte array — no padding.
-        let raw: [u8; 14] = unsafe { std::mem::transmute(a) };
-        assert_eq!(&raw[0..2], &[31, 0], "family at offset 0");
-        assert_eq!(
-            &raw[2..4],
-            &[0xA8, 0x00],
-            "psm at offset 2 (NOT after the address)"
-        );
-        assert_eq!(
-            &raw[4..10],
-            &[0x11, 0xEE, 0xDD, 0xCC, 0xBB, 0xAA],
-            "bdaddr at offset 4, reversed like the C++ sscanf"
-        );
-        assert_eq!(&raw[10..12], &[0, 0], "cid at offset 10");
-        assert_eq!(&raw[12..14], &[0x02, 0x00], "bdaddr_type at offset 12");
-    }
-
-    // ---- The socket-level connect-completion state machine
-    // ---- (poll_connect_state / wait_connected). No bluetooth
-    // ---- hardware exists in the test sandbox, and none is needed:
-    // ---- the two syscalls the completion logic uses — poll(POLLOUT)
-    // ---- and getsockopt(SO_ERROR) — behave identically on a Unix
-    // ---- SOCK_SEQPACKET socketpair, whose states cover all three
-    // ---- outcomes deterministically (verified before writing these
-    // ---- tests):
-    // ----   established pair   -> POLLOUT set,   SO_ERROR 0    = Connected
-    // ----   full send buffer   -> POLLOUT clear                 = Pending
-    // ----   peer closed        -> SO_ERROR EPIPE (104)          = Failed
-    // ---- Arbitrary sleeps are never used: every state is forced
-    // ---- by an action (send-to-EAGAIN, close), not by timing.
-
-    /// A Unix SOCK_SEQPACKET socketpair, both ends non-blocking —
-    /// the poll/SO_ERROR mirror of one connecting L2CAP fd.
-    fn unix_pair() -> (std::os::unix::io::RawFd, std::os::unix::io::RawFd) {
-        // socketpair with the raw syscall (std has no public
-        // SOCK_SEQPACKET pair constructor).
-        let mut fds = [0 as libc::c_int; 2];
-        // SAFETY: fds is a valid two-int out-param for socketpair.
-        let rc = unsafe {
-            libc::socketpair(
-                libc::AF_UNIX,
-                libc::SOCK_SEQPACKET | libc::SOCK_NONBLOCK,
-                0,
-                fds.as_mut_ptr(),
-            )
-        };
-        assert_eq!(rc, 0, "socketpair: {}", std::io::Error::last_os_error());
-        (fds[0], fds[1])
-    }
-
-    /// Close both fds of a test pair.
-    fn close_pair(a: std::os::unix::io::RawFd, b: std::os::unix::io::RawFd) {
-        // SAFETY: the test owns both fds and closes each once.
-        unsafe {
-            libc::close(a);
-            libc::close(b);
-        }
-    }
-
-    #[test]
-    fn an_established_pair_reads_connected_with_so_error_zero() {
-        // The real fast path: an exact (address, type) hit on the
-        // live hcon completes inside the kernel's own event context;
-        // the socket's first free poll must report Connected with
-        // SO_ERROR 0 — writability ALONE is checked against SO_ERROR,
-        // never trusted on its own.
-        let (a, b) = unix_pair();
-        let mut sock = L2capSocket::from_raw_fd_test(a);
-        let outcome = sock
-            .poll_connect_state()
-            .expect("poll on an established pair");
-        assert!(outcome.is_connected(), "got {outcome:?}");
-        // wait_connected short-circuits on the now-known state.
-        let mut sock = sock;
-        assert!(sock.wait_connected(0).unwrap(), "short-circuit wait");
-        close_pair(a, b);
-    }
-
-    #[test]
-    fn a_full_send_buffer_is_pending_and_wait_connected_respects_the_bound() {
-        // A genuinely-pending connect (the kernel still dialing):
-        // POLLOUT clear. wait_connected must return Ok(false) AT the
-        // deadline — the bound is a real upper bound for a pending
-        // socket, not a fixed delay between candidates. Filling the
-        // pair's send buffer forces the state without any sleep.
-        let (a, b) = unix_pair();
-        let mut sock = L2capSocket::from_raw_fd_test(a);
-        // Fill the send buffer: send frames until EAGAIN.
-        let mut sent = 0usize;
-        let frame = [0u8; 160];
-        loop {
-            // SAFETY: frame is a valid 160-byte buffer.
-            let n = unsafe {
-                libc::send(
-                    a,
-                    frame.as_ptr() as *const libc::c_void,
-                    frame.len(),
-                    libc::MSG_NOSIGNAL,
-                )
-            };
-            if n < 0 {
-                let e = std::io::Error::last_os_error();
-                assert_eq!(
-                    e.raw_os_error(),
-                    Some(libc::EAGAIN),
-                    "expected EAGAIN filling the buffer, got {e}"
-                );
-                break;
-            }
-            sent += 1;
-            assert!(sent < 10_000, "send buffer never filled");
-        }
-        assert!(sent > 0, "the pair accepted zero frames");
-        // Pending: the free poll reports it.
-        let outcome = sock.poll_connect_state().expect("poll on a full buffer");
-        assert!(outcome.is_pending(), "got {outcome:?}");
-        // The bounded wait: 120 ms is generous for a kernel that
-        // cannot possibly complete (the peer never reads) yet small
-        // enough to keep the suite fast.
-        let start = std::time::Instant::now();
-        let waited = sock.wait_connected(120).unwrap();
-        let elapsed = start.elapsed();
-        assert!(!waited, "still pending at the bound");
-        assert!(
-            elapsed >= std::time::Duration::from_millis(110),
-            "wait_connected returned early: {elapsed:?}"
-        );
-        assert!(
-            elapsed < std::time::Duration::from_millis(2_000),
-            "wait_connected overran its bound: {elapsed:?}"
-        );
-        // Draining the buffer completes the "connect": the peer reads
-        // everything, POLLOUT returns, SO_ERROR is 0.
-        let mut got = 0usize;
-        let mut buf = [0u8; 160];
-        while got < sent {
-            // SAFETY: buf is a valid 160-byte read buffer.
-            let n = unsafe {
-                libc::recv(
-                    b,
-                    buf.as_mut_ptr() as *mut libc::c_void,
-                    buf.len(),
-                    libc::MSG_DONTWAIT,
-                )
-            };
-            if n < 0 {
-                let e = std::io::Error::last_os_error();
-                assert_eq!(e.raw_os_error(), Some(libc::EAGAIN));
-                break;
-            }
-            got += 1;
-        }
-        assert_eq!(got, sent, "the peer drained every frame");
-        // A tiny bounded wait for POLLOUT to come back (event-driven,
-        // sub-millisecond; the bound only guards a pathological box).
-        assert!(sock.wait_connected(1_000).unwrap(), "completed after drain");
-        close_pair(a, b);
-    }
-
-    #[test]
-    fn an_immediately_refused_connect_surfaces_as_failed_through_so_error() {
-        // The immediately-rejected candidate: a real asynchronous
-        // connect failure. A non-blocking TCP stream to an unlistened
-        // localhost port is the exact poll/SO_ERROR mirror of an
-        // L2CAP connect the kernel fails: connect returns
-        // EINPROGRESS, the failure lands asynchronously, POLLOUT
-        // comes back with SO_ERROR=ECONNREFUSED — and
-        // poll_connect_state must classify it Failed so the walk
-        // moves to the next candidate with NO timeout penalty.
-        // The refused target: port 1 on loopback has no listener.
-        let mut addr: libc::sockaddr_in = unsafe { std::mem::zeroed() };
-        addr.sin_family = libc::AF_INET as libc::sa_family_t;
-        addr.sin_port = 1u16.to_be(); // port 1, network order
-        addr.sin_addr.s_addr = libc::INADDR_LOOPBACK.to_be();
-        // SAFETY: plain socket creation syscall.
-        let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_NONBLOCK, 0) };
-        assert!(fd >= 0, "socket: {}", std::io::Error::last_os_error());
-        // SAFETY: addr is a valid sockaddr of its own length.
-        let rc = unsafe {
-            libc::connect(
-                fd,
-                &addr as *const libc::sockaddr_in as *const libc::sockaddr,
-                std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
-            )
-        };
-        if rc != 0 {
-            let e = std::io::Error::last_os_error();
-            assert_eq!(
-                e.raw_os_error(),
-                Some(libc::EINPROGRESS),
-                "expected EINPROGRESS, got {e}"
-            );
-        }
-        let mut sock = L2capSocket::from_raw_fd_test(fd);
-        // The failure lands asynchronously; poll in small slices
-        // until the state is final (bounded — loopback refuses in
-        // microseconds; the bound only guards a pathological box).
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(2_000);
-        let outcome = loop {
-            match sock.poll_connect_state().expect("poll") {
-                ConnectOutcome::Pending => {
-                    assert!(
-                        std::time::Instant::now() < deadline,
-                        "the refused connect never finalized"
-                    );
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-                final_state => break final_state,
-            }
-        };
-        match outcome {
-            ConnectOutcome::Failed(e) => {
-                assert_eq!(
-                    e.raw_os_error(),
-                    Some(libc::ECONNREFUSED),
-                    "the async SO_ERROR must surface verbatim"
-                );
-            }
-            other => panic!("expected Failed(ECONNREFUSED), got {other:?}"),
-        }
-        // A failed candidate's socket is closed before the next
-        // attempt — and after close(), the state stays Failed.
-        sock.close();
-        let after = sock.poll_connect_state().expect("poll after close");
-        assert!(matches!(after, ConnectOutcome::Failed(_)));
-    }
-
-    #[test]
-    fn a_closed_fd_is_never_reported_connected() {
-        // A failed candidate's socket is closed BEFORE the next
-        // attempt (the walk's contract). A stale fd number can never
-        // surface a fake Connected for a NEWER candidate: after
-        // close(), the fd is invalid and poll reports POLLNVAL —
-        // classified as Failed, never Connected.
-        let (a, b) = unix_pair();
-        let mut sock = L2capSocket::from_raw_fd_test(a);
-        sock.close();
-        // The same fd number was recycled as a fresh (connected)
-        // socketpair end — the stale instance must still not report
-        // Connected on ITS (closed) fd: close() moved it to -1 and
-        // poll on -1 returns POLLNVAL immediately.
-        let outcome = sock.poll_connect_state().expect("poll on closed");
-        match outcome {
-            ConnectOutcome::Failed(e) => {
-                // poll() IGNORES negative fds (rc 0, Pending forever
-                // on the old code); the explicit closed check reports
-                // EBADF — never Connected, never Pending.
-                assert_eq!(e.raw_os_error(), Some(libc::EBADF));
-            }
-            other => panic!("a closed socket must never report {other:?}"),
-        }
-        // SAFETY: the test owns both pair fds; a was closed by
-        // sock.close() (idempotent here), b is closed once.
-        unsafe { libc::close(b) };
-    }
-
-    #[test]
-    fn close_is_idempotent_and_never_leaks_a_second_close() {
-        // Every failed candidate's socket is closed before the next
-        // attempt; the walk also calls close() on the connected arm's
-        // break path. Double-close must be a no-op (the fd is -1
-        // after the first), so a recycled fd number can never be
-        // closed out from under a newer candidate's socket.
-        let (a, b) = unix_pair();
-        let mut sock = L2capSocket::from_raw_fd_test(a);
-        sock.close();
-        sock.close(); // must not close b or anything else
-                      // b is still a valid, usable fd: an established socketpair
-                      // end is writable.
-        let mut pfd = libc::pollfd {
-            fd: b,
-            events: libc::POLLOUT,
-            revents: 0,
-        };
-        // SAFETY: pfd is a valid single-entry pollfd array.
-        let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
-        assert_eq!(rc, 1, "the peer fd survived the double close");
-        assert!(pfd.revents & libc::POLLOUT != 0);
-        // SAFETY: the test owns fd b and closes it once.
-        unsafe { libc::close(b) };
-    }
-
-    #[test]
-    fn wait_connected_zero_timeout_is_a_pure_state_check() {
-        // The free first poll: timeout 0 never blocks. A pending
-        // socket answers Ok(false) immediately (elapsed ~0), an
-        // established one Ok(true) — the walk's cheap-miss primitive
-        // depends on both being instantaneous.
-        let (a, b) = unix_pair();
-        let mut sock = L2capSocket::from_raw_fd_test(a);
-        let start = std::time::Instant::now();
-        let got = sock.wait_connected(0).unwrap();
-        assert!(got);
-        assert!(start.elapsed() < std::time::Duration::from_millis(100));
-        close_pair(a, b);
-    }
-
-    /// The C++ sscanf: mac[0] goes to b[5], mac[5] to b[0].
-    #[test]
-    fn parse_mac_reverses_like_the_cpp_sscanf() {
-        assert_eq!(
-            parse_mac("AA:BB:CC:DD:EE:11"),
-            Some([0x11, 0xEE, 0xDD, 0xCC, 0xBB, 0xAA])
-        );
-        assert_eq!(parse_mac("00:00:00:00:00:00"), Some([0; 6]));
-        assert_eq!(parse_mac("not-a-mac"), None);
-        assert_eq!(parse_mac("AA:BB:CC:DD:EE"), None);
-    }
-}
+mod tests;

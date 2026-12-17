@@ -12,6 +12,7 @@
 //! window (the gate sits before the connect, not before adoption).
 //! Success clears the mac's history; device removal clears its state.
 //! The history is bounded by APP.CONNECT_FAILURE_HISTORY_MAX.
+use asha_core::poison::PoisonPolicy;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -95,7 +96,7 @@ impl ConnectCooldown {
     /// coordinator (adoption happens on the connected path), so the
     /// gate cannot block adoption.
     pub fn gate(&self, mac: &str) -> CooldownVerdict {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock_recover();
         if let Some(state) = inner.get(mac) {
             if let Some(until) = state.until {
                 let now = Instant::now();
@@ -113,7 +114,7 @@ impl ConnectCooldown {
     /// real connect failure). Capacity/filter rejections are NOT
     /// recorded by the callers.
     pub fn record_failure(&self, mac: &str) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_recover();
         let state = inner.entry(mac.to_string()).or_default();
         state.consecutive_failures = state.consecutive_failures.saturating_add(1);
         state.recorded = state.recorded.saturating_add(1);
@@ -141,20 +142,19 @@ impl ConnectCooldown {
 
     /// Success (or adoption) clears the mac's history.
     pub fn record_success(&self, mac: &str) {
-        self.inner.lock().unwrap().remove(mac);
+        self.inner.lock_recover().remove(mac);
     }
 
     /// Device removal clears the mac's state (no stale retry state
     /// after removal).
     pub fn clear(&self, mac: &str) {
-        self.inner.lock().unwrap().remove(mac);
+        self.inner.lock_recover().remove(mac);
     }
 
     /// The live consecutive-failure count (inspection/tests).
     pub fn consecutive_failures(&self, mac: &str) -> u32 {
         self.inner
-            .lock()
-            .unwrap()
+            .lock_recover()
             .get(mac)
             .map_or(0, |s| s.consecutive_failures)
     }

@@ -151,12 +151,12 @@ fn apply(bus: &MockBus, adapter: &Arc<Mutex<AdapterState>>, line: &str) -> Vec<S
         "remove_adapter" => {
             // The adapter object vanishes; property reads on it must
             // fail (BlueZ gone), exactly as the harness does.
-            adapter.lock().unwrap().read_fails = true;
+            asha_core::poison::recover(adapter.lock()).read_fails = true;
             bus.remove_adapter();
             vec!["ok".to_owned()]
         }
         "restore_adapter" => {
-            adapter.lock().unwrap().read_fails = false;
+            asha_core::poison::recover(adapter.lock()).read_fails = false;
             bus.restore_adapter();
             vec!["ok".to_owned()]
         }

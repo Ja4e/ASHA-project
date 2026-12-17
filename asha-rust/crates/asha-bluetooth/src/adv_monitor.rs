@@ -22,6 +22,7 @@
 //! * `RegisterMonitor`/`UnregisterMonitor` on `hci0`, rollback on a
 //!   failed registration, re-registration after a BlueZ restart.
 
+use asha_core::poison::PoisonPolicy;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -85,7 +86,7 @@ impl AdvertisementMonitor {
         &self,
         f: impl Fn(MonitorNotification) + Send + Sync + 'static,
     ) {
-        *self.callback.lock().unwrap() = Some(Arc::new(f));
+        *self.callback.lock_recover() = Some(Arc::new(f));
     }
 
     pub fn activated(&self) -> bool {
@@ -97,7 +98,7 @@ impl AdvertisementMonitor {
     }
 
     fn notify(&self, n: MonitorNotification) {
-        let cb = self.callback.lock().unwrap().clone();
+        let cb = self.callback.lock_recover().clone();
         if let Some(cb) = cb {
             cb(n);
         }
@@ -290,11 +291,8 @@ impl AdvertisementMonitorRegistration {
             adapter_path.as_str(),
             IFACE_ADV_MONITOR_MANAGER,
         );
-        if let Ok(mm) = mm {
-            let _ = mm.call_method(
-                "UnregisterMonitor",
-                &(ObjectPath::try_from(self.path.as_str()).unwrap(),),
-            );
+        if let (Ok(mm), Ok(path)) = (mm, ObjectPath::try_from(self.path.as_str())) {
+            let _ = mm.call_method("UnregisterMonitor", &(path,));
         }
         let server = self.async_conn.object_server();
         if let Ok(path) = ObjectPath::try_from(self.path.as_str()) {

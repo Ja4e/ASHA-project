@@ -192,8 +192,12 @@ async fn exchange_locked(
     timeout_s: f64,
 ) -> Result<String, ControlError> {
     let deadline = duration(timeout_s);
+    let Some(conn) = slot.as_mut() else {
+        return Err(ControlError::Failed(format!(
+            "'{command}' has no control connection"
+        )));
+    };
     let write = timeout(deadline, async {
-        let conn = slot.as_mut().expect("caller ensures a connection");
         conn.writer
             .write_all(format!("{command}\n").as_bytes())
             .await?;
@@ -217,11 +221,12 @@ async fn exchange_locked(
     }
 
     let mut line = String::new();
-    let read = timeout(deadline, {
-        let conn = slot.as_mut().expect("connection still present");
-        conn.reader.read_line(&mut line)
-    })
-    .await;
+    let Some(conn) = slot.as_mut() else {
+        return Err(ControlError::Failed(format!(
+            "'{command}' lost its control connection"
+        )));
+    };
+    let read = timeout(deadline, conn.reader.read_line(&mut line)).await;
     match read {
         Err(_) => {
             *slot = None;
@@ -404,8 +409,12 @@ async fn exchange_subscribe(
     timeout_s: f64,
 ) -> Result<String, ControlError> {
     let deadline = duration(timeout_s);
+    let Some(conn) = slot.as_mut() else {
+        return Err(ControlError::Failed(format!(
+            "'{command}' has no control connection"
+        )));
+    };
     let write = timeout(deadline, async {
-        let conn = slot.as_mut().expect("caller ensures a connection");
         conn.writer
             .write_all(format!("{command}\n").as_bytes())
             .await?;
@@ -429,11 +438,12 @@ async fn exchange_subscribe(
     }
     loop {
         let mut line = String::new();
-        let read = timeout(deadline, {
-            let conn = slot.as_mut().expect("connection still present");
-            conn.reader.read_line(&mut line)
-        })
-        .await;
+        let Some(conn) = slot.as_mut() else {
+            return Err(ControlError::Failed(format!(
+                "'{command}' lost its control connection"
+            )));
+        };
+        let read = timeout(deadline, conn.reader.read_line(&mut line)).await;
         match read {
             Err(_) => {
                 *slot = None;

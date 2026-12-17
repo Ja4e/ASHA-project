@@ -25,6 +25,12 @@ use std::time::Duration;
 
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 use zbus::{interface, Connection};
+mod mock_adapter;
+mod mock_adv_monitor;
+mod mock_gatt;
+pub use mock_adapter::{AdapterState, MockAdapter, MockAgentManager, MockGattManager};
+pub use mock_adv_monitor::MockAdvMonitorManager;
+pub use mock_gatt::{MockChar, MockDevice, MockObjectManager};
 
 /// The mock's shared state, mutated by the tests and read by the
 /// served interfaces.
@@ -50,6 +56,25 @@ pub struct BusState {
     /// connect executes, so BlueZ answers UnknownObject (the
     /// connector's OUTCOME_NOT_AVAILABLE).
     pub vanish_on_connect: std::collections::HashSet<String>,
+    /// Test tooling: device PATHS whose NEXT Device1.Connect answers an
+    /// error. `(message, link_up)`: with `link_up` the device ALSO ends
+    /// up `Connected=true` — the real BlueZ pattern where the reply
+    /// reports a timeout/abort while the link came up anyway.
+    pub connect_error: HashMap<String, (String, bool)>,
+    /// Test tooling: device PATHS whose NEXT Device1.Connect is held
+    /// until released by the test (async pending -> D-Bus timeout).
+    pub connect_holds: HashMap<String, tokio::sync::oneshot::Receiver<Result<(), String>>>,
+    /// Test tooling: device PATHS whose Connect behavior is scripted.
+    pub connect_behavior: HashMap<String, MethodBehavior>,
+    /// Concurrent in-flight Connect calls per device path.
+    pub connect_in_flight: HashMap<String, usize>,
+    /// High-water mark of concurrent Connect calls per device path.
+    pub connect_max_in_flight: HashMap<String, usize>,
+    /// Test tooling: hold the NEXT GetManagedObjects reply until released.
+    pub managed_objects_hold: Option<(
+        tokio::sync::oneshot::Receiver<()>,
+        Arc<std::sync::atomic::AtomicBool>,
+    )>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -60,6 +85,43 @@ pub enum MethodBehavior {
 }
 
 pub type SharedState = Arc<Mutex<BusState>>;
+
+/// Test handle for a held Device1.Connect call. Complete it with a
+/// success or error reply; the mock method returns to its caller.
+pub struct ConnectHold {
+    tx: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<Result<(), String>>>>,
+}
+
+impl ConnectHold {
+    pub fn complete_ok(&self) {
+        if let Some(tx) = self.tx.lock().unwrap().take() {
+            let _ = tx.send(Ok(()));
+        }
+    }
+    pub fn complete_error(&self, message: impl Into<String>) {
+        if let Some(tx) = self.tx.lock().unwrap().take() {
+            let _ = tx.send(Err(message.into()));
+        }
+    }
+}
+
+/// Test handle for a held GetManagedObjects call.
+pub struct ManagedObjectsHold {
+    tx: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    started: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl ManagedObjectsHold {
+    pub fn complete(&self) {
+        if let Some(tx) = self.tx.lock().unwrap().take() {
+            let _ = tx.send(());
+        }
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.started.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
 
 /// A GattProfile registration as the mock GattManager1 observed it:
 /// (application path, the UUIDs the application reported, sender).
@@ -85,391 +147,6 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
 pub fn ov<V: Into<zbus::zvariant::Value<'static>>>(v: V) -> OwnedValue {
     let value: zbus::zvariant::Value<'static> = v.into();
     value.try_into().expect("owned value")
-}
-
-// ---------------------------------------------------------------------
-// org.bluez.Device1
-// ---------------------------------------------------------------------
-
-pub struct MockDevice {
-    state: SharedState,
-    path: String,
-}
-
-#[interface(name = "org.bluez.Device1")]
-impl MockDevice {
-    fn connect(&self) -> zbus::fdo::Result<()> {
-        let mut state = self.state.lock().unwrap();
-        state.calls.push((self.path.clone(), "Connect".into()));
-        if state.vanish_on_connect.remove(&self.path) {
-            // The real BlueZ race: the object existed at pair-gate time
-            // but is gone when the connect executes.
-            let prefix = format!("{}/", self.path);
-            state
-                .objects
-                .retain(|k, _| k != &self.path && !k.starts_with(&prefix));
-            // BlueZ reports this as a Failed error carrying the
-            // br-connection-device-not-available marker text (the
-            // Python connector's BTP.DEVICE_NOT_AVAILABLE_MARKER).
-            return Err(zbus::fdo::Error::Failed(
-                "br-connection-device-not-available: the device is not available".to_owned(),
-            ));
-        }
-        Ok(())
-    }
-
-    fn disconnect(&self) {
-        self.state
-            .lock()
-            .unwrap()
-            .calls
-            .push((self.path.clone(), "Disconnect".into()));
-    }
-
-    fn remove(&self) -> zbus::fdo::Result<()> {
-        self.state
-            .lock()
-            .unwrap()
-            .calls
-            .push((self.path.clone(), "Remove".into()));
-        let prefix = format!("{}/", self.path);
-        self.state
-            .lock()
-            .unwrap()
-            .objects
-            .retain(|k, _| k != &self.path && !k.starts_with(&prefix));
-        Ok(())
-    }
-
-    async fn pair(&self) -> zbus::fdo::Result<()> {
-        self.state
-            .lock()
-            .unwrap()
-            .calls
-            .push((self.path.clone(), "Pair".into()));
-        let behavior = self
-            .state
-            .lock()
-            .unwrap()
-            .pair_behavior
-            .get(&self.path)
-            .cloned()
-            .unwrap_or(MethodBehavior::Ok);
-        match behavior {
-            MethodBehavior::Ok => Ok(()),
-            MethodBehavior::Error(msg) => Err(zbus::fdo::Error::Failed(msg)),
-            // A hang parks the TASK, never the runtime worker thread
-            // (a thread-blocked interface method starves the whole
-            // bus harness).
-            MethodBehavior::Hang => {
-                std::future::pending::<()>().await;
-                Ok(())
-            }
-        }
-    }
-
-    #[zbus(property)]
-    fn address(&self) -> String {
-        self.string_prop("Address")
-    }
-
-    #[zbus(property)]
-    fn name(&self) -> String {
-        self.string_prop("Name")
-    }
-
-    #[zbus(property)]
-    fn alias(&self) -> String {
-        self.string_prop("Alias")
-    }
-
-    #[zbus(property)]
-    fn connected(&self) -> bool {
-        self.bool_prop("Connected")
-    }
-
-    #[zbus(property)]
-    fn services_resolved(&self) -> bool {
-        self.bool_prop("ServicesResolved")
-    }
-
-    #[zbus(property)]
-    fn paired(&self) -> bool {
-        self.bool_prop("Paired")
-    }
-
-    #[zbus(property)]
-    fn rssi(&self) -> i16 {
-        self.state
-            .lock()
-            .unwrap()
-            .objects
-            .get(&self.path)
-            .and_then(|ifaces| ifaces.get("org.bluez.Device1"))
-            .and_then(|props| props.get("RSSI"))
-            .and_then(|v| v.downcast_ref::<i16>().ok())
-            .unwrap_or(0)
-    }
-
-    // Setters: the standard Properties.Set path, each emitting the
-    // PropertiesChanged signal (zbus does this automatically for
-    // property setters).
-    #[zbus(property)]
-    fn set_connected(&mut self, val: bool) -> zbus::fdo::Result<()> {
-        self.set_prop("Connected", val)
-    }
-
-    #[zbus(property)]
-    fn set_services_resolved(&mut self, val: bool) -> zbus::fdo::Result<()> {
-        self.set_prop("ServicesResolved", val)
-    }
-
-    #[zbus(property)]
-    fn set_trusted(&mut self, val: bool) -> zbus::fdo::Result<()> {
-        self.set_prop("Trusted", val)
-    }
-
-    #[zbus(property)]
-    fn trusted(&self) -> bool {
-        self.bool_prop("Trusted")
-    }
-
-    #[zbus(property)]
-    fn set_paired(&mut self, val: bool) -> zbus::fdo::Result<()> {
-        self.set_prop("Paired", val)
-    }
-}
-
-impl MockDevice {
-    fn set_prop(&self, key: &str, val: impl Into<OwnedValue>) -> zbus::fdo::Result<()> {
-        self.state
-            .lock()
-            .unwrap()
-            .objects
-            .get_mut(&self.path)
-            .and_then(|ifaces| ifaces.get_mut("org.bluez.Device1"))
-            .and_then(|props| props.insert(key.to_owned(), val.into()));
-        Ok(())
-    }
-}
-
-impl MockDevice {
-    fn string_prop(&self, key: &str) -> String {
-        self.state
-            .lock()
-            .unwrap()
-            .objects
-            .get(&self.path)
-            .and_then(|ifaces| ifaces.get("org.bluez.Device1"))
-            .and_then(|props| props.get(key))
-            .and_then(|v| v.downcast_ref::<String>().ok())
-            .unwrap_or_default()
-    }
-
-    fn bool_prop(&self, key: &str) -> bool {
-        self.state
-            .lock()
-            .unwrap()
-            .objects
-            .get(&self.path)
-            .and_then(|ifaces| ifaces.get("org.bluez.Device1"))
-            .and_then(|props| props.get(key))
-            .and_then(|v| v.downcast_ref::<bool>().ok())
-            .unwrap_or(false)
-    }
-}
-
-// ---------------------------------------------------------------------
-// org.bluez.GattCharacteristic1
-// ---------------------------------------------------------------------
-
-pub struct MockChar {
-    state: SharedState,
-    path: String,
-}
-
-#[interface(name = "org.bluez.GattCharacteristic1")]
-impl MockChar {
-    async fn read_value(
-        &self,
-        _options: HashMap<String, OwnedValue>,
-    ) -> zbus::fdo::Result<Vec<u8>> {
-        self.state
-            .lock()
-            .unwrap()
-            .calls
-            .push((self.path.clone(), "ReadValue".into()));
-        let behavior = self
-            .state
-            .lock()
-            .unwrap()
-            .read_behavior
-            .get(&self.path)
-            .cloned()
-            .unwrap_or(MethodBehavior::Ok);
-        match behavior {
-            MethodBehavior::Ok => Ok(self
-                .state
-                .lock()
-                .unwrap()
-                .reads
-                .get(&self.path)
-                .cloned()
-                .unwrap_or_default()),
-            MethodBehavior::Error(msg) => Err(zbus::fdo::Error::Failed(msg)),
-            MethodBehavior::Hang => {
-                std::future::pending::<()>().await;
-                Ok(Vec::new())
-            }
-        }
-    }
-
-    async fn write_value(
-        &self,
-        value: Vec<u8>,
-        _options: HashMap<String, OwnedValue>,
-    ) -> zbus::fdo::Result<()> {
-        self.state
-            .lock()
-            .unwrap()
-            .writes
-            .push((self.path.clone(), value));
-        let behavior = self
-            .state
-            .lock()
-            .unwrap()
-            .write_behavior
-            .get(&self.path)
-            .cloned()
-            .unwrap_or(MethodBehavior::Ok);
-        match behavior {
-            MethodBehavior::Ok => Ok(()),
-            MethodBehavior::Error(msg) => Err(zbus::fdo::Error::Failed(msg)),
-            MethodBehavior::Hang => {
-                std::future::pending::<()>().await;
-                Ok(())
-            }
-        }
-    }
-
-    fn start_notify(&self) {
-        self.state
-            .lock()
-            .unwrap()
-            .calls
-            .push((self.path.clone(), "StartNotify".into()));
-    }
-
-    fn stop_notify(&self) {
-        self.state
-            .lock()
-            .unwrap()
-            .calls
-            .push((self.path.clone(), "StopNotify".into()));
-    }
-
-    #[zbus(property)]
-    fn uuid(&self) -> String {
-        self.prop_string("UUID")
-    }
-
-    #[zbus(property)]
-    fn service(&self) -> String {
-        self.prop_string("Service")
-    }
-
-    #[zbus(property)]
-    fn flags(&self) -> Vec<String> {
-        self.prop_string_list("Flags")
-    }
-
-    #[zbus(property)]
-    fn value(&self) -> Vec<u8> {
-        self.state
-            .lock()
-            .unwrap()
-            .reads
-            .get(&self.path)
-            .cloned()
-            .unwrap_or_default()
-    }
-
-    /// Setting Value emits PropertiesChanged — the notification path a
-    /// real hearing aid drives from its AudioStatus characteristic.
-    #[zbus(property)]
-    fn set_value(&mut self, val: Vec<u8>) -> zbus::fdo::Result<()> {
-        self.state
-            .lock()
-            .unwrap()
-            .reads
-            .insert(self.path.clone(), val);
-        Ok(())
-    }
-}
-
-impl MockChar {
-    fn prop_string(&self, key: &str) -> String {
-        self.state
-            .lock()
-            .unwrap()
-            .objects
-            .get(&self.path)
-            .and_then(|ifaces| ifaces.get("org.bluez.GattCharacteristic1"))
-            .and_then(|props| props.get(key))
-            .and_then(|v| v.downcast_ref::<String>().ok())
-            .unwrap_or_default()
-    }
-
-    fn prop_string_list(&self, key: &str) -> Vec<String> {
-        self.state
-            .lock()
-            .unwrap()
-            .objects
-            .get(&self.path)
-            .and_then(|ifaces| ifaces.get("org.bluez.GattCharacteristic1"))
-            .and_then(|props| props.get(key))
-            .and_then(|v| {
-                #[allow(clippy::unnecessary_fallible_conversions)]
-                let val = Value::try_from(v.clone()).ok()?;
-                match val {
-                    Value::Array(a) => Some(
-                        a.iter()
-                            .filter_map(|e| match e {
-                                Value::Str(s) => Some(s.to_string()),
-                                _ => None,
-                            })
-                            .collect(),
-                    ),
-                    _ => None,
-                }
-            })
-            .unwrap_or_default()
-    }
-}
-
-// ---------------------------------------------------------------------
-// org.freedesktop.DBus.ObjectManager
-// ---------------------------------------------------------------------
-
-pub struct MockObjectManager {
-    state: SharedState,
-}
-
-#[interface(name = "org.freedesktop.DBus.ObjectManager")]
-impl MockObjectManager {
-    fn get_managed_objects(
-        &self,
-    ) -> HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedValue>>> {
-        let state = self.state.lock().unwrap();
-        let mut out = HashMap::new();
-        for (path, ifaces) in &state.objects {
-            let Ok(path) = OwnedObjectPath::try_from(path.as_str()) else {
-                continue;
-            };
-            out.insert(path, ifaces.clone());
-        }
-        out
-    }
 }
 
 // ---------------------------------------------------------------------
@@ -577,8 +254,13 @@ impl MockBus {
 
     /// Add (and serve) a Device1 object.
     pub fn add_device(&self, mac: &str, name: &str, paired: bool) -> String {
+        self.add_device_at("/org/bluez/hci0", mac, name, paired)
+    }
+
+    /// Add (and serve) a Device1 object under an arbitrary adapter path.
+    pub fn add_device_at(&self, adapter_path: &str, mac: &str, name: &str, paired: bool) -> String {
         let suffix = format!("dev_{}", mac.replace(':', "_").to_ascii_uppercase());
-        let path = format!("/org/bluez/hci0/{suffix}");
+        let path = format!("{adapter_path}/{suffix}");
         let props: HashMap<String, OwnedValue> = HashMap::from([
             ("Address".to_owned(), ov(mac.to_owned())),
             ("Name".to_owned(), ov(name.to_owned())),
@@ -589,7 +271,7 @@ impl MockBus {
             ("RSSI".to_owned(), ov(0i16)),
         ]);
         {
-            let mut state = self.state.lock().unwrap();
+            let mut state = asha_core::poison::recover(self.state.lock());
             state
                 .objects
                 .entry(path.clone())
@@ -599,6 +281,7 @@ impl MockBus {
         let device = MockDevice {
             state: Arc::clone(&self.state),
             path: path.clone(),
+            conn: Some(self.server.clone()),
         };
         self.serve_object(&path, device);
         path
@@ -618,7 +301,7 @@ impl MockBus {
         dict.insert(key, ov(payload.to_vec()));
         let dict_value = self.owned_dict(dict.clone());
         {
-            let mut state = self.state.lock().unwrap();
+            let mut state = asha_core::poison::recover(self.state.lock());
             state
                 .objects
                 .entry(device_path.to_owned())
@@ -648,7 +331,7 @@ impl MockBus {
         &self,
         device_path: &str,
     ) -> Option<std::collections::BTreeMap<String, OwnedValue>> {
-        let state = self.state.lock().unwrap();
+        let state = asha_core::poison::recover(self.state.lock());
         let value = state
             .objects
             .get(device_path)?
@@ -671,7 +354,7 @@ impl MockBus {
 
     /// The device's current ServiceData property (test assertions).
     pub fn service_data_of(&self, device_path: &str) -> Option<OwnedValue> {
-        let state = self.state.lock().unwrap();
+        let state = asha_core::poison::recover(self.state.lock());
         state
             .objects
             .get(device_path)?
@@ -684,7 +367,7 @@ impl MockBus {
     /// characteristic (unique service/char indexes per device).
     pub fn add_characteristic(&self, device_path: &str, uuid: &str) -> String {
         let next_index = {
-            let state = self.state.lock().unwrap();
+            let state = asha_core::poison::recover(self.state.lock());
             state
                 .objects
                 .keys()
@@ -695,7 +378,7 @@ impl MockBus {
         let service_path = format!("{device_path}/service{next_index:04}");
         let char_path = format!("{service_path}/char{next_index:04}");
         {
-            let mut state = self.state.lock().unwrap();
+            let mut state = asha_core::poison::recover(self.state.lock());
             state
                 .objects
                 .entry(service_path.clone())
@@ -756,7 +439,7 @@ impl MockBus {
     /// same path; the property value is carried in the changed dict).
     pub fn set_property(&self, path: &str, iface: &str, key: &str, value: OwnedValue) {
         {
-            let mut state = self.state.lock().unwrap();
+            let mut state = asha_core::poison::recover(self.state.lock());
             state
                 .objects
                 .entry(path.to_owned())
@@ -821,7 +504,7 @@ impl MockBus {
     }
 
     pub fn writes(&self) -> Vec<(String, Vec<u8>)> {
-        self.state.lock().unwrap().writes.clone()
+        asha_core::poison::recover(self.state.lock()).writes.clone()
     }
 
     /// The Device1 object path of a tracked device, by MAC (the
@@ -870,7 +553,9 @@ impl MockBus {
     /// characteristic UUID).
     pub fn seed_read(&self, mac: &str, uuid: &str, data: Vec<u8>) {
         if let Some(path) = self.characteristic_path_of(mac, uuid) {
-            self.state.lock().unwrap().reads.insert(path, data);
+            asha_core::poison::recover(self.state.lock())
+                .reads
+                .insert(path, data);
         }
     }
 
@@ -898,305 +583,180 @@ impl MockBus {
         let Some(path) = self.device_path_of(mac) else {
             return false;
         };
-        self.state.lock().unwrap().vanish_on_connect.insert(path);
+        asha_core::poison::recover(self.state.lock())
+            .vanish_on_connect
+            .insert(path);
         true
     }
 
-    pub fn calls(&self) -> Vec<(String, String)> {
-        self.state.lock().unwrap().calls.clone()
+    /// Make the NEXT `Connect` for `mac` answer `message` as an error;
+    /// with `link_up` the device is also left `Connected=true`.
+    pub fn fail_next_connect(&self, mac: &str, message: &str, link_up: bool) -> bool {
+        let Some(path) = self.device_path_of(mac) else {
+            return false;
+        };
+        self.state
+            .lock()
+            .unwrap()
+            .connect_error
+            .insert(path, (message.to_owned(), link_up));
+        true
     }
-}
 
-// ---------------------------------------------------------------------
-// Adapter1 / AgentManager1 / GattManager1
-// ---------------------------------------------------------------------
-
-/// Adapter state the mock serves.
-#[derive(Debug, Clone)]
-pub struct AdapterState {
-    pub powered: bool,
-    pub power_state: String,
-    pub discovering: bool,
-    /// Fail StartDiscovery with org.bluez.Error.InProgress once the
-    /// session is considered held (the in-progress recovery path).
-    pub start_fails_in_progress: bool,
-    /// Fail adapter property reads entirely (BlueZ gone).
-    pub read_fails: bool,
-}
-
-impl Default for AdapterState {
-    fn default() -> Self {
-        Self {
-            powered: true,
-            power_state: "on".to_owned(),
-            discovering: false,
-            start_fails_in_progress: false,
-            read_fails: false,
+    /// Hold the NEXT GetManagedObjects reply until released.
+    pub fn hold_next_managed_objects(&self) -> ManagedObjectsHold {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        asha_core::poison::recover(self.state.lock()).managed_objects_hold =
+            Some((rx, Arc::clone(&started)));
+        ManagedObjectsHold {
+            tx: std::sync::Mutex::new(Some(tx)),
+            started,
         }
     }
-}
 
-pub struct MockAdapter {
-    state: SharedState,
-    adapter: Arc<Mutex<AdapterState>>,
-    path: String,
-    advertisements: Arc<Mutex<Vec<String>>>,
-}
-
-#[interface(name = "org.bluez.Adapter1")]
-impl MockAdapter {
-    fn start_discovery(&mut self) -> zbus::fdo::Result<()> {
-        self.state
-            .lock()
-            .unwrap()
-            .calls
-            .push((self.path.clone(), "StartDiscovery".into()));
-        let mut adapter = self.adapter.lock().unwrap();
-        if adapter.start_fails_in_progress && adapter.discovering {
-            // BlueZ: one discovery session per client; a repeat while
-            // it is held fails with InProgress.
-            return Err(zbus::fdo::Error::Failed(
-                "org.bluez.Error.InProgress: Operation already in progress".into(),
-            ));
-        }
-        adapter.discovering = true;
-        Ok(())
+    /// Hold the NEXT Device1.Connect call for `mac` open until the
+    /// returned handle is completed. Used by timeout / pending-connect /
+    /// generation-invalidation tests (deterministic, no sleeps).
+    pub fn hold_next_connect(&self, mac: &str) -> Option<ConnectHold> {
+        let path = self.device_path_of(mac)?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        asha_core::poison::recover(self.state.lock())
+            .connect_holds
+            .insert(path, rx);
+        Some(ConnectHold {
+            tx: std::sync::Mutex::new(Some(tx)),
+        })
     }
 
-    fn stop_discovery(&mut self) -> zbus::fdo::Result<()> {
-        self.state
-            .lock()
-            .unwrap()
-            .calls
-            .push((self.path.clone(), "StopDiscovery".into()));
-        self.adapter.lock().unwrap().discovering = false;
-        Ok(())
-    }
-
-    fn set_discovery_filter(
-        &mut self,
-        filter: HashMap<String, OwnedValue>,
-    ) -> zbus::fdo::Result<()> {
-        self.state
-            .lock()
-            .unwrap()
-            .calls
-            .push((self.path.clone(), format!("SetDiscoveryFilter:{filter:?}")));
-        Ok(())
-    }
-
-    fn register_advertisement(
-        &mut self,
-        path: zbus::zvariant::ObjectPath<'_>,
-        _options: HashMap<String, OwnedValue>,
-    ) -> zbus::fdo::Result<()> {
-        self.state
-            .lock()
-            .unwrap()
-            .calls
-            .push((self.path.clone(), format!("RegisterAdvertisement:{path}")));
-        self.advertisements.lock().unwrap().push(path.to_string());
-        Ok(())
-    }
-
-    fn unregister_advertisement(
-        &mut self,
-        path: zbus::zvariant::ObjectPath<'_>,
-    ) -> zbus::fdo::Result<()> {
-        self.state
-            .lock()
-            .unwrap()
-            .calls
-            .push((self.path.clone(), format!("UnregisterAdvertisement:{path}")));
-        self.advertisements
-            .lock()
-            .unwrap()
-            .retain(|p| p != &path.to_string());
-        Ok(())
-    }
-
-    /// BlueZ-style: after adapter removal the object is gone, so
-    /// every property read answers UnknownObject.
-    fn adapter_check(&self) -> zbus::fdo::Result<()> {
-        if self.adapter.lock().unwrap().read_fails {
-            return Err(zbus::fdo::Error::UnknownObject(format!(
-                "no adapter at {}",
-                self.path
-            )));
-        }
-        Ok(())
-    }
-
-    #[zbus(property)]
-    fn powered(&self) -> zbus::fdo::Result<bool> {
-        self.adapter_check()?;
-        Ok(self.adapter.lock().unwrap().powered)
-    }
-
-    #[zbus(property)]
-    fn set_powered(&mut self, val: bool) -> zbus::fdo::Result<()> {
-        self.adapter_check()?;
-        self.adapter.lock().unwrap().powered = val;
-        Ok(())
-    }
-
-    #[zbus(property)]
-    fn power_state(&self) -> zbus::fdo::Result<String> {
-        self.adapter_check()?;
-        Ok(self.adapter.lock().unwrap().power_state.clone())
-    }
-
-    #[zbus(property)]
-    fn discovering(&self) -> zbus::fdo::Result<bool> {
-        self.adapter_check()?;
-        Ok(self.adapter.lock().unwrap().discovering)
-    }
-}
-
-pub struct MockAgentManager {
-    state: SharedState,
-    /// Registered agents: (path, capability, sender unique name).
-    pub registered: Arc<Mutex<Vec<(String, String, String)>>>,
-}
-
-#[interface(name = "org.bluez.AgentManager1")]
-impl MockAgentManager {
-    async fn register_agent(
-        &mut self,
-        path: zbus::zvariant::ObjectPath<'_>,
-        capability: &str,
-        #[zbus(header)] header: zbus::message::Header<'_>,
-        #[zbus(connection)] conn: &zbus::Connection,
-    ) -> zbus::fdo::Result<()> {
-        let sender = header.sender().map(|s| s.to_string()).unwrap_or_default();
-        self.state.lock().unwrap().calls.push((
-            "AgentManager1".into(),
-            format!("RegisterAgent:{path}:{capability}"),
-        ));
-        self.registered.lock().unwrap().push((
-            path.to_string(),
-            capability.to_owned(),
-            sender.clone(),
-        ));
-        // BlueZ verifies the agent object exists by calling into it
-        // (the fail-closed decision path is exercised this way).
-        let proxy = zbus::Proxy::new(conn, sender.clone(), path.clone(), "org.bluez.Agent1")
-            .await
-            .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
-        let reply = tokio::time::timeout(
-            std::time::Duration::from_secs(3),
-            proxy.call_method("RequestAuthorization", &(path.clone(),)),
-        )
-        .await;
-        match reply {
-            Ok(Ok(reply)) => {
-                // The agent accepted (a policy is installed): fine.
-                let _ = reply;
+    /// Set an adapter's authoritative power state and emit the
+    /// matching Adapter1 PropertiesChanged signal (PowerState included
+    /// when `power_state` is `Some`; `None` models older BlueZ that
+    /// does not expose the optional property).
+    pub fn set_adapter_power_at(
+        &self,
+        path: &str,
+        adapter: &Arc<Mutex<AdapterState>>,
+        powered: bool,
+        power_state: Option<&str>,
+    ) {
+        {
+            let mut state = asha_core::poison::recover(adapter.lock());
+            state.powered = powered;
+            if let Some(ps) = power_state {
+                state.power_state = ps.to_owned();
             }
-            Ok(Err(_)) => {}
-            Err(_) => {
-                // A lost callback must fail the registration visibly
-                // instead of wedging the caller forever.
-                return Err(zbus::fdo::Error::Failed(format!(
-                    "mock: agent callback timed out for {path}"
-                )));
+            if !powered {
+                state.discovering = false;
             }
         }
-        Ok(())
-    }
-
-    fn unregister_agent(&mut self, path: zbus::zvariant::ObjectPath<'_>) {
-        self.state
-            .lock()
-            .unwrap()
-            .calls
-            .push(("AgentManager1".into(), format!("UnregisterAgent:{path}")));
-        self.registered
-            .lock()
-            .unwrap()
-            .retain(|(p, _, _)| p != &path.to_string());
-    }
-
-    fn request_default_agent(&mut self, path: zbus::zvariant::ObjectPath<'_>) {
-        self.state.lock().unwrap().calls.push((
-            "AgentManager1".into(),
-            format!("RequestDefaultAgent:{path}"),
-        ));
-    }
-}
-
-pub struct MockGattManager {
-    state: SharedState,
-    /// Registration evidence: (path, the UUIDs the application's
-    /// ObjectManager reported back to us, sender).
-    pub registrations: Arc<Mutex<Vec<GattRegistration>>>,
-}
-
-#[interface(name = "org.bluez.GattManager1")]
-impl MockGattManager {
-    async fn register_application(
-        &mut self,
-        path: zbus::zvariant::ObjectPath<'_>,
-        _options: HashMap<String, OwnedValue>,
-        #[zbus(header)] header: zbus::message::Header<'_>,
-        #[zbus(connection)] conn: &zbus::Connection,
-    ) -> zbus::fdo::Result<()> {
-        let sender = header.sender().map(|s| s.to_string()).unwrap_or_default();
-        self.state
-            .lock()
-            .unwrap()
-            .calls
-            .push(("GattManager1".into(), format!("RegisterApplication:{path}")));
-        // BlueZ examines the application object tree through its
-        // ObjectManager before accepting the registration: do exactly
-        // that, and record what it reports.
-        let proxy = zbus::Proxy::new(
-            conn,
-            sender.clone(),
-            path.clone(),
-            "org.freedesktop.DBus.ObjectManager",
-        )
-        .await
-        .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
-        let reply = proxy
-            .call_method("GetManagedObjects", &())
-            .await
-            .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
-        let objects: HashMap<
-            zbus::zvariant::OwnedObjectPath,
-            HashMap<String, HashMap<String, OwnedValue>>,
-        > = reply
-            .body()
-            .deserialize()
-            .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
-        let mut uuids = Vec::new();
-        for (_, ifaces) in objects {
-            if let Some(props) = ifaces.get("org.bluez.GattProfile1") {
-                if let Some(v) = props.get("UUIDs") {
-                    if let Ok(list) = <Vec<String> as TryFrom<zbus::zvariant::Value<'_>>>::try_from(
-                        zbus::zvariant::Value::from(v.clone()),
-                    ) {
-                        uuids = list;
+        {
+            let mut state = asha_core::poison::recover(self.state.lock());
+            if let Some(ifaces) = state.objects.get_mut(path) {
+                if let Some(props) = ifaces.get_mut("org.bluez.Adapter1") {
+                    props.insert("Powered".to_owned(), ov(powered));
+                    if let Some(ps) = power_state {
+                        props.insert("PowerState".to_owned(), ov(ps.to_owned()));
+                    }
+                    if !powered {
+                        props.insert("Discovering".to_owned(), ov(false));
                     }
                 }
             }
         }
-        self.registrations
-            .lock()
-            .unwrap()
-            .push((path.to_string(), uuids, sender.clone()));
-        Ok(())
+        let mut changed: HashMap<String, Value<'_>> = HashMap::new();
+        changed.insert("Powered".to_owned(), Value::Bool(powered));
+        if let Some(ps) = power_state {
+            changed.insert("PowerState".to_owned(), Value::Str(ps.into()));
+        }
+        if !powered {
+            changed.insert("Discovering".to_owned(), Value::Bool(false));
+        }
+        let msg =
+            zbus::Message::signal(path, "org.freedesktop.DBus.Properties", "PropertiesChanged")
+                .expect("signal builder")
+                .build(&(
+                    "org.bluez.Adapter1".to_owned(),
+                    changed,
+                    Vec::<String>::new(),
+                ))
+                .expect("signal message");
+        runtime().block_on(self.server.send(&msg)).expect("emit");
     }
 
-    fn unregister_application(&mut self, path: zbus::zvariant::ObjectPath<'_>) {
-        self.state.lock().unwrap().calls.push((
-            "GattManager1".into(),
-            format!("UnregisterApplication:{path}"),
-        ));
-        self.registrations
-            .lock()
-            .unwrap()
-            .retain(|(p, _, _)| p != &path.to_string());
+    pub fn set_adapter_power(
+        &self,
+        adapter: &Arc<Mutex<AdapterState>>,
+        powered: bool,
+        power_state: Option<&str>,
+    ) {
+        self.set_adapter_power_at("/org/bluez/hci0", adapter, powered, power_state);
+    }
+
+    /// Add and serve a second Adapter1 object (multi-adapter tests).
+    pub fn add_adapter_at(
+        &self,
+        path: &str,
+        powered: bool,
+        power_state: Option<&str>,
+    ) -> Arc<Mutex<AdapterState>> {
+        let ad_state = AdapterState {
+            powered,
+            power_state: power_state
+                .map(str::to_owned)
+                .unwrap_or_else(|| AdapterState::default().power_state),
+            ..AdapterState::default()
+        };
+        let adapter_state = Arc::new(Mutex::new(ad_state));
+        let adapter = MockAdapter {
+            state: Arc::clone(&self.state),
+            adapter: Arc::clone(&adapter_state),
+            path: path.to_owned(),
+            advertisements: Arc::clone(&self.advertisements_shared),
+        };
+        self.serve_object(path, adapter);
+        let mut props = HashMap::from([
+            ("Address".to_owned(), ov("22:33:44:55:66:77".to_owned())),
+            ("Powered".to_owned(), ov(powered)),
+            ("Discovering".to_owned(), ov(false)),
+        ]);
+        if let Some(ps) = power_state {
+            props.insert("PowerState".to_owned(), ov(ps.to_owned()));
+        }
+        asha_core::poison::recover(self.state.lock())
+            .objects
+            .entry(path.to_owned())
+            .or_default()
+            .insert("org.bluez.Adapter1".to_owned(), props);
+        adapter_state
+    }
+
+    /// Current in-flight Device1.Connect calls for `mac`.
+    pub fn concurrent_connects(&self, mac: &str) -> usize {
+        let Some(path) = self.device_path_of(mac) else {
+            return 0;
+        };
+        asha_core::poison::recover(self.state.lock())
+            .connect_in_flight
+            .get(&path)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// High-water mark of concurrent Device1.Connect calls for `mac`.
+    pub fn max_concurrent_connects(&self, mac: &str) -> usize {
+        let Some(path) = self.device_path_of(mac) else {
+            return 0;
+        };
+        asha_core::poison::recover(self.state.lock())
+            .connect_max_in_flight
+            .get(&path)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub fn calls(&self) -> Vec<(String, String)> {
+        asha_core::poison::recover(self.state.lock()).calls.clone()
     }
 }
 
@@ -1283,6 +843,7 @@ impl MockBus {
                 HashMap::from([
                     ("Address".to_owned(), ov("11:22:33:44:55:66")),
                     ("Powered".to_owned(), ov(true)),
+                    ("PowerState".to_owned(), ov("on".to_owned())),
                     ("Discovering".to_owned(), ov(false)),
                 ]),
             );
@@ -1290,31 +851,71 @@ impl MockBus {
     }
 
     pub fn agent_registrations(&self) -> Vec<(String, String, String)> {
-        self.agent_registrations.lock().unwrap().clone()
+        asha_core::poison::recover(self.agent_registrations.lock()).clone()
     }
 
     /// Clear the recorded agent registrations (the daemon-side state
     /// after a BlueZ restart).
     pub fn clear_agent_registrations(&self) {
-        self.agent_registrations.lock().unwrap().clear();
+        asha_core::poison::recover(self.agent_registrations.lock()).clear();
     }
 
     pub fn gatt_registrations(&self) -> Vec<GattRegistration> {
-        self.gatt_registrations.lock().unwrap().clone()
+        asha_core::poison::recover(self.gatt_registrations.lock()).clone()
     }
 
     pub fn advertisements(&self) -> Vec<String> {
-        self.advertisements_shared.lock().unwrap().clone()
+        asha_core::poison::recover(self.advertisements_shared.lock()).clone()
     }
 
     pub fn adv_monitor_registrations(&self) -> Vec<(String, String)> {
-        self.adv_monitor_registrations.lock().unwrap().clone()
+        asha_core::poison::recover(self.adv_monitor_registrations.lock()).clone()
     }
 
     /// Remove the adapter object from the bus (adapter unplug).
     pub fn remove_adapter(&self) {
-        self.state.lock().unwrap().objects.remove("/org/bluez/hci0");
-        self.emit_interfaces_removed("/org/bluez/hci0", &["org.bluez.Adapter1"]);
+        self.remove_adapter_at("/org/bluez/hci0");
+    }
+
+    /// Remove an arbitrary Adapter1 object.
+    pub fn remove_adapter_at(&self, path: &str) {
+        asha_core::poison::recover(self.state.lock())
+            .objects
+            .remove(path);
+        self.emit_interfaces_removed(path, &["org.bluez.Adapter1"]);
+    }
+
+    /// Emit an Adapter1 PropertiesChanged signal WITHOUT mutating the
+    /// mock's served state. Models a stale/queued/invalidated signal or
+    /// a notification racing ahead of an authoritative GetAll.
+    pub fn emit_adapter_properties_changed(
+        &self,
+        path: &str,
+        powered: Option<bool>,
+        power_state: Option<&str>,
+        invalidate_powered: bool,
+        invalidate_power_state: bool,
+    ) {
+        let mut changed: HashMap<String, Value<'_>> = HashMap::new();
+        if let Some(p) = powered {
+            changed.insert("Powered".to_owned(), Value::Bool(p));
+        }
+        if let Some(ps) = power_state {
+            changed.insert("PowerState".to_owned(), Value::Str(ps.into()));
+        }
+        let mut invalidated = Vec::new();
+        if invalidate_powered {
+            invalidated.push("Powered".to_owned());
+        }
+        if invalidate_power_state {
+            invalidated.push("PowerState".to_owned());
+        }
+        let msg =
+            zbus::Message::signal(path, "org.freedesktop.DBus.Properties", "PropertiesChanged")
+                .expect("signal builder")
+                .build(&("org.bluez.Adapter1".to_owned(), changed, invalidated))
+                .expect("signal message");
+        runtime().block_on(self.server.send(&msg)).expect("emit");
     }
 
     /// The adapter object reappears.
@@ -1364,63 +965,6 @@ impl MockBus {
     }
 }
 
-pub struct MockAdvMonitorManager {
-    state: SharedState,
-    /// Registered advertisement monitors: (path, the Type property the
-    /// monitor object reported back to us).
-    pub registered: Arc<Mutex<Vec<(String, String)>>>,
-}
-
-#[interface(name = "org.bluez.AdvertisementMonitorManager1")]
-impl MockAdvMonitorManager {
-    async fn register_monitor(
-        &mut self,
-        path: zbus::zvariant::ObjectPath<'_>,
-        _options: HashMap<String, OwnedValue>,
-        #[zbus(header)] header: zbus::message::Header<'_>,
-        #[zbus(connection)] conn: &zbus::Connection,
-    ) -> zbus::fdo::Result<()> {
-        let sender = header.sender().map(|s| s.to_string()).unwrap_or_default();
-        self.state.lock().unwrap().calls.push((
-            "AdvMonitorManager1".into(),
-            format!("RegisterMonitor:{path}"),
-        ));
-        // BlueZ inspects the monitor object before accepting it: read
-        // its Type property and record what it reported.
-        let props = zbus::Proxy::new(
-            conn,
-            sender,
-            path.clone(),
-            "org.freedesktop.DBus.Properties",
-        )
-        .await
-        .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
-        let reply = props
-            .call_method("Get", &("org.bluez.AdvertisementMonitor1", "Type"))
-            .await
-            .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
-        let ty: String = reply
-            .body()
-            .deserialize::<zbus::zvariant::Value<'_>>()
-            .ok()
-            .and_then(|v| v.downcast_ref::<String>().ok())
-            .unwrap_or_default();
-        self.registered.lock().unwrap().push((path.to_string(), ty));
-        Ok(())
-    }
-
-    fn unregister_monitor(&mut self, path: zbus::zvariant::ObjectPath<'_>) {
-        self.state.lock().unwrap().calls.push((
-            "AdvMonitorManager1".into(),
-            format!("UnregisterMonitor:{path}"),
-        ));
-        self.registered
-            .lock()
-            .unwrap()
-            .retain(|(p, _)| p != &path.to_string());
-    }
-}
-
 impl Drop for MockBus {
     fn drop(&mut self) {
         let _ = self.daemon.kill();
@@ -1431,5 +975,16 @@ impl Drop for MockBus {
 
 /// Convenience: unique temp socket path per test (parallel tests).
 pub fn unique_path(tag: &str) -> String {
-    format!("/tmp/asha-bt-test-{tag}-{}.sock", std::process::id())
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::env::temp_dir()
+        .join(format!(
+            "asha-bt-test-{tag}-{}-{serial}.sock",
+            std::process::id()
+        ))
+        .to_string_lossy()
+        .into_owned()
 }
+
+#[cfg(test)]
+mod poison_policy_tests;

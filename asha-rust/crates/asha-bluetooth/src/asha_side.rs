@@ -14,6 +14,7 @@
 //! ReadOnlyProperties and the LE PSM, opens the L2CAP CoC socket with
 //! The flow-control mode, and enables AudioStatus notifications.
 
+use asha_core::poison::PoisonPolicy;
 use std::sync::{Arc, Mutex};
 
 use asha_sink::audio::{AudioPacket, WriteStatus};
@@ -21,6 +22,8 @@ use asha_sink::linux::{ConnectOutcome, GattCommands, L2capSocket};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use asha_sink::side::{AshaProps, SideState, SideTransport};
+
+mod transport;
 
 /// The monotonically increasing CoC-socket generation (R12): every
 /// `BluezSide` built (first connect or any reconnect) takes the next
@@ -169,6 +172,11 @@ pub struct LinkParams {
     /// candidate (`ASHA.L2CAP_PENDING_BOUND_MS`, 0 = the built-in
     /// state-aware defaults). See [`BluezSide::connect`]'s walk.
     pub l2cap_pending_bound_ms: u32,
+    /// r17: how long an object-path RPA stays a PREFERRED connect
+    /// candidate (`BT.RPA_FRESHNESS_S`, the r16 constant 300 as the
+    /// registered default; `0` = never stale — the RPA always leads
+    /// while the device is disconnected).
+    pub rpa_freshness_s: u64,
 }
 
 impl Default for LinkParams {
@@ -181,6 +189,7 @@ impl Default for LinkParams {
             phy1m: false,
             phy2m: false,
             l2cap_pending_bound_ms: 0,
+            rpa_freshness_s: RPA_FRESHNESS_SECS,
         }
     }
 }
@@ -251,6 +260,7 @@ pub fn order_candidates(
     mac: &str,
     path_rpa: Option<(&str, Option<std::time::Duration>)>,
     device_connected: bool,
+    rpa_freshness_s: u64,
 ) -> Vec<(String, u16)> {
     let identity_random = (mac.to_owned(), asha_sink::linux::BDADDR_LE_RANDOM);
     let identity_public = (mac.to_owned(), asha_sink::linux::BDADDR_LE_PUBLIC);
@@ -265,7 +275,11 @@ pub fn order_candidates(
                 // advertisement spelling. Keep it — never dropped —
                 // but behind both identity pairs.
                 stale_rpa = Some(entry);
-            } else if age.is_some_and(|a| a.as_secs() <= RPA_FRESHNESS_SECS) {
+            } else if rpa_freshness_s == 0 {
+                // r17 (`BT.RPA_FRESHNESS_S`, 0 sentinel): an RPA
+                // NEVER ages out of the preferred slot.
+                out.push(entry);
+            } else if age.is_some_and(|a| a.as_secs() <= rpa_freshness_s) {
                 out.push(entry);
             } else {
                 stale_rpa = Some(entry);
@@ -329,20 +343,12 @@ fn device_link_state(
 }
 
 impl BluezSide {
-    /// `CreateIfValid` + `Reconnect`: read ReadOnlyProperties and the
-    /// LE PSM over GATT, then open the CoC socket (flow-control mode).
-    pub fn connect(
-        gatt: Arc<GattClient>,
-        resolver: Arc<Resolver>,
-        mac: &str,
-        commands: Arc<Mutex<BluezGatt>>,
-        link: LinkParams,
-    ) -> Result<Self, SideSetupError> {
-        // The caller (the sink app) ensures the bluez link is up
-        // BEFORE this call (ensure_connected — Connect only, never a
-        // Disconnect); by the time the reads run, the service tree is
-        // Resolved.
-
+    /// The ASHA GATT property reads (Task 8: extracted from
+    /// `connect`, behavior-identical — the C++ `ReadReadOnlyProps` +
+    /// `ReadPsm` sequence): ReadOnlyProperties (the packed 17-byte
+    /// value) and LE PSM Out, in the same order with the same
+    /// error classification.
+    fn read_asha_gatt(gatt: &GattClient, mac: &str) -> Result<(AshaProps, u16), SideSetupError> {
         // ReadOnlyProperties: the packed 17-byte GATT value.
         tracing::info!("side {mac}: reading ReadOnlyProperties");
         let raw = gatt
@@ -392,6 +398,26 @@ impl BluezSide {
             return Err(SideSetupError::BadPsm("LE PSM Out is 0".into()));
         }
         tracing::info!("side {mac}: LE PSM Out = {psm}");
+        Ok((props, psm))
+    }
+
+    /// `CreateIfValid` + `Reconnect`: read ReadOnlyProperties and the
+    /// LE PSM over GATT, then open the CoC socket (flow-control mode).
+    pub fn connect(
+        gatt: Arc<GattClient>,
+        resolver: Arc<Resolver>,
+        mac: &str,
+        commands: Arc<Mutex<BluezGatt>>,
+        link: LinkParams,
+    ) -> Result<Self, SideSetupError> {
+        // The caller (the sink app) ensures the bluez link is up
+        // BEFORE this call (ensure_connected — Connect only, never a
+        // Disconnect); by the time the reads run, the service tree is
+        // Resolved.
+
+        // ReadOnlyProperties + LE PSM Out (Task 8: the GATT read
+        // sequence moved to read_asha_gatt; same reads, same errors).
+        let (props, psm) = Self::read_asha_gatt(&gatt, mac)?;
 
         // The kernel's LE connection lookup (`hci_conn_hash_lookup_le`)
         // Is an EXACT (address, type) match with no IRK resolution —
@@ -459,13 +485,15 @@ impl BluezSide {
                 }
             );
         }
+        let rpa_freshness_s = link.rpa_freshness_s;
         let candidates: Vec<(String, u16)> = match rpa_holder.as_ref() {
             Some(rpa) => order_candidates(
                 mac,
                 Some((rpa.as_str(), rpa_age.flatten())),
                 device_connected,
+                rpa_freshness_s,
             ),
-            None => order_candidates(mac, None, device_connected),
+            None => order_candidates(mac, None, device_connected, rpa_freshness_s),
         };
 
         let mut count = candidates.len();
@@ -539,10 +567,13 @@ impl BluezSide {
                 let link_state = device_link_state(&resolver, mac, path.as_deref());
                 device_connected = link_state.as_ref().is_some_and(|s| s.connected);
                 candidates = match rpa.as_ref() {
-                    Some(rpa) => {
-                        order_candidates(mac, Some((rpa.as_str(), age.flatten())), device_connected)
-                    }
-                    None => order_candidates(mac, None, device_connected),
+                    Some(rpa) => order_candidates(
+                        mac,
+                        Some((rpa.as_str(), age.flatten())),
+                        device_connected,
+                        rpa_freshness_s,
+                    ),
+                    None => order_candidates(mac, None, device_connected, rpa_freshness_s),
                 };
                 count = candidates.len();
             }
@@ -744,7 +775,7 @@ impl BluezSide {
                             "side {mac}: Sending ACP status parameters updated {}",
                             interval
                         );
-                        let _ = commands.lock().unwrap().audio_control_command(
+                        let _ = commands.lock_recover().audio_control_command(
                             &asha_sink::side::acp_parameters_updated_payload(interval as u8),
                         );
                         // The connect_test CheckPHY, as a log line: the
@@ -866,284 +897,6 @@ impl BluezSide {
     }
 }
 
-impl SideTransport for BluezSide {
-    fn start(&mut self, other_connected: bool, volume: i8) -> bool {
-        self.ready_to_receive_audio = false;
-        self.volume = volume;
-        self.state = SideState::WaitingForStream;
-        let payload = asha_sink::side::acp_start_payload(volume, other_connected);
-        self.commands.lock().unwrap().audio_control_write(&payload)
-    }
-
-    fn stop(&mut self) -> bool {
-        self.ready_to_receive_audio = false;
-        self.state = SideState::WaitingForStop;
-        self.commands
-            .lock()
-            .unwrap()
-            .audio_control_write(&asha_sink::side::acp_stop_payload())
-    }
-
-    fn update_other_connected(&mut self, connected: bool) -> bool {
-        self.commands
-            .lock()
-            .unwrap()
-            .audio_control_command(&asha_sink::side::acp_other_connected_payload(connected))
-    }
-
-    fn update_connection_parameters(&mut self, interval: u8) -> bool {
-        // Remember the last interval the aid was told: a CoC
-        // Reconnect re-sends the same notice on the fresh socket.
-        self.interval = u16::from(interval);
-        self.commands
-            .lock()
-            .unwrap()
-            .audio_control_command(&asha_sink::side::acp_parameters_updated_payload(interval))
-    }
-
-    fn set_stream_volume(&mut self, volume: i8) {
-        let volume = volume.min(0);
-        self.volume = volume;
-        self.commands.lock().unwrap().volume_write(volume);
-    }
-
-    fn write_audio_frame(&mut self, packet: &AudioPacket) -> WriteStatus {
-        let Some(sock) = &self.socket else {
-            return WriteStatus::NotReady;
-        };
-        if !self.ready_to_receive_audio {
-            return WriteStatus::NotReady;
-        }
-        let status = sock.send_frame(packet);
-        if status == WriteStatus::Disconnected {
-            if let Some(mut s) = self.socket.take() {
-                s.close();
-            }
-            self.ready_to_receive_audio = false;
-        }
-        status
-    }
-
-    fn poll_writable(&self) -> bool {
-        match &self.socket {
-            Some(s) => s.poll_writable(),
-            None => false,
-        }
-    }
-
-    /// R12: the CoC transport facts off the live socket as ONE
-    /// ATOMIC SNAPSHOT — the connect state the socket itself
-    /// tracked, the negotiated BT_SNDMTU when the kernel reports it,
-    /// and the generation of the exact socket instance those facts
-    /// describe, read together in a single method so a socket
-    /// replacement (`reconnect_coc` swaps `self.socket` AND bumps
-    /// `self.socket_generation` together) can never interleave
-    /// between the fact read and the generation read. The caller
-    /// compares this snapshot's generation against the side's
-    /// VERIFIED generation record — a second "current generation"
-    /// method would either be tautologically equal to this one
-    /// (detecting nothing) or race the swap between two reads.
-    fn coc_facts(&self, frame_bytes: usize) -> Option<asha_sink::side::CocFacts> {
-        let s = self.socket.as_ref()?;
-        Some(asha_sink::side::CocFacts {
-            connected: s.is_connected(),
-            snd_mtu: s.snd_mtu(),
-            frame_bytes,
-            generation: self.socket_generation,
-        })
-    }
-
-    fn state(&self) -> SideState {
-        self.state
-    }
-
-    fn set_state(&mut self, s: SideState) {
-        self.state = s;
-        if s == SideState::Streaming {
-            self.ready_to_receive_audio = true;
-        }
-    }
-
-    fn props(&self) -> &AshaProps {
-        &self.props
-    }
-
-    /// The zombie recovery: the aid answers ACP over GATT but
-    /// Its L2CAP credit engine is dead (it stopped sending LE Credit
-    /// PDUs), so the only fresh credits a host can obtain are a new
-    /// CoC's initial grant in the LE Credit Connection Response.
-    /// Close the dead socket FIRST (the aid's stack ties its audio
-    /// Session to the CoC; the teardown lets its firmware reset the
-    /// Per-socket credit state), then re-run the connect's candidate
-    /// Walk — the original winner first (the live ACL is keyed by it,
-    /// So a hit answers in milliseconds), then the full list the
-    /// Original `connect` built (identity random/public + the fresh
-    /// RPA from the bluez object path, in case the link re-keyed).
-    ///
-    /// Deliberately NOT repeated here: the ReadOnlyProperties / PSM
-    /// Reads (cached in this side) and the raw-HCI arming (the ACL's
-    /// Connection parameters are unchanged mid-session; the PHY force
-    /// Still needs CAP_NET_RAW either way). The ACP
-    /// Parameters-updated notice from the original arming tail IS
-    /// Re-sent — the aid's per-CoC session expects it before it arms
-    /// Its decoder (the 13:50 observation: initial credits
-    /// Flow right after that write).
-    fn reconnect_coc(&mut self) -> bool {
-        let mac = self.mac.clone();
-        if let Some(mut dead) = self.socket.take() {
-            dead.close();
-        }
-        // Pre-Start frames must not burn the fresh initial-credit
-        // Pool (the connect's no-probe lesson): nothing flows until
-        // The caller's fresh ACP Start is accepted.
-        self.ready_to_receive_audio = false;
-
-        let mut candidates: Vec<(String, u16)> = Vec::new();
-        if let Some(last) = &self.coc_addr {
-            candidates.push(last.clone());
-        }
-        // The connection-state-aware ordering for the fallbacks: a
-        // mid-session CoC reconnect runs while the ACL is (usually)
-        // still up — Device1.Connected decides whether the RPA or the
-        // identity pairs lead, exactly like the original connect.
-        let link_state = device_link_state(&self.resolver, &mac, None);
-        let device_connected = link_state.as_ref().is_some_and(|s| s.connected);
-        let identity: Vec<(String, u16)> = vec![
-            (mac.clone(), asha_sink::linux::BDADDR_LE_RANDOM),
-            (mac.clone(), asha_sink::linux::BDADDR_LE_PUBLIC),
-        ];
-        candidates.extend(identity);
-        if let Some(path) = self.resolver.resolve_device_path(&mac) {
-            if let Some(rpa) = rpa_from_device_path(&path) {
-                if !rpa.eq_ignore_ascii_case(&mac) {
-                    candidates.push((rpa, asha_sink::linux::BDADDR_LE_RANDOM));
-                }
-            }
-        }
-        // Dedup (address, type) pairs, keeping the first occurrence —
-        // The original winner stays first even when it repeats in the
-        // Identity list.
-        let mut seen: Vec<(String, u16)> = Vec::new();
-        candidates.retain(|c| {
-            if seen
-                .iter()
-                .any(|s| s.0.eq_ignore_ascii_case(&c.0) && s.1 == c.1)
-            {
-                false
-            } else {
-                seen.push(c.clone());
-                true
-            }
-        });
-
-        let psm = self.psm;
-        // Same pacing contract as the original connect's walk: the
-        // original winner first (a live-ACL hit answers in
-        // milliseconds), a cheap first poll for every candidate, and
-        // the configured pending bound (or the state-aware defaults
-        // when unset — SHORT on a connected device, whose wrong-keyed
-        // candidates can never complete while the aid is not
-        // advertising).
-        let pending_bound_ms: i64 = match self.link.l2cap_pending_bound_ms {
-            n if n > 0 => i64::from(n),
-            _ if device_connected => 750,
-            _ => 2_500,
-        };
-        for (addr, addr_type) in candidates {
-            let kind = if addr_type == asha_sink::linux::BDADDR_LE_RANDOM {
-                "random"
-            } else {
-                "public"
-            };
-            tracing::info!("side {mac}: CoC reconnect candidate {addr} ({kind})");
-            let mut sock = match L2capSocket::connect(&addr, psm, addr_type) {
-                Ok(s) => s,
-                Err(e) => {
-                    tracing::warn!("side {mac}: reconnect candidate {addr}: {e}");
-                    continue;
-                }
-            };
-            // Free first poll; only a genuinely pending socket pays
-            // the bounded slices (identical to the connect walk).
-            let mut outcome = sock.poll_connect_state();
-            if matches!(outcome, Ok(ConnectOutcome::Pending)) {
-                let deadline = std::time::Instant::now()
-                    + std::time::Duration::from_millis(pending_bound_ms.unsigned_abs());
-                loop {
-                    let now = std::time::Instant::now();
-                    if now >= deadline {
-                        break;
-                    }
-                    let remain_ms = (deadline - now).as_millis().clamp(1, 250) as i64;
-                    match sock
-                        .wait_connected(remain_ms.clamp(0, libc::c_int::MAX as i64) as libc::c_int)
-                    {
-                        Ok(true) => {
-                            outcome = Ok(ConnectOutcome::Connected);
-                            break;
-                        }
-                        Ok(false) => {
-                            outcome = sock.poll_connect_state();
-                            if !matches!(outcome, Ok(ConnectOutcome::Pending)) {
-                                break;
-                            }
-                        }
-                        Err(e) => {
-                            outcome = Err(e);
-                            break;
-                        }
-                    }
-                }
-            }
-            match outcome {
-                Ok(ConnectOutcome::Connected) => {
-                    tracing::warn!(
-                        "side {mac}: L2CAP CoC RECONNECTED via {addr} (psm={psm}) — a fresh \
-                         LE Credit Connection Response grants a fresh initial-credit pool \
-                         (the credit-pool recovery)"
-                    );
-                    sock.log_negotiated();
-                    // The arming tail from the original connect: the
-                    // ACP notice the aid expects on its per-CoC
-                    // Session before it arms the decoder.
-                    let _ = self.commands.lock().unwrap().audio_control_command(
-                        &asha_sink::side::acp_parameters_updated_payload(self.interval as u8),
-                    );
-                    self.coc_addr = Some((addr, addr_type));
-                    self.socket = Some(sock);
-                    // R12: a NEW socket means a NEW generation — the
-                    // old socket's CoC facts (the readiness a Start
-                    // gate might have cached) are superseded from
-                    // here on. Without the bump a reconnected side
-                    // would keep reporting the dead socket's
-                    // generation as current.
-                    self.socket_generation = NEXT_SOCKET_GENERATION.fetch_add(1, Ordering::Relaxed);
-                    return true;
-                }
-                Ok(ConnectOutcome::Pending) => {
-                    tracing::warn!(
-                        "side {mac}: reconnect candidate {addr}: no completion within \
-                         {pending_bound_ms} ms"
-                    );
-                }
-                Ok(ConnectOutcome::Failed(e)) => {
-                    tracing::warn!("side {mac}: reconnect candidate {addr}: {e}");
-                }
-                Err(e) => {
-                    tracing::warn!("side {mac}: reconnect candidate {addr}: {e}");
-                }
-            }
-            sock.close();
-        }
-        tracing::warn!(
-            "side {mac}: CoC reconnect failed on every candidate — the aid's link may be \
-             down entirely (the ACP fallback restart still runs, and the full setup retries \
-             on the next disconnect/reconnect)"
-        );
-        false
-    }
-}
-
 /// The bluez device object path encodes the address the device was
 /// Last seen or connected under (`…/dev_4A_BB_CC_DD_EE_01`). For an
 /// RPA device this is the live link's actual address — unlike
@@ -1166,314 +919,4 @@ fn rpa_from_device_path(path: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{order_candidates, rpa_from_device_path, DeviceLinkState, RPA_FRESHNESS_SECS};
-    use crate::bluez::{ManagedObject, ManagedObjects, PropValue};
-    use std::collections::HashMap;
-    use std::time::Duration;
-
-    /// The address type constants the candidates carry.
-    fn types(candidates: &[(String, u16)]) -> Vec<u16> {
-        candidates.iter().map(|(_, t)| *t).collect()
-    }
-
-    #[test]
-    fn a_fresh_rpa_outranks_the_identity_fallbacks() {
-        // R3: the RPA observed 10 s ago is the aid's CURRENT address.
-        let c = order_candidates(
-            "AA:BB:CC:DD:EE:11",
-            Some(("4A:BB:CC:DD:EE:01", Some(Duration::from_secs(10)))),
-            false,
-        );
-        assert_eq!(c[0].0, "4A:BB:CC:DD:EE:01", "the fresh RPA goes first");
-        assert_eq!(c[0].1, asha_sink::linux::BDADDR_LE_RANDOM);
-        // The empirically validated identity pair follows, both types.
-        assert_eq!(c[1].0, "AA:BB:CC:DD:EE:11");
-        assert_eq!(c[1].1, asha_sink::linux::BDADDR_LE_RANDOM);
-        assert_eq!(c[2].0, "AA:BB:CC:DD:EE:11");
-        assert_eq!(c[2].1, asha_sink::linux::BDADDR_LE_PUBLIC);
-        assert_eq!(c.len(), 3);
-    }
-
-    #[test]
-    fn a_stale_rpa_falls_behind_the_identity_fallbacks() {
-        // Observed past the freshness window: never preferred (an
-        // RPA the aid stopped using answers nothing), but kept as the
-        // LAST candidate (the age can be wrong; the identity misses
-        // can be the ones that are stale).
-        let c = order_candidates(
-            "AA:BB:CC:DD:EE:11",
-            Some((
-                "4A:BB:CC:DD:EE:01",
-                Some(Duration::from_secs(RPA_FRESHNESS_SECS + 1)),
-            )),
-            false,
-        );
-        assert_eq!(c[0].0, "AA:BB:CC:DD:EE:11", "identity-random first");
-        assert_eq!(c[0].1, asha_sink::linux::BDADDR_LE_RANDOM);
-        assert_eq!(c[1].1, asha_sink::linux::BDADDR_LE_PUBLIC);
-        assert_eq!(
-            c[2].0, "4A:BB:CC:DD:EE:01",
-            "the stale RPA last, not dropped"
-        );
-        assert_eq!(c[2].1, asha_sink::linux::BDADDR_LE_RANDOM);
-        assert_eq!(c.len(), 3);
-    }
-
-    #[test]
-    fn an_unknown_age_is_the_conservative_not_fresh() {
-        // No observation time (a cache from before the tracking, or a
-        // path that never aged): treat as stale — the pre-R3
-        // identity-first order holds exactly as the field runs
-        // validated it.
-        let c = order_candidates(
-            "AA:BB:CC:DD:EE:11",
-            Some(("4A:BB:CC:DD:EE:01", None)),
-            false,
-        );
-        assert_eq!(c[0].0, "AA:BB:CC:DD:EE:11");
-        assert_eq!(c.last().unwrap().0, "4A:BB:CC:DD:EE:01");
-    }
-
-    #[test]
-    fn no_object_path_rpa_leaves_exactly_the_identity_pair() {
-        let c = order_candidates("AA:BB:CC:DD:EE:11", None, false);
-        assert_eq!(c.len(), 2);
-        assert_eq!(
-            types(&c),
-            vec![
-                asha_sink::linux::BDADDR_LE_RANDOM,
-                asha_sink::linux::BDADDR_LE_PUBLIC,
-            ]
-        );
-    }
-
-    #[test]
-    fn an_rpa_equal_to_the_identity_is_not_duplicated() {
-        // The object path can encode the identity itself (a bonded
-        // aid whose path uses the identity address): no duplicate
-        // candidates.
-        let c = order_candidates(
-            "AA:BB:CC:DD:EE:11",
-            Some(("aa:bb:cc:dd:ee:11", Some(Duration::from_secs(1)))),
-            false,
-        );
-        assert_eq!(c.len(), 2, "no duplicate of the identity");
-        assert!(c
-            .iter()
-            .all(|(a, _)| a.eq_ignore_ascii_case("AA:BB:CC:DD:EE:11")));
-    }
-
-    #[test]
-    fn the_freshness_boundary_is_inclusive() {
-        // Exactly at the window: still fresh (a rotating aid observed
-        // within the window is current; the boundary belongs to
-        // fresh — the conservative reading is on the STALE side of
-        // the comparison only).
-        let c = order_candidates(
-            "AA:BB:CC:DD:EE:11",
-            Some((
-                "4A:BB:CC:DD:EE:01",
-                Some(Duration::from_secs(RPA_FRESHNESS_SECS)),
-            )),
-            false,
-        );
-        assert_eq!(c[0].0, "4A:BB:CC:DD:EE:01");
-    }
-
-    #[test]
-    fn extracts_the_rpa_from_a_bluez_device_path() {
-        // The 21:38 run: identity AA:BB:CC:DD:EE:11, live link keyed
-        // By the RPA 4A:BB:CC:DD:EE:01 (0x5C & 0xC0 == 0x40 ⇒ RPA).
-        assert_eq!(
-            rpa_from_device_path("/org/bluez/hci0/dev_4A_BB_CC_DD_EE_01"),
-            Some("4A:BB:CC:DD:EE:01".to_owned())
-        );
-        // Lowercase paths (bluez normalizes to uppercase, but be kind).
-        assert_eq!(
-            rpa_from_device_path("/org/bluez/hci0/dev_4a_bb_cc_dd_ee_01"),
-            Some("4A:BB:CC:DD:EE:01".to_owned())
-        );
-    }
-
-    // ---- The connection-state-aware candidate selection (the 22:42
-    // ---- run's fix): Device1.Connected decides the RPA's rank.
-
-    #[test]
-    fn connected_device_identity_pairs_outrank_even_a_fresh_rpa() {
-        // THE 22:42 failure: connected aid, fresh (0 s) object-path
-        // RPA. The old order burned the full 2500 ms on the RPA
-        // before the identity-random candidate that connects in
-        // milliseconds. The kernel re-keys the hcon to the IRK
-        // identity (le_conn_complete_evt), so the identity pair is
-        // the live link's key and the RPA is the advertisement
-        // spelling — it moves BEHIND both identity pairs.
-        let c = order_candidates(
-            "AA:BB:CC:DD:EE:11",
-            Some(("4A:BB:CC:DD:EE:01", Some(Duration::from_secs(0)))),
-            true,
-        );
-        assert_eq!(c[0].0, "AA:BB:CC:DD:EE:11", "identity-random first");
-        assert_eq!(c[0].1, asha_sink::linux::BDADDR_LE_RANDOM);
-        assert_eq!(c[1].0, "AA:BB:CC:DD:EE:11");
-        assert_eq!(c[1].1, asha_sink::linux::BDADDR_LE_PUBLIC);
-        assert_eq!(
-            c[2].0, "4A:BB:CC:DD:EE:01",
-            "the RPA stays LAST on a connected device — never dropped"
-        );
-        assert_eq!(c[2].1, asha_sink::linux::BDADDR_LE_RANDOM);
-        assert_eq!(c.len(), 3);
-    }
-
-    #[test]
-    fn connected_device_with_no_rpa_keeps_the_identity_order() {
-        // A connected device whose object path encodes the identity:
-        // exactly the identity pair, in the empirically winning
-        // order (random, then public) — unchanged from before.
-        let c = order_candidates("AA:BB:CC:DD:EE:11", None, true);
-        assert_eq!(c.len(), 2);
-        assert_eq!(types(&c)[0], asha_sink::linux::BDADDR_LE_RANDOM);
-        assert_eq!(types(&c)[1], asha_sink::linux::BDADDR_LE_PUBLIC);
-    }
-
-    #[test]
-    fn disconnected_device_keeps_the_fresh_rpa_first() {
-        // NOT connected: the aid is advertising and rotating; the
-        // fresh RPA is what it answers to on air — the pre-R13
-        // empirically validated order is preserved for the dialing
-        // case (normal candidate discovery).
-        let c = order_candidates(
-            "AA:BB:CC:DD:EE:11",
-            Some(("4A:BB:CC:DD:EE:01", Some(Duration::from_secs(10)))),
-            false,
-        );
-        assert_eq!(c[0].0, "4A:BB:CC:DD:EE:01", "fresh RPA first");
-        assert_eq!(c[1].0, "AA:BB:CC:DD:EE:11");
-        assert_eq!(c[2].0, "AA:BB:CC:DD:EE:11");
-        assert_eq!(c.len(), 3);
-    }
-
-    #[test]
-    fn connected_device_stale_age_rpa_also_lands_last() {
-        // Both "stale by age" and "stale because connected" collapse
-        // to the same place: behind the identities, still present.
-        let c = order_candidates(
-            "AA:BB:CC:DD:EE:11",
-            Some((
-                "4A:BB:CC:DD:EE:01",
-                Some(Duration::from_secs(RPA_FRESHNESS_SECS + 1)),
-            )),
-            true,
-        );
-        assert_eq!(c[0].0, "AA:BB:CC:DD:EE:11");
-        assert_eq!(c.last().unwrap().0, "4A:BB:CC:DD:EE:01");
-        assert_eq!(c.len(), 3);
-    }
-
-    #[test]
-    fn connected_device_unknown_rpa_age_lands_last() {
-        // Unknown age + connected: same conservative placement.
-        let c = order_candidates("AA:BB:CC:DD:EE:11", Some(("4A:BB:CC:DD:EE:01", None)), true);
-        assert_eq!(c[0].0, "AA:BB:CC:DD:EE:11");
-        assert_eq!(c.last().unwrap().0, "4A:BB:CC:DD:EE:01");
-    }
-
-    #[test]
-    fn no_spelling_is_assumed_universally_correct() {
-        // Both address spellings (random AND public) are present in
-        // EVERY list, connected or not: the ordering prefers, it
-        // never eliminates — the RPA-wins-on-a-connected-link case
-        // keeps a bounded-cost retry.
-        for connected in [false, true] {
-            let c = order_candidates(
-                "AA:BB:CC:DD:EE:11",
-                Some(("4A:BB:CC:DD:EE:01", Some(Duration::from_secs(0)))),
-                connected,
-            );
-            assert_eq!(c.len(), 3, "connected={connected}");
-            assert!(types(&c).contains(&asha_sink::linux::BDADDR_LE_RANDOM));
-            assert!(types(&c).contains(&asha_sink::linux::BDADDR_LE_PUBLIC));
-            assert!(
-                c.iter()
-                    .any(|(a, _)| a.eq_ignore_ascii_case("4A:BB:CC:DD:EE:01")),
-                "the RPA candidate is never dropped (connected={connected})"
-            );
-        }
-    }
-
-    /// A ManagedObjects map with one Device1 carrying the given
-    /// Connected / AddressType properties at the given path.
-    fn device_objects(path: &str, connected: bool, address_type: Option<&str>) -> ManagedObjects {
-        let mut dev = ManagedObject::default();
-        let mut props: HashMap<String, PropValue> = HashMap::new();
-        props.insert("Connected".into(), PropValue::Bool(connected));
-        if let Some(t) = address_type {
-            props.insert("AddressType".into(), PropValue::Str(t.into()));
-        }
-        dev.interfaces.insert("org.bluez.Device1".into(), props);
-        let mut map = HashMap::new();
-        map.insert(path.to_string(), dev);
-        ManagedObjects(map)
-    }
-
-    #[test]
-    fn link_state_reader_parses_connected_and_address_type() {
-        // The DeviceLinkState reader: Connected and AddressType out
-        // of the Device1 interface at the resolved path.
-        let state = DeviceLinkState {
-            connected: true,
-            address_type: Some("random".into()),
-        };
-        assert!(state.connected);
-        assert_eq!(state.address_type.as_deref(), Some("random"));
-        // ...and the property-map shape the reader walks is exactly
-        // what ManagedObjects serves (shape sanity for the mock
-        // below).
-        let objects = device_objects(
-            "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_11",
-            true,
-            Some("random"),
-        );
-        let dev = objects
-            .0
-            .get("/org/bluez/hci0/dev_AA_BB_CC_DD_EE_11")
-            .unwrap()
-            .interfaces
-            .get("org.bluez.Device1")
-            .unwrap();
-        assert_eq!(
-            dev.get("Connected").and_then(PropValue::as_bool),
-            Some(true)
-        );
-        assert_eq!(
-            dev.get("AddressType").and_then(PropValue::as_str),
-            Some("random")
-        );
-    }
-
-    #[test]
-    fn an_unreadable_link_state_is_conservatively_disconnected() {
-        // A path the ManagedObjects map does not carry (or a bus
-        // error) must read as None — never panic, never block the
-        // walk; the caller treats None as disconnected.
-        let objects = device_objects("/org/bluez/hci0/dev_11_22_33_44_55_66", false, None);
-        assert!(!objects
-            .0
-            .contains_key("/org/bluez/hci0/dev_AA_BB_CC_DD_EE_11"));
-    }
-
-    #[test]
-    fn rejects_paths_that_are_not_device_addresses() {
-        assert_eq!(rpa_from_device_path("/org/bluez/hci0"), None);
-        // Too few groups.
-        assert_eq!(rpa_from_device_path("/org/bluez/hci0/dev_4A_BB"), None);
-        // Non-hex bytes.
-        assert_eq!(
-            rpa_from_device_path("/org/bluez/hci0/dev_4A_BB_B0_21_F6_ZZ"),
-            None
-        );
-        // The adapter path has no dev_ segment: rsplit returns the
-        // Whole string, which must fail the six-hex-pairs parse.
-        assert_eq!(rpa_from_device_path("/org/bluez/hci0"), None);
-    }
-}
+mod tests;

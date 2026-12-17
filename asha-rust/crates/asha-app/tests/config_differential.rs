@@ -224,3 +224,62 @@ fn a_configured_zero_silence_hold_is_not_masked_by_the_default() {
         "an absent key resolves to the registry default 30.0"
     );
 }
+
+#[test]
+fn shipped_full_example_has_no_file_or_spelling_warnings() {
+    let file = fixture();
+    let (errors, warnings) = asha_config::validator::file_diagnostics(&file);
+    assert!(errors.is_empty(), "errors: {errors:?}");
+    assert!(warnings.is_empty(), "warnings: {warnings:?}");
+    let loader = ConfigLoader::new(Some(HashMap::new()), None, Some(file), None).unwrap();
+    assert!(
+        loader.spelling_conflicts().is_empty(),
+        "{:?}",
+        loader.spelling_conflicts()
+    );
+    let resolver = ConfigResolver::new(loader);
+    assert!(asha_config::validator::validate(&resolver).is_empty());
+}
+
+#[test]
+fn minimal_example_uses_canonical_nested_device_keys_and_validates() {
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../config.minimal.example.json");
+    let raw = std::fs::read_to_string(&path).expect("minimal example exists");
+    let doc: Value = serde_json::from_str(&raw).expect("valid JSON");
+    let file = doc.as_object().unwrap().clone();
+    let (errors, warnings) = asha_config::validator::file_diagnostics(&file);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let loader = ConfigLoader::new(Some(HashMap::new()), None, Some(file), None).unwrap();
+    let resolver = ConfigResolver::new(loader);
+    assert!(asha_config::validator::validate(&resolver).is_empty());
+    assert_eq!(
+        doc["APP"]["SESSION"]["DEVICES"]["PRIMARY_DEVICES"],
+        serde_json::json!(["My left hearing aid"])
+    );
+    assert_eq!(
+        resolver
+            .get(
+                "APP.PRIMARY_DEVICES",
+                asha_config::TypeHint::List,
+                None,
+                None,
+                None
+            )
+            .as_array()
+            .unwrap(),
+        &vec![Value::from("My left hearing aid")]
+    );
+    // Compatibility alias reads still resolve the canonical nested values.
+    assert_eq!(
+        resolver.get(
+            "BLUETOOTH.DBUS.USE_DBUS",
+            asha_config::TypeHint::Bool,
+            None,
+            None,
+            None
+        ),
+        json!(true)
+    );
+}

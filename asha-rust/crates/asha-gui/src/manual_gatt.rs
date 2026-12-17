@@ -19,6 +19,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use asha_core::events::{Event, GattOperation, RequestId};
+use asha_core::poison::PoisonPolicy;
 use asha_core::EventBus;
 
 use crate::services::{ConnectedDevice, DeviceSource, GattReadiness, GattWriter};
@@ -40,22 +41,26 @@ struct Cancel {
 
 impl Cancel {
     fn set(&self) {
-        *self.flag.lock().unwrap() = true;
+        *self.flag.lock_recover() = true;
         self.cv.notify_all();
     }
     fn is_set(&self) -> bool {
-        *self.flag.lock().unwrap()
+        *self.flag.lock_recover()
     }
     /// `Event.wait(timeout)`: true when set (before or during the wait).
     fn wait(&self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
-        let mut flag = self.flag.lock().unwrap();
+        let mut flag = self.flag.lock_recover();
         while !*flag {
             let now = Instant::now();
             if now >= deadline {
                 return false;
             }
-            flag = self.cv.wait_timeout(flag, deadline - now).unwrap().0;
+            flag = self
+                .cv
+                .wait_timeout(flag, deadline - now)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
         }
         true
     }
@@ -147,14 +152,21 @@ impl ManualGattController {
         events: Arc<EventBus>,
     ) -> Self {
         let (tx, rx) = channel::<Job>();
-        let worker = std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("gtk-gatt".to_owned())
             .spawn(move || {
                 for job in rx {
                     job();
                 }
-            })
-            .expect("spawn gtk-gatt worker");
+            });
+        let worker = match spawned {
+            Ok(worker) => Some(worker),
+            Err(e) => {
+                tracing::error!("[MANUAL-GATT] could not spawn worker thread: {e}");
+                None
+            }
+        };
+        let tx = if worker.is_some() { Some(tx) } else { None };
         Self {
             settings,
             texts,
@@ -166,8 +178,8 @@ impl ManualGattController {
                 accepting: false, // open only after the Bluetooth startup barrier
                 closed: false,
             })),
-            tx: Mutex::new(Some(tx)),
-            worker: Mutex::new(Some(worker)),
+            tx: Mutex::new(tx),
+            worker: Mutex::new(worker),
         }
     }
 
@@ -177,7 +189,7 @@ impl ManualGattController {
 
     pub fn start(&self) {
         {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.lock_recover();
             if !state.closed {
                 state.accepting = true;
             }
@@ -188,7 +200,7 @@ impl ManualGattController {
     /// Cancel unsent work and drain the current call before backend teardown.
     pub fn pause(&self) {
         {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.lock_recover();
             state.accepting = false;
             if let Some(pending) = &state.pending {
                 pending.set();
@@ -203,9 +215,9 @@ impl ManualGattController {
 
     pub fn shutdown(&self) {
         self.pause();
-        self.state.lock().unwrap().closed = true;
-        self.tx.lock().unwrap().take();
-        if let Some(worker) = self.worker.lock().unwrap().take() {
+        self.state.lock_recover().closed = true;
+        self.tx.lock_recover().take();
+        if let Some(worker) = self.worker.lock_recover().take() {
             let _ = worker.join();
         }
     }
@@ -214,7 +226,7 @@ impl ManualGattController {
     pub fn barrier(&self) {
         let (done_tx, done_rx) = channel::<()>();
         let sent = {
-            let tx = self.tx.lock().unwrap();
+            let tx = self.tx.lock_recover();
             tx.as_ref()
                 .map(|tx| {
                     tx.send(Box::new(move || {
@@ -233,7 +245,7 @@ impl ManualGattController {
     pub fn readiness(&self) -> GattReadiness {
         let texts = &self.texts;
         {
-            let state = self.state.lock().unwrap();
+            let state = self.state.lock_recover();
             if state.closed || !state.accepting {
                 return GattReadiness {
                     text: texts.busy_text.clone(),
@@ -349,7 +361,7 @@ impl ManualGattController {
             return false;
         }
         let job = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.lock_recover();
             if state.closed || !state.accepting {
                 None
             } else {
@@ -381,8 +393,7 @@ impl ManualGattController {
         let boxed: Job = Box::new(move || run.run(snapshot, volume, request_id, &cancel));
         let sent = self
             .tx
-            .lock()
-            .unwrap()
+            .lock_recover()
             .as_ref()
             .map(|tx| tx.send(boxed).is_ok())
             .unwrap_or(false);
@@ -515,7 +526,9 @@ impl Run {
                     );
                     return;
                 }
-                let idx = results.iter().position(|(m, _)| *m == device.mac).unwrap();
+                let Some(idx) = results.iter().position(|(m, _)| *m == device.mac) else {
+                    continue;
+                };
                 if !self.devices.connected().iter().any(|d| d.mac == device.mac) {
                     let detail = format!("{}: {}", texts.disconnected_status, device.mac);
                     results[idx].1.ok = false;

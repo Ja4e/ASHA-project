@@ -28,12 +28,16 @@
 //!   --test hw_volume_pipewire -- --test-threads=1
 #![cfg(feature = "pipewire")]
 
-use std::process::{Child, Command, Stdio};
+#[path = "common/live_env.rs"]
+mod live_env;
+
+use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use asha_audio::pw::NativeBackend;
 use asha_audio::pw_bridge::{volume_mapping, PropsObservation, VolumeBridge, VolumeBridgeDeps};
+use live_env::{ChildGuard, LiveEnv};
 
 fn have(binary: &str) -> bool {
     Command::new("which")
@@ -49,7 +53,7 @@ fn have(binary: &str) -> bool {
 /// required) — the test reports NOT RUN.
 struct LiveGraph {
     _dir: tempfile::TempDir,
-    children: Vec<Child>,
+    children: Vec<ChildGuard>,
     /// The PIPEWIRE_REMOTE value for clients of this graph.
     remote: String,
     /// The private XDG_RUNTIME_DIR (the socket's directory).
@@ -58,9 +62,8 @@ struct LiveGraph {
 
 impl Drop for LiveGraph {
     fn drop(&mut self) {
-        for c in self.children.iter_mut() {
-            let _ = c.kill();
-            let _ = c.wait();
+        for c in self.children.iter_mut().rev() {
+            c.terminate();
         }
     }
 }
@@ -158,8 +161,10 @@ fn start_graph() -> Option<LiveGraph> {
         let log = root.join(format!("{}.stderr", prog));
         let err = std::fs::File::create(&log).unwrap_or_else(|e| panic!("open {log:?}: {e}"));
         cmd.stdout(Stdio::null()).stderr(Stdio::from(err));
-        cmd.spawn()
-            .unwrap_or_else(|e| panic!("spawn {prog}: {e} (stderr log: {log:?})"))
+        ChildGuard::new(
+            cmd.spawn()
+                .unwrap_or_else(|e| panic!("spawn {prog}: {e} (stderr log: {log:?})")),
+        )
     };
     let mut children = vec![spawn("pipewire", &[]), spawn("wireplumber", &[])];
     let _ = &mut children;
@@ -196,30 +201,36 @@ fn start_graph() -> Option<LiveGraph> {
 /// set for the backend's LIFETIME (its loop thread resolves the socket
 /// lazily), so the test sets it once before the first connect and
 /// leaves it (the test process exits with the graph).
-fn connect(graph: &LiveGraph) -> NativeBackend {
+fn connect(graph: &LiveGraph, env: &mut LiveEnv) -> NativeBackend {
     // The SAME environment the daemons run under: a validated
     // sysroot when configured, else the system stack's own paths
     // (the client resolves SPA plugins and client.conf from the
     // system installation).
     let sysroot = resolve_env();
-    std::env::set_var("PIPEWIRE_REMOTE", &graph.remote);
+    env.set("PIPEWIRE_REMOTE", graph.remote.as_str());
     // The client resolves the socket as $XDG_RUNTIME_DIR/$PIPEWIRE_
     // REMOTE: the test process must look into the private graph's
     // runtime dir, not the ambient one.
-    std::env::set_var("XDG_RUNTIME_DIR", &graph.run_dir);
+    env.set("XDG_RUNTIME_DIR", graph.run_dir.as_os_str());
     if let Some(sr) = sysroot {
-        std::env::set_var(
+        env.set(
             "SPA_PLUGIN_DIR",
-            sr.join("usr/lib/x86_64-linux-gnu/spa-0.2"),
+            sr.join("usr/lib/x86_64-linux-gnu/spa-0.2").as_os_str(),
         );
-        std::env::set_var("PIPEWIRE_CONFIG_DIR", sr.join("usr/share/pipewire"));
+        env.set(
+            "PIPEWIRE_CONFIG_DIR",
+            sr.join("usr/share/pipewire").as_os_str(),
+        );
         // The context loads its protocol modules from here — without it
         // pw_context_new fails with a bare "Creation failed".
-        std::env::set_var(
+        env.set(
             "PIPEWIRE_MODULE_DIR",
-            sr.join("usr/lib/x86_64-linux-gnu/pipewire-0.3"),
+            sr.join("usr/lib/x86_64-linux-gnu/pipewire-0.3").as_os_str(),
         );
-        std::env::set_var("LD_LIBRARY_PATH", sr.join("usr/lib/x86_64-linux-gnu"));
+        env.set(
+            "LD_LIBRARY_PATH",
+            sr.join("usr/lib/x86_64-linux-gnu").as_os_str(),
+        );
     }
     NativeBackend::connect().expect("backend connect")
 }
@@ -245,9 +256,10 @@ impl VolumeBridgeDeps for TestDeps {
 
 #[test]
 fn hardware_volume_bridge_live_pipewire() {
+    let mut env = LiveEnv::new();
     let Some(graph) = start_graph() else { return };
-    let bridge_backend = connect(&graph);
-    let mut witness = connect(&graph);
+    let bridge_backend = connect(&graph, &mut env);
+    let mut witness = connect(&graph, &mut env);
 
     // A foreign sink node for the bridge to watch: created by the
     // WITNESS backend through the same node-creation path the app's

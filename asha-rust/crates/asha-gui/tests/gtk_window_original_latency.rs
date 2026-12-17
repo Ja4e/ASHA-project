@@ -144,6 +144,7 @@ fn original_window_with_latency_block_maps_and_reopens() {
         combiner: None,
         volume_throttle_ms: 500,
         session: None,
+        setup: None,
     });
 
     assert!(

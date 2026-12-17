@@ -8,29 +8,77 @@ explicitly.
 ## Starting the application
 
 ```bash
-asha-manager --config ~/.config/asha_manager/config.json --use-dbus
+asha-manager --gtk-ui --use-dbus
 ```
 
-Startup order: load and validate the config (all problems reported at
-once, before any Bluetooth or audio change) → acquire the single
-instance run lock → start the BlueZ D-Bus manager (discovery,
+On first launch there is no config file yet: ASHA Manager creates a
+minimal valid config at `~/.config/asha_manager/config.json` (private
+parent directories `0700`, config file `0600`, atomic non-overwriting
+creation). Existing or malformed files are never replaced; malformed
+files still produce a `Config error:` and exit with the config-error
+code. Startup diagnostics state the checked path, whether a default was
+generated, the next action, and the GTK setup command
+(`asha-manager --gtk-ui`).
+
+Startup order: load/validate or generate the config (all problems
+reported at once, before any Bluetooth or audio change) → acquire the
+single instance run lock → start the BlueZ D-Bus manager (discovery,
 agent, advertisement monitor, GATT profile) → decide about the GUI.
 
 If another instance is already running you get
 `Another instance is already running.` — see
 [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 
+## First-run GUI setup
+
+With no configured devices the GTK window opens a setup view in the
+same process and backend:
+
+- It explains what is being searched for: Bluetooth LE hearing aids
+  advertising the ASHA service (UUID FDF0) or exposing the five ASHA
+  GATT characteristics. Non-ASHA Bluetooth devices are ignored.
+- **Start Discovery / Stop Discovery / Retry Discovery** control the
+  manager's single event-driven discovery session. Candidate rows show
+  the display name (falling back to the Bluetooth address for unnamed
+  devices), the address, verification state (ASHA advertisement is
+  marked unverified; GATT-verified is marked verified), RSSI/battery
+  when available, and a role selector: Left (primary), Right
+  (secondary), or Monaural (single aid).
+- If nothing appears, the view explains what to check (hearing aids in
+  pairing mode, powered adapter, proximity) and offers **Diagnostics**
+  (the same read-only report as `--diagnose`).
+- **Review and continue** opens an explicit confirmation panel naming
+  the selected aids/roles. Nothing is paired or saved before **Confirm
+  and pair** is pressed. Confirmation pairs each selected aid through
+  the shared bounded manual-pairing workflow (one attempt per address,
+  fail-closed on unknown outcome, actual-connected confirmation; no
+  separate pairing mechanism), saves the selected identities to the
+  canonical nested `APP.SESSION.DEVICES.PRIMARY_DEVICES` /
+  `SECONDARY_DEVICES` keys, updates the live coordinator filters, and
+  transitions to the normal management grid in the same window.
+
+`--manual-pairing` uses the same workflow for configured-device
+connection dispatch: one bounded Pair/Connect submission per address
+per session, with the same fail-closed and actual-connected checks.
+
 ## Device discovery and connection
 
 1. BlueZ reports discovered devices; the manager matches the
-   **advertised names** against `APP.PRIMARY_DEVICES` and
-   `APP.SECONDARY_DEVICES` (substring semantics).
+   **advertised names** (case-sensitive substring) or exact MAC
+   addresses against the configured device lists
+   (`APP.SESSION.DEVICES.PRIMARY_DEVICES` /
+   `SECONDARY_DEVICES`, with legacy `APP.PRIMARY_DEVICES` /
+   `APP.SECONDARY_DEVICES` accepted as aliases).
 2. A matched device is classified primary or secondary, tracked, and
    connected when it becomes **ready** (connected + services resolved)
    — one connection decision per readiness edge.
-3. With `BT.PAIR_BEFORE_CONNECT` (the default), pairing happens
-   behind a fail-closed gate: unknown pairing state never leads to a
-   connect; the device is paired first and only then connected.
+3. With `BT.PAIR_BEFORE_CONNECT` (default false) pairing happens behind
+   a fail-closed gate when enabled; with `--manual-pairing` /
+   `APP.MANUAL_PAIRING` the shared manual workflow owns the pairing
+   decision instead, preserving one attempt per MAC and fail-closed
+   unknown handling. ASHA identity verification remains the GATT
+   `ReadOnlyProperties` read at readiness; an advertisement is never
+   treated as a verified identity.
 4. After the first successful connect, GATT volume is applied (the
    volume trigger byte protocol) and the ASHA sink process starts.
 
@@ -45,14 +93,25 @@ permanently remove it and suppress rediscovery until restart.
 
 - The GTK4 window starts with the application when `GTK.ENABLED` is on
   and a display is available. `--no-gtk-ui` runs fully headless.
-- The window offers per-side **latency Apply/Reset** and **manual GATT
-  volume**; Apply/Reset are the one setting group applied live.
-- **Closing the window does not stop the backend.** The audio session
-  keeps running.
-- **Reopening:** start a second `asha-manager` invocation, or send
-  `SIGUSR2` to the running process. Simultaneous reopen requests are
-  handled: both invocations exit 0, the window opens once, nothing
+- With no configured aids the window opens the first-run setup view;
+  configured sessions open the normal management grid (per-side
+  **latency Apply/Reset** and **manual GATT volume**; Apply/Reset are
+  the one setting group applied live). Both use the same window and
+  backend.
+- **Closing the window (window manager close) keeps the background
+  session running.** The window is destroyed; discovery/connection and
+  audio continue. **Reopening:** start a second `asha-manager`
+  invocation (or send the configured reopen signal, `SIGUSR1` by
+  default via `LOCK.GUI_REOPEN_SIGNAL`). Simultaneous reopen requests
+  are handled: both invocations exit 0, the window opens once, nothing
   crashes.
+- **Explicit Quit is orderly full shutdown:** the window/setup page
+  provides **Quit ASHA Manager**; `SIGTERM`/`SIGINT` take the same
+  path. Shutdown stops discovery and worker threads, releases the
+  BlueZ/D-Bus registrations (agent, advertisement, GATT profile,
+  advertisement monitor), stops or detaches the sink per
+  `ASHA.PERSIST_ON_EXIT`, joins the GUI thread, and releases the
+  single-instance lock.
 - A shutdown arriving while the window is reopening still exits
   cleanly with no orphan window.
 

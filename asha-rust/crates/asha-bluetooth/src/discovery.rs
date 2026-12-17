@@ -26,6 +26,7 @@
 //! * BlueZ keeps this client's session across adapter power-off, so an
 //!   unready adapter keeps a pending release (`needs_release`).
 
+use asha_core::poison::PoisonPolicy;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -41,20 +42,12 @@ use crate::settings::DbusSettings;
 /// settings instead.
 pub const DEFAULT_ADAPTER_PATH: &str = "/org/bluez/hci0";
 
-/// `adapter_ready(properties)`: Powered AND PowerState == "on"
-/// (PowerState optional on older BlueZ; unknown/unreadable is not
-/// ready — never a bare Powered check).
+/// `adapter_ready(properties)`: Powered AND settled PowerState.
+/// `Powered` is authoritative; `PowerState` is optional on older BlueZ
+/// (missing means settled-on). Unknown/unreadable is not ready — never
+/// a bare Powered check for a transitional state.
 pub fn adapter_ready(properties: &std::collections::HashMap<String, OwnedValue>) -> bool {
-    let powered = properties
-        .get("Powered")
-        .and_then(|v| v.downcast_ref::<bool>().ok())
-        .unwrap_or(false);
-    let power_state = properties
-        .get("PowerState")
-        .and_then(|v| v.downcast_ref::<String>().ok())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_else(|| "on".to_owned());
-    powered && power_state == "on"
+    crate::adapter_power::adapter_ready_from_props(properties)
 }
 
 /// Reads an adapter's properties through `Properties.GetAll` (the
@@ -297,7 +290,7 @@ impl DiscoverySession {
     }
 
     fn note(&self, text: &str) {
-        let mut last = self.last_note.lock().unwrap();
+        let mut last = self.last_note.lock_recover();
         if *last != text {
             tracing::info!("[BT-DISCOVERY] {text}");
             *last = text.to_owned();
@@ -308,7 +301,7 @@ impl DiscoverySession {
     /// blocking call). With `release`, keeps a pending release because
     /// BlueZ keeps this client's session alive across invalidation.
     pub fn invalidate(&self, release: bool) {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.lock_recover();
         s.needs_release = (s.needs_release || s.owned) && release;
         s.owned = false;
         drop(s);
@@ -326,17 +319,25 @@ impl DiscoverySession {
 
     /// The scanner wants discovery (`request`): wanted + one ensure.
     pub fn request(&self) -> bool {
-        self.state.lock().unwrap().wanted = true;
+        self.state.lock_recover().wanted = true;
         self.ensure()
+    }
+
+    /// Record discovery intent WITHOUT dispatching any D-Bus call.
+    /// Used while the adapter is not READY: the scanner's restoration
+    /// path will `ensure()` (and release any pending session first)
+    /// once the authoritative state returns to READY.
+    pub fn set_wanted(&self, wanted: bool) {
+        self.state.lock_recover().wanted = wanted;
     }
 
     /// The scanner poll entry (`ensure`): drive the session toward
     /// ownership if still wanted and the adapter is ready. Serialized
     /// against `stop` (one session driver at a time).
     pub fn ensure(&self) -> bool {
-        let _op = self.op_lock.lock().unwrap();
+        let _op = self.op_lock.lock_recover();
         {
-            let s = self.state.lock().unwrap();
+            let s = self.state.lock_recover();
             if !s.wanted {
                 return false;
             }
@@ -345,9 +346,12 @@ impl DiscoverySession {
         let props = match self.transport.read_properties() {
             Ok(p) => p,
             Err(e) => {
-                // The adapter (or BlueZ) is unreadable: no state change
-                // beyond invalidation; retried on the next poll.
-                self.invalidate(false);
+                // The adapter (or BlueZ) is unreadable: ownership is
+                // invalid, but keep the pending release — BlueZ keeps
+                // this client's session across adapter power-off, and
+                // the next READY poll must release it before restarting
+                // discovery.
+                self.invalidate(true);
                 self.note(&format!(
                     "discovery unavailable; will retry on next scanner poll: {e}"
                 ));
@@ -374,7 +378,7 @@ impl DiscoverySession {
             .and_then(|v| v.downcast_ref::<bool>().ok())
             .unwrap_or(false);
         let release = {
-            let mut s = self.state.lock().unwrap();
+            let mut s = self.state.lock_recover();
             if !s.wanted || generation != self.generation.load(Ordering::Relaxed) {
                 return false;
             }
@@ -406,7 +410,7 @@ impl DiscoverySession {
                 // Our session is still registered in BlueZ although we
                 // no longer track it: release and start again next
                 // poll.
-                let mut s = self.state.lock().unwrap();
+                let mut s = self.state.lock_recover();
                 s.owned = false;
                 s.needs_release = true;
                 drop(s);
@@ -426,7 +430,7 @@ impl DiscoverySession {
             return false;
         }
         let abandoned = {
-            let mut s = self.state.lock().unwrap();
+            let mut s = self.state.lock_recover();
             let abandoned = !s.wanted || generation != self.generation.load(Ordering::Relaxed);
             if !abandoned {
                 s.owned = true;
@@ -448,9 +452,9 @@ impl DiscoverySession {
     /// session we own or still need to release. Serialized against
     /// `ensure`.
     pub fn stop(&self) {
-        let _op = self.op_lock.lock().unwrap();
+        let _op = self.op_lock.lock_recover();
         let owned = {
-            let mut s = self.state.lock().unwrap();
+            let mut s = self.state.lock_recover();
             let owned = s.owned || s.needs_release;
             s.wanted = false;
             s.owned = false;
@@ -468,10 +472,10 @@ impl DiscoverySession {
 
     /// Whether this client currently owns the session.
     pub fn owned(&self) -> bool {
-        self.state.lock().unwrap().owned
+        self.state.lock_recover().owned
     }
 
     pub fn wanted(&self) -> bool {
-        self.state.lock().unwrap().wanted
+        self.state.lock_recover().wanted
     }
 }

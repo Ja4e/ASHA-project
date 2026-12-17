@@ -227,18 +227,11 @@ impl MockSink {
     }
 }
 
-fn temp_dir(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "p121_rec_{}_{}_{}",
-        tag,
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn temp_dir(tag: &str) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("p121_rec_{tag}_"))
+        .tempdir()
+        .unwrap()
 }
 
 /// A resolver built from a JSON config: the retry knobs are
@@ -246,7 +239,7 @@ fn temp_dir(tag: &str) -> std::path::PathBuf {
 fn resolver_with(json: serde_json::Value) -> asha_config::resolver::ConfigResolver {
     use std::collections::HashMap;
     let dir = temp_dir("cfg");
-    let file = dir.join("config.json");
+    let file = dir.path().join("config.json");
     std::fs::write(&file, serde_json::to_string(&json).unwrap()).unwrap();
     let mut cli = HashMap::new();
     cli.insert(
@@ -319,7 +312,7 @@ fn wait_until(deadline_ms: u64, check: impl Fn() -> bool) -> bool {
 #[test]
 fn recovery_sequence_hold_stop_start_release() {
     let dir = temp_dir("seq");
-    let sink = MockSink::start(&dir);
+    let sink = MockSink::start(dir.path());
     let gate = Arc::new(ForwardingGate::new(
         gate_settings(&sink.path),
         asha_app::logging::Logger::new("F"),
@@ -371,7 +364,7 @@ fn recovery_sequence_hold_stop_start_release() {
 #[test]
 fn no_release_after_a_failed_start() {
     let dir = temp_dir("failstart");
-    let sink = MockSink::start(&dir);
+    let sink = MockSink::start(dir.path());
     let gate = Arc::new(ForwardingGate::new(
         gate_settings(&sink.path),
         asha_app::logging::Logger::new("F"),
@@ -417,7 +410,7 @@ fn no_release_after_a_failed_start() {
 #[test]
 fn stale_recovery_never_releases() {
     let dir = temp_dir("stale");
-    let sink = MockSink::start(&dir);
+    let sink = MockSink::start(dir.path());
     let gate = Arc::new(ForwardingGate::new(
         gate_settings(&sink.path),
         asha_app::logging::Logger::new("F"),
@@ -481,7 +474,7 @@ fn stale_recovery_never_releases() {
 #[test]
 fn unacknowledged_hold_aborts_the_recovery() {
     let dir = temp_dir("holdfail");
-    let sink = MockSink::start(&dir);
+    let sink = MockSink::start(dir.path());
     *sink.script.lock().unwrap() = vec!["HOLD->ERR BUSY".into()];
     let gate = Arc::new(ForwardingGate::new(
         gate_settings(&sink.path),
@@ -512,7 +505,7 @@ fn unacknowledged_hold_aborts_the_recovery() {
 #[test]
 fn hold_failure_proceed_policy_continues_without_the_gate() {
     let dir = temp_dir("proceed");
-    let sink = MockSink::start(&dir);
+    let sink = MockSink::start(dir.path());
     *sink.script.lock().unwrap() = vec!["HOLD->ERR BUSY".into()];
     let mut gs = gate_settings(&sink.path);
     gs.on_hold_failure = "proceed".into();
@@ -538,7 +531,7 @@ fn hold_failure_proceed_policy_continues_without_the_gate() {
 #[test]
 fn native_restart_path_uses_the_sink_lifecycle() {
     let dir = temp_dir("native");
-    let sink = MockSink::start(&dir);
+    let sink = MockSink::start(dir.path());
     // After the subscribe snapshot (STOPPED at the post-RESTART
     // Generation), one STREAMING event at that same generation beats
     // The hold baseline.

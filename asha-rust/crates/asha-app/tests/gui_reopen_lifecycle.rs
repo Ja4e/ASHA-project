@@ -51,22 +51,70 @@ const LEFT_MAC: &str = "11:22:33:44:55:66";
 const RIGHT_MAC: &str = "77:88:99:AA:BB:CC";
 
 fn bin(name: &str) -> String {
-    // Like lifecycle.rs: the built binary, or an installed one via
-    // ASHA_BIN_DIR (used by the packaging verification).
+    // The packaging verification points ASHA_BIN_DIR at an INSTALL prefix
+    // and puts it on PATH: the full device flow then runs against the
+    // INSTALLED binaries instead of the cargo target directory.
+    // Default: <workspace>/target/release.
     if let Ok(dir) = std::env::var("ASHA_BIN_DIR") {
         let p = format!("{dir}/{name}");
-        assert!(Path::new(&p).exists(), "{p} missing (ASHA_BIN_DIR)");
+        // The binary-to-PACKAGE mapping is the fix's core: the
+        // manager binary is called `asha-manager` but is built by the
+        // `asha-app` package — a bare `cargo build --release` hint
+        // sends the user hunting for a package that does not exist.
+        let pkg = match name {
+            "asha-manager" => "asha-app",
+            "asha-sink-app" => "asha-sink-app",
+            "mock_bluez" => "asha-mock-bluez",
+            other => other,
+        };
+        assert!(
+            Path::new(&p).exists(),
+            "{p} missing (ASHA_BIN_DIR={dir} was set, but the required \
+             test binary '{name}' is not in it). \
+             Fix (package-specific): build the package that produces it — \
+             `cargo build --release -p {pkg}` (from the asha-rust workspace \
+             root) — then either install into {dir} or unset ASHA_BIN_DIR \
+             so the test falls back to the workspace target/release."
+        );
         return p;
     }
     let target_root = std::env::var("CARGO_TARGET_DIR")
         .unwrap_or_else(|_| format!("{}/../../target", env!("CARGO_MANIFEST_DIR")));
     let p = format!("{target_root}/release/{name}");
-    assert!(Path::new(&p).exists(), "{p} missing; cargo build --release");
+    assert!(
+        Path::new(&p).exists(),
+        "{p} missing: this is a PROCESS-LEVEL test that drives the real \
+         release binaries, not the libtest binary. \
+         Fix: `cargo build --release -p asha-app -p asha-mock-bluez -p asha-sink-app` \
+         (or set ASHA_BIN_DIR to an installed prefix). \
+         (CARGO_TARGET_DIR={target_root} was the search root.)"
+    );
     p
 }
 
 fn have_display() -> bool {
     std::env::var_os("DISPLAY").is_some()
+}
+
+/// Task 10-B: skip-vs-run must be VISIBLE, never a silent pass.
+/// - Without a display the test SKIPS (headless dev flows keep
+///   working) and prints a machine-greppable marker.
+/// - With ASHA_REQUIRE_DISPLAY=1 (the GUI-capable CI steps) a missing
+///   display FAILS the test loudly: the CI job that promises a
+///   display can never report skipped-GUI coverage as green.
+fn require_display() {
+    if have_display() {
+        return;
+    }
+    if std::env::var_os("ASHA_REQUIRE_DISPLAY").is_some_and(|v| v == "1") {
+        panic!(
+            "GUI test requires a display (ASHA_REQUIRE_DISPLAY=1): \
+             this CI step promises a GUI-capable environment (xvfb-run); \
+             the display is missing, so the suite must fail RED here \
+             instead of skipping silently."
+        );
+    }
+    eprintln!("SKIPPED_GUI: no display (run under xvfb-run)");
 }
 
 /// The mock BlueZ bus, with its stdin kept so tests can drive devices.
@@ -112,8 +160,17 @@ impl MockBus {
 
 impl Drop for MockBus {
     fn drop(&mut self) {
-        // Closing stdin makes the mock exit; kill as a safety net.
+        // Closing stdin lets mock_bluez exit normally, so its own
+        // MockBus drop reaps the private dbus-daemon and removes the
+        // temp bus directory; kill only if it does not exit in time.
         self.stdin.take();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -300,6 +357,42 @@ fn sink_children(parent: u32) -> Vec<u32> {
     out
 }
 
+/// All live descendants of `root` from /proc (used to clean up the
+/// children of a manager that the test intentionally SIGKILLs).
+fn descendants(root: u32) -> Vec<u32> {
+    let mut table: Vec<(u32, u32)> = Vec::new();
+    let Ok(dirs) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    for d in dirs.flatten() {
+        let Some(pid) = d.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(d.path().join("stat")) else {
+            continue;
+        };
+        let Some((_, rest)) = stat.rsplit_once(')') else {
+            continue;
+        };
+        let mut fields = rest.split_whitespace();
+        let _state = fields.next();
+        if let Some(ppid) = fields.next().and_then(|f| f.parse::<u32>().ok()) {
+            table.push((pid, ppid));
+        }
+    }
+    let mut out = Vec::new();
+    let mut frontier = vec![root];
+    while let Some(parent) = frontier.pop() {
+        for &(pid, ppid) in &table {
+            if ppid == parent && !out.contains(&pid) {
+                out.push(pid);
+                frontier.push(pid);
+            }
+        }
+    }
+    out
+}
+
 /// The holder pid recorded in the lock state file.
 fn lock_state_pid(lock_dir: &Path) -> Option<u64> {
     let s = std::fs::read_to_string(lock_dir.join("process.state")).ok()?;
@@ -320,19 +413,20 @@ fn poll_until(ms: u64, what: &str, ok: impl Fn() -> bool) {
 /// Common startup: temp root + config + mock bus + one running
 /// `--gtk-ui` instance with the manager up and LeftAid connected.
 struct Setup {
-    #[allow(dead_code)]
-    root: std::path::PathBuf,
     config: std::path::PathBuf,
     locks: std::path::PathBuf,
     bus: MockBus,
     addr: String,
     app: Instance,
+    _root: tempfile::TempDir,
 }
 
 fn setup(tag: &str, connect_left: bool) -> Setup {
-    let root = std::env::temp_dir().join(format!("gui_reopen_{tag}_{}", std::process::id()));
-    std::fs::create_dir_all(&root).unwrap();
-    let config = root.join("config.json");
+    let root = tempfile::Builder::new()
+        .prefix(&format!("gui_reopen_{tag}_"))
+        .tempdir()
+        .unwrap();
+    let config = root.path().join("config.json");
     std::fs::write(
         &config,
         // SINK_WAIT_TIMEOUT pin (the lifecycle fixtures' with_sink_wait):
@@ -354,7 +448,7 @@ fn setup(tag: &str, connect_left: bool) -> Setup {
     )
     .unwrap();
     let (mut bus, addr) = MockBus::start();
-    let locks = root.join("locks");
+    let locks = root.path().join("locks");
     let mut app = Instance::spawn(&config, &locks, &addr, true);
     app.wait_for_log("Bluetooth transport: RUST manager", 60_000);
     app.wait_for_log("[GUI] GTK4 window opened", 30_000);
@@ -363,12 +457,12 @@ fn setup(tag: &str, connect_left: bool) -> Setup {
         app.wait_for_log("LeftAid connected (Primary)", 30_000);
     }
     Setup {
-        root,
         config,
         locks,
         bus,
         addr,
         app,
+        _root: root,
     }
 }
 
@@ -425,7 +519,7 @@ fn sigterm_clean_exit(app: &mut Instance) {
 fn a_normal_startup_one_backend_gui_window() {
     let _x_serial = common::XSerial::acquire();
     if !have_display() {
-        eprintln!("SKIPPED: no display (run under xvfb-run)");
+        require_display();
         return;
     }
     let _serial = PROCESS_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -442,7 +536,6 @@ fn a_normal_startup_one_backend_gui_window() {
         "the lock names this process as the holder"
     );
     sigterm_clean_exit(&mut s.app);
-    let _ = std::fs::remove_dir_all(&s.root);
 }
 
 /// B: close the GUI window; the backend must remain alive and the BT
@@ -452,7 +545,7 @@ fn a_normal_startup_one_backend_gui_window() {
 fn b_closing_the_window_keeps_the_backend_running() {
     let _x_serial = common::XSerial::acquire();
     if !have_display() {
-        eprintln!("SKIPPED: no display (run under xvfb-run)");
+        require_display();
         return;
     }
     let _serial = PROCESS_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -474,7 +567,6 @@ fn b_closing_the_window_keeps_the_backend_running() {
     s.app.wait_for_log("RightAid connected (Secondary)", 30_000);
     assert_eq!(s.app.app.id(), pid, "same process (same backend)");
     sigterm_clean_exit(&mut s.app);
-    let _ = std::fs::remove_dir_all(&s.root);
 }
 
 /// C: launch the GUI again as a second invocation; it reopens the
@@ -483,7 +575,7 @@ fn b_closing_the_window_keeps_the_backend_running() {
 fn c_second_invocation_reopens_without_a_second_backend() {
     let _x_serial = common::XSerial::acquire();
     if !have_display() {
-        eprintln!("SKIPPED: no display (run under xvfb-run)");
+        require_display();
         return;
     }
     let _serial = PROCESS_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -501,7 +593,6 @@ fn c_second_invocation_reopens_without_a_second_backend() {
     assert_eq!(asha_processes(&s.locks), 1, "no duplicate backend");
     assert_eq!(s.app.app.id(), pid, "the original backend keeps running");
     sigterm_clean_exit(&mut s.app);
-    let _ = std::fs::remove_dir_all(&s.root);
 }
 
 /// D: five close/reopen cycles: the backend PID never changes, no
@@ -511,7 +602,7 @@ fn c_second_invocation_reopens_without_a_second_backend() {
 fn d_five_close_reopen_cycles_same_backend() {
     let _x_serial = common::XSerial::acquire();
     if !have_display() {
-        eprintln!("SKIPPED: no display (run under xvfb-run)");
+        require_display();
         return;
     }
     let _serial = PROCESS_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -549,7 +640,6 @@ fn d_five_close_reopen_cycles_same_backend() {
     poll_until(20_000, "the lock file to be removed", || {
         !s.locks.join("process.lock").exists()
     });
-    let _ = std::fs::remove_dir_all(&s.root);
 }
 
 /// E: terminate the backend explicitly; the lock is released; a new
@@ -560,7 +650,7 @@ fn d_five_close_reopen_cycles_same_backend() {
 fn e_backend_terminated_new_gui_is_the_single_backend() {
     let _x_serial = common::XSerial::acquire();
     if !have_display() {
-        eprintln!("SKIPPED: no display (run under xvfb-run)");
+        require_display();
         return;
     }
     let _serial = PROCESS_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -582,7 +672,6 @@ fn e_backend_terminated_new_gui_is_the_single_backend() {
         "the new instance owns the lock"
     );
     sigterm_clean_exit(&mut second);
-    let _ = std::fs::remove_dir_all(&s.root);
 }
 
 /// F: forced termination of the GUI process. In the original
@@ -601,12 +690,13 @@ fn e_backend_terminated_new_gui_is_the_single_backend() {
 fn f_forced_kill_then_clean_restart() {
     let _x_serial = common::XSerial::acquire();
     if !have_display() {
-        eprintln!("SKIPPED: no display (run under xvfb-run)");
+        require_display();
         return;
     }
     let _serial = PROCESS_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let mut s = setup("f", true);
     let pid = s.app.app.id();
+    let children = descendants(pid);
     s.app.signal(libc::SIGKILL);
     let status = s.app.wait_exit(30_000).expect("the process dies");
     use std::os::unix::process::ExitStatusExt;
@@ -615,6 +705,14 @@ fn f_forced_kill_then_clean_restart() {
         Some(libc::SIGKILL),
         "killed by SIGKILL (no graceful shutdown): {status:?}"
     );
+    // The manager's children live in their own process groups (sink,
+    // pactl subscribe); reparented after the forced kill, they must
+    // not outlive this test.
+    for child in children {
+        unsafe {
+            libc::kill(child as i32, libc::SIGKILL);
+        }
+    }
     assert_eq!(
         asha_processes(&s.locks),
         0,
@@ -628,7 +726,6 @@ fn f_forced_kill_then_clean_restart() {
     assert_eq!(asha_processes(&s.locks), 1, "exactly one fresh backend");
     assert_ne!(second.app.id(), pid, "a new process, not a resurrected one");
     sigterm_clean_exit(&mut second);
-    let _ = std::fs::remove_dir_all(&s.root);
 }
 
 /// G (process level): while the window is closed, the backend state
@@ -641,7 +738,7 @@ fn f_forced_kill_then_clean_restart() {
 fn g_backend_state_changed_while_closed_then_reopen() {
     let _x_serial = common::XSerial::acquire();
     if !have_display() {
-        eprintln!("SKIPPED: no display (run under xvfb-run)");
+        require_display();
         return;
     }
     let _serial = PROCESS_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -662,7 +759,6 @@ fn g_backend_state_changed_while_closed_then_reopen() {
     assert_eq!(asha_processes(&s.locks), 1, "still exactly one backend");
     assert_eq!(s.app.app.id(), pid, "the same backend, uninterrupted");
     sigterm_clean_exit(&mut s.app);
-    let _ = std::fs::remove_dir_all(&s.root);
 }
 
 /// H: SIMULTANEOUS GUI reopen requests — two second invocations
@@ -672,7 +768,7 @@ fn g_backend_state_changed_while_closed_then_reopen() {
 fn h_simultaneous_reopen_requests_one_reopen_no_crash() {
     let _x_serial = common::XSerial::acquire();
     if !have_display() {
-        eprintln!("SKIPPED: no display (run under xvfb-run)");
+        require_display();
         return;
     }
     let _serial = PROCESS_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -699,7 +795,6 @@ fn h_simultaneous_reopen_requests_one_reopen_no_crash() {
     assert_eq!(asha_processes(&s.locks), 1, "still exactly one backend");
     assert_eq!(s.app.app.id(), pid, "the same backend, no crash");
     sigterm_clean_exit(&mut s.app);
-    let _ = std::fs::remove_dir_all(&s.root);
 }
 
 /// I: backend shutdown WHILE the GUI is reopening — the reopen
@@ -710,7 +805,7 @@ fn h_simultaneous_reopen_requests_one_reopen_no_crash() {
 fn i_shutdown_during_gui_reopening_is_clean() {
     let _x_serial = common::XSerial::acquire();
     if !have_display() {
-        eprintln!("SKIPPED: no display (run under xvfb-run)");
+        require_display();
         return;
     }
     let _serial = PROCESS_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -730,5 +825,4 @@ fn i_shutdown_during_gui_reopening_is_clean() {
     poll_until(30_000, "the GUI window to disappear", || {
         x.find_window_by_title(TITLE).is_none()
     });
-    let _ = std::fs::remove_dir_all(&s.root);
 }

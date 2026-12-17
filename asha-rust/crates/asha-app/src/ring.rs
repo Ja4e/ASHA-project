@@ -54,6 +54,9 @@ pub fn compile_ring_regex(resolver: &ConfigResolver, warn: impl Fn(&str)) -> Reg
     }
 }
 
+// INVARIANT: DEFAULT_RING_PATTERN is a fixed compile-time literal; Regex::new
+// cannot fail at runtime.
+#[allow(clippy::expect_used)]
 fn default_regex() -> Regex {
     Regex::new(DEFAULT_RING_PATTERN).expect("the default pattern is valid")
 }

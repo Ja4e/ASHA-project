@@ -60,6 +60,7 @@
 //! (the `MediaTransportBackend`'s closures bind to them; the app's
 //! capability notes and the dispatcher's MAC table follow).
 
+use asha_core::poison::PoisonPolicy;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -291,7 +292,7 @@ impl MediaTransportWatcher {
             .map_err(|e| format!("GetManagedObjects failed: {e}"))?;
         let epoch = self.resolver.epoch();
         let fresh = classify_transports(&objects);
-        let mut table = self.transports.lock().unwrap();
+        let mut table = self.transports.lock_recover();
         table.clear();
         for (path, info) in &fresh {
             table.insert(
@@ -313,7 +314,7 @@ impl MediaTransportWatcher {
     /// is keyed by MAC — the physical device identity — with the
     /// full transport facts carried along.
     pub fn active_playback_by_mac(&self) -> HashMap<String, TransportInfo> {
-        let table = self.transports.lock().unwrap();
+        let table = self.transports.lock_recover();
         // Path-sorted (BTreeMap): the scan order is deterministic.
         let mut best: HashMap<String, TransportInfo> = HashMap::new();
         for state in table.values() {
@@ -344,8 +345,7 @@ impl MediaTransportWatcher {
     /// app's capability feed and the GUI diagnostics read this).
     pub fn transports(&self) -> BTreeMap<String, TransportInfo> {
         self.transports
-            .lock()
-            .unwrap()
+            .lock_recover()
             .iter()
             .map(|(path, st)| (path.clone(), st.info.clone()))
             .collect()
@@ -355,8 +355,7 @@ impl MediaTransportWatcher {
     /// per-device list and the multi-transport tests read this).
     pub fn transports_of(&self, mac: &str) -> Vec<TransportInfo> {
         self.transports
-            .lock()
-            .unwrap()
+            .lock_recover()
             .values()
             .filter(|st| st.info.mac == mac)
             .map(|st| st.info.clone())
@@ -367,8 +366,7 @@ impl MediaTransportWatcher {
     /// #11): every transport object under its MAC goes.
     pub fn remove(&self, mac: &str) {
         self.transports
-            .lock()
-            .unwrap()
+            .lock_recover()
             .retain(|_, st| st.info.mac != mac);
     }
 
@@ -482,8 +480,7 @@ impl MediaTransportWatcher {
     /// (Err when the device has none).
     fn active_playback(&self, mac: &str) -> Result<TransportInfo, MediaTransportError> {
         self.transports
-            .lock()
-            .unwrap()
+            .lock_recover()
             .values()
             .filter(|st| st.info.mac == mac && st.info.direction == TransportDirection::Playback)
             .fold(None::<(&DeviceTransportState, bool)>, |best, st| {

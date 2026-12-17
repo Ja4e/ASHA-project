@@ -19,6 +19,7 @@
 //! * RSSI thresholds drive the auto pair/connect decisions exactly as
 //!   the sink's monitor did (rssi_paired / rssi_unpaired, 0 disables).
 
+use asha_core::poison::PoisonPolicy;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -27,10 +28,15 @@ use futures_util::StreamExt;
 use zbus::blocking::Connection as BlockingConnection;
 use zbus::zvariant::{ObjectPath, Value};
 
+use crate::adapter_power::{AdapterPower, AdapterPowerSnapshot, AdapterPowerState};
 use crate::bluez::{BluezDevice, ManagedObjects};
+use crate::connect_gate::ConnectGate;
 use crate::pairing::{GateVerdict, PairBeforeConnectGate};
 use crate::resolver::Resolver;
 use crate::settings::DbusSettings;
+
+mod absorb;
+mod run;
 
 /// Monitor configuration: the sink's `Config` items the original
 /// Monitor consumed.
@@ -68,6 +74,20 @@ pub fn name_matches(filters: &[String], alias: &str) -> bool {
         .any(|f| !f.is_empty() && alias.contains(f.as_str()))
 }
 
+/// Exact-MAC matching for configured device identities (the first-run
+/// GUI saves Bluetooth addresses in the canonical device lists).
+pub fn mac_matches(filters: &[String], mac: &str) -> bool {
+    let mac = mac.trim();
+    filters
+        .iter()
+        .any(|f| !f.is_empty() && mac.eq_ignore_ascii_case(f.trim()))
+}
+
+/// Whether a device matches the configured name/MAC candidate filters.
+pub fn device_filter_matches(filters: &[String], alias: &str, mac: &str) -> bool {
+    name_matches(filters, alias) || mac_matches(filters, mac)
+}
+
 /// Events the monitor publishes to the sink wiring.
 #[derive(Debug, Clone)]
 pub enum MonitorEvent {
@@ -95,6 +115,15 @@ pub enum MonitorEvent {
     ///). Internal: the manager's event loop wakes the scanner
     /// Reconcile loop with it; NOT forwarded to consumers.
     AdapterPropertiesChanged { path: String },
+    /// The authoritative adapter power state machine transitioned.
+    AdapterPowerChanged {
+        state: AdapterPowerState,
+        powered: Option<bool>,
+        power_state: Option<String>,
+        available: bool,
+        adapter_path: Option<String>,
+        generation: u64,
+    },
 }
 
 type EventCallback = Arc<dyn Fn(MonitorEvent) + Send + Sync>;
@@ -110,6 +139,10 @@ pub struct Monitor {
     resolver: Arc<Resolver>,
     settings: DbusSettings,
     monitor_settings: MonitorSettings,
+    /// Live candidate filters (configured names/MACs). Seeded from
+    /// `MonitorSettings.name_filters`; setup can update them without
+    /// restarting the monitor.
+    live_name_filters: Mutex<Vec<String>>,
     pair_gate: Arc<PairBeforeConnectGate>,
     events: Mutex<Option<EventCallback>>,
     /// Mac → last observed device snapshot.
@@ -135,7 +168,40 @@ pub struct Monitor {
     /// Startup power preflight sleeps on this condvar instead of
     /// Re-polling `GetAll` at a fixed cadence.
     adapter_watch: Arc<(std::sync::Mutex<u64>, std::sync::Condvar)>,
+    /// The DEVICE-state wake latch (r15 / PHASE78 §3+§10): bumped by
+    /// the live signal loop on every relevant Device1
+    /// `PropertiesChanged` (Connected, ServicesResolved, RSSI,
+    /// Paired) and by BlueZ restart re-enumeration. The connect
+    /// re-check wait (`wait_until_connected`) and the GATT client's
+    /// ServicesResolved wait sleep on it — one wake-up per relevant
+    /// signal instead of a property re-read every 150 ms tick.
+    device_watch: Arc<crate::gatt::DeviceWatch>,
+    /// Authoritative adapter power state/generation shared with the
+    /// manager, reconnect workers and connection gate.
+    adapter_power: Arc<AdapterPower>,
+    /// Per-device single-flight Connect coordinator.
+    connect_gate: Arc<ConnectGate>,
+    /// Whether any Adapter1 object has ever been observed by this
+    /// monitor. Used only to preserve standalone monitor behavior on a
+    /// bus that exports no adapter object at all; once an adapter has
+    /// been seen its authoritative power state gates readiness.
+    adapter_was_seen: std::sync::atomic::AtomicBool,
+    /// Whether the initial authoritative adapter power observation has
+    /// already been reported to consumers (the startup observation is
+    /// reflected in queryable state and logs, not as a synthetic event).
+    adapter_power_reported: std::sync::atomic::AtomicBool,
+    /// Previous adapter power state for transition-side cache cleanup.
+    last_adapter_power_state: Mutex<AdapterPowerState>,
+    /// Previously tracked adapter path (preferred-adapter switches
+    /// invalidate cached device paths and readiness state).
+    last_adapter_path: Mutex<Option<String>>,
 }
+
+// r17: the two re-check windows (r16: 2.0 s / 6.0 s constants) moved
+// into `DbusSettings` — `BTP.CONNECT_FAILURE_RECHECK_S` and
+// `BTP.CONNECT_IN_PROGRESS_RECHECK_S`, the r16 values as the
+// registered defaults; 0 disables the re-check (the reply is taken
+// at face value).
 
 impl Monitor {
     pub fn new(
@@ -146,7 +212,41 @@ impl Monitor {
         monitor_settings: MonitorSettings,
         pair_gate: Arc<PairBeforeConnectGate>,
     ) -> Arc<Self> {
-        Arc::new(Self {
+        Self::with_device_watch(
+            conn,
+            async_conn,
+            resolver,
+            settings,
+            monitor_settings,
+            pair_gate,
+            Arc::new(crate::gatt::DeviceWatch::new()),
+        )
+    }
+
+    /// [`Self::new`] with an EXISTING device-state latch: the manager
+    /// wires the monitor and the GATT client onto ONE watch so the
+    /// GATT ServicesResolved wait and the monitor's connect re-check
+    /// both wake from the SAME signal loop (r15 / PHASE78 §13:
+    /// explicit lifecycle ownership — the monitor's loop is the only
+    /// producer, every waiter is a consumer).
+    pub fn with_device_watch(
+        conn: BlockingConnection,
+        async_conn: zbus::Connection,
+        resolver: Arc<Resolver>,
+        settings: DbusSettings,
+        monitor_settings: MonitorSettings,
+        pair_gate: Arc<PairBeforeConnectGate>,
+        device_watch: Arc<crate::gatt::DeviceWatch>,
+    ) -> Arc<Self> {
+        let live_name_filters = Mutex::new(monitor_settings.name_filters.clone());
+        let adapter_power = Arc::new(AdapterPower::new());
+        let connect_gate = ConnectGate::new(
+            conn.clone(),
+            Arc::clone(&resolver),
+            settings.clone(),
+            Arc::clone(&adapter_power),
+        );
+        let monitor = Arc::new(Self {
             conn,
             adapter: Mutex::new(None),
             ready_tx: Mutex::new(None),
@@ -155,6 +255,7 @@ impl Monitor {
             resolver,
             settings,
             monitor_settings,
+            live_name_filters,
             pair_gate,
             events: Mutex::new(None),
             devices: Mutex::new(HashMap::new()),
@@ -162,15 +263,166 @@ impl Monitor {
             thread: Mutex::new(None),
             last_enumeration_error: Mutex::new(None),
             adapter_watch: Arc::new((std::sync::Mutex::new(0u64), std::sync::Condvar::new())),
-        })
+            device_watch,
+            adapter_power,
+            connect_gate,
+            adapter_was_seen: std::sync::atomic::AtomicBool::new(false),
+            adapter_power_reported: std::sync::atomic::AtomicBool::new(false),
+            last_adapter_power_state: Mutex::new(AdapterPowerState::Off),
+            last_adapter_path: Mutex::new(None),
+        });
+        let weak = Arc::downgrade(&monitor);
+        monitor.adapter_power.subscribe(move |snapshot| {
+            if let Some(monitor) = weak.upgrade() {
+                monitor.on_adapter_power_snapshot(snapshot);
+            }
+        });
+        monitor
+    }
+
+    fn on_adapter_power_snapshot(&self, snapshot: &AdapterPowerSnapshot) {
+        let path_changed = {
+            let mut last = self.last_adapter_path.lock_recover();
+            let changed = *last != snapshot.adapter_path;
+            if changed {
+                *last = snapshot.adapter_path.clone();
+            }
+            changed
+        };
+        let power_off_transition = {
+            let mut last = self.last_adapter_power_state.lock_recover();
+            let changed = last.is_ready() && !snapshot.state.is_ready();
+            *last = snapshot.state;
+            changed
+        };
+        if power_off_transition || path_changed {
+            // Adapter power-off or preferred-adapter switch: drop cached
+            // device/characteristic handles so a new generation
+            // re-resolves fresh paths; devices from the old adapter path
+            // are also pruned during the following object refresh.
+            if path_changed {
+                self.resolver
+                    .set_preferred_adapter(snapshot.adapter_path.clone());
+            }
+            self.resolver.invalidate_all();
+            self.reported_ready.lock_recover().clear();
+            if path_changed {
+                tracing::info!(
+                    "[BT-ADAPTER] tracked adapter path changed to {:?} state={} generation={}",
+                    snapshot.adapter_path,
+                    snapshot.state,
+                    snapshot.generation
+                );
+            }
+        }
+        if !snapshot.state.is_ready() {
+            // Reset readiness reporting so a device still present in
+            // BlueZ's tree after power-on re-emits DeviceReady and the
+            // normal readiness/sink recovery path runs.
+            self.reported_ready.lock_recover().clear();
+        }
+        let first = !self
+            .adapter_power_reported
+            .swap(true, std::sync::atomic::Ordering::SeqCst);
+        if first {
+            // The initial observation is the baseline state, not a
+            // transition; consumers query it directly at startup.
+            return;
+        }
+        self.emit(MonitorEvent::AdapterPowerChanged {
+            state: snapshot.state,
+            powered: snapshot.powered,
+            power_state: snapshot.power_state.clone(),
+            available: snapshot.available,
+            adapter_path: snapshot.adapter_path.clone(),
+            generation: snapshot.generation,
+        });
+    }
+
+    /// The shared authoritative adapter power coordinator.
+    pub fn adapter_power(&self) -> Arc<AdapterPower> {
+        Arc::clone(&self.adapter_power)
+    }
+
+    pub fn adapter_power_snapshot(&self) -> AdapterPowerSnapshot {
+        self.adapter_power.snapshot()
+    }
+
+    pub fn adapter_state(&self) -> AdapterPowerState {
+        self.adapter_power.state()
+    }
+
+    pub fn adapter_generation(&self) -> u64 {
+        self.adapter_power.generation()
+    }
+
+    /// Re-read the managed device objects now without touching the
+    /// adapter power state (used after power-on to re-run the normal
+    /// readiness/sink recovery for devices still present in BlueZ).
+    pub(crate) fn refresh_devices(&self) {
+        match self.resolver.managed_objects() {
+            Ok(objects) => self.absorb_devices_only(&objects),
+            Err(e) => tracing::warn!("[BT-ADAPTER] device-tree refresh after power-on failed: {e}"),
+        }
+    }
+
+    /// Read the authoritative adapter properties now (bounded by
+    /// DBUS.ADAPTER_PROPERTY_TIMEOUT), update the shared state machine
+    /// and return the resulting snapshot.
+    pub fn refresh_adapter_power(&self, source: &'static str) -> AdapterPowerSnapshot {
+        let tracked = self.adapter_path();
+        if tracked.is_none()
+            && self
+                .adapter_was_seen
+                .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            // The adapter object was removed; do not fall back to a
+            // stale default-path probe. It returns only when an
+            // Adapter1 InterfacesAdded event re-establishes it.
+            return self
+                .adapter_power
+                .observe_properties(None, None, "adapter-absent")
+                .new;
+        }
+        self.connect_gate.probe_adapter_power_now(source)
+    }
+
+    /// The shared device-state latch (the GATT client waits on the
+    /// very same instance).
+    pub fn device_watch(&self) -> &Arc<crate::gatt::DeviceWatch> {
+        &self.device_watch
+    }
+
+    /// The live candidate filters (configured names/MACs).
+    pub fn name_filters(&self) -> Vec<String> {
+        self.live_name_filters
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Replace the live candidate filters (first-run setup commit).
+    pub fn set_name_filters(&self, filters: Vec<String>) {
+        *self
+            .live_name_filters
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = filters;
+    }
+
+    /// Bump the device-state latch: called from the live signal loop
+    /// on every event that can move a DEVICE (Connected,
+    /// ServicesResolved, Paired, RSSI, a BlueZ restart
+    /// re-enumeration).
+    fn bump_device_watch(&self) {
+        self.device_watch.bump();
     }
 
     pub fn set_event_callback(&self, f: impl Fn(MonitorEvent) + Send + Sync + 'static) {
-        *self.events.lock().unwrap() = Some(Arc::new(f));
+        *self.events.lock_recover() = Some(Arc::new(f));
     }
 
     fn emit(&self, event: MonitorEvent) {
-        let cb = self.events.lock().unwrap().clone();
+        let cb = self.events.lock_recover().clone();
         if let Some(cb) = cb {
             cb(event);
         }
@@ -179,7 +431,7 @@ impl Monitor {
     /// Start the watch thread: initial enumeration + signal loop.
     pub fn start(self: &Arc<Self>) -> zbus::Result<()> {
         let (tx, rx) = std::sync::mpsc::channel::<Result<(), zbus::Error>>();
-        *self.ready_tx.lock().unwrap() = Some(tx);
+        *self.ready_tx.lock_recover() = Some(tx);
         let this = Arc::clone(self);
         let handle = std::thread::Builder::new()
             .name("asha-bluetooth-monitor".into())
@@ -189,12 +441,12 @@ impl Monitor {
                     // Surface a startup failure to a start still
                     // Waiting on readiness (a late failure after
                     // Readiness is logged only, as before).
-                    if let Some(tx) = this.ready_tx.lock().unwrap().take() {
+                    if let Some(tx) = this.ready_tx.lock_recover().take() {
                         let _ = tx.send(Err(e));
                     }
                 }
             })?;
-        *self.thread.lock().unwrap() = Some(handle);
+        *self.thread.lock_recover() = Some(handle);
         // Bounded readiness wait: the subscriptions and the initial
         // Enumeration must be live before any consumer runs.
         match rx.recv_timeout(std::time::Duration::from_secs(10)) {
@@ -210,18 +462,25 @@ impl Monitor {
     }
 
     pub fn stop(&self) {
+        self.connect_gate.invalidate_all("monitor-stop");
         self.stop.notify_waiters();
         self.stop.notify_one();
-        if let Some(t) = self.thread.lock().unwrap().take() {
+        if let Some(t) = self.thread.lock_recover().take() {
             // DBUS.WORKER_JOIN_TIMEOUT (5.0): the D-Bus worker join
             // Budget — a wedged worker never blocks teardown forever;
             // The timeout is logged and the worker is leaked (owned
             // By its thread).
             let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let _ = t.join();
-                let _ = tx.send(());
-            });
+            // Named + failure-logged (Task 6): a join-race helper
+            // failing to spawn would wedge teardown at the budget.
+            let _join_race = asha_core::worker::spawn_worker_or_log(
+                "asha-monitor-join-race",
+                "report the monitor worker's exit within the join budget",
+                move || {
+                    let _ = t.join();
+                    let _ = tx.send(());
+                },
+            );
             if rx
                 .recv_timeout(std::time::Duration::from_secs_f64(
                     self.settings.worker_join_timeout_s.max(0.0),
@@ -237,427 +496,22 @@ impl Monitor {
         }
     }
 
-    fn run(&self) -> zbus::Result<()> {
-        // The signal loop runs on a current-thread tokio runtime so the
-        // Four streams can be selected and shutdown can wake it.
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("monitor runtime");
-        // (self is borrowed for the thread's lifetime; the join in
-        // Stop happens before the Arc can drop.)
-        rt.block_on(self.signal_loop())
-    }
-
-    async fn signal_loop(&self) -> zbus::Result<()> {
-        // BlueZ restart detection: watch the org.bluez name owner.
-        let dbus_proxy = zbus::Proxy::new(
-            &self.async_conn,
-            "org.freedesktop.DBus",
-            "/org/freedesktop/DBus",
-            "org.freedesktop.DBus",
-        )
-        .await?;
-        let mut name_changes = dbus_proxy.receive_signal("NameOwnerChanged").await?;
-
-        // InterfacesAdded/InterfacesRemoved: delivered by the daemon's
-        // ObjectManager, which stock bluetoothd serves at the bus ROOT
-        // ("/") while the mock and some setups serve it at
-        // /org/bluez — a path-bound proxy subscription would miss one
-        // Of the two layouts, so these match rules are deliberately
-        // PATH-UNCONSTRAINED (sender + interface + member only).
-        let mut added = zbus::MessageStream::for_match_rule(
-            zbus::match_rule::MatchRule::builder()
-                .msg_type(zbus::message::Type::Signal)
-                .sender(self.settings.service_name.as_str())?
-                .interface(self.settings.object_manager_iface.as_str())?
-                .member("InterfacesAdded")?
-                .build(),
-            &self.async_conn,
-            None,
-        )
-        .await?;
-        let mut removed = zbus::MessageStream::for_match_rule(
-            zbus::match_rule::MatchRule::builder()
-                .msg_type(zbus::message::Type::Signal)
-                .sender(self.settings.service_name.as_str())?
-                .interface(self.settings.object_manager_iface.as_str())?
-                .member("InterfacesRemoved")?
-                .build(),
-            &self.async_conn,
-            None,
-        )
-        .await?;
-        // Wildcard PropertiesChanged: a proxy-scoped receive_signal
-        // Would only match the proxy's own path, not every device's.
-        let rule = zbus::match_rule::MatchRule::builder()
-            .msg_type(zbus::message::Type::Signal)
-            .interface(self.settings.properties_iface.as_str())?
-            .member("PropertiesChanged")?
-            .sender(self.settings.service_name.as_str())?
-            .path_namespace("/org/bluez")?
-            .build();
-        let mut props_changed =
-            zbus::MessageStream::for_match_rule(rule, &self.async_conn, None).await?;
-
-        // Initial enumeration.
-        self.enumerate().await?;
-
-        // Readiness: every subscription is installed and the initial
-        // Object set was published; unblock start.
-        if let Some(tx) = self.ready_tx.lock().unwrap().take() {
-            let _ = tx.send(Ok(()));
-        }
-
-        let stop = Arc::clone(&self.stop);
-        loop {
-            tokio::select! {
-                _ = stop.notified() => break,
-                Some(msg) = name_changes.next() => {
-                    let body = msg.body();
-                    if let Ok((name, old, new)) =
-                        body.deserialize::<(String, String, String)>()
-                    {
-                        // ANY owner change of the org.bluez name (gone,
-                        // Back, or swapped) invalidates every cache —
-                        // The Python `_bluez_owner_changed` contract.
-                        if name == self.settings.service_name.as_str() && old != new {
-                            let epoch = self.resolver.invalidate_all();
-                            self.reported_ready.lock().unwrap().clear();
-                            //: the adapter state may reset with
-                            // The daemon — wake any power-preflight
-                            // Waiter at once.
-                            self.bump_adapter_watch();
-                            // With a new owner, re-enumerate BEFORE the
-                            // Event so consumers observing the restart
-                            // Already see the fresh object set; with no
-                            // Owner (BlueZ gone) there is nothing to
-                            // Enumerate.
-                            if !new.is_empty() {
-                                self.enumerate().await?;
-                            }
-                            self.emit(MonitorEvent::BluezRestarted {
-                                epoch,
-                                back: !new.is_empty(),
-                            });
-                        }
-                    }
-                }
-                Some(Ok(msg)) = added.next() => {
-                    let body = msg.body();
-                    // InterfacesAdded carries (oa{sa{sv}}): interface
-                    // Name -> property -> variant. (A flat
-                    // HashMap<String, Value> would never deserialize
-                    // The real BlueZ signature.)
-                    if let Ok((path, ifaces)) = body
-                        .deserialize::<(ObjectPath<'_>, HashMap<String, HashMap<String, Value>>)>()
-                    {
-                        if ifaces.contains_key(self.settings.adapter_iface.as_str()) {
-                            let path = path.to_string();
-                            *self.adapter.lock().unwrap() = Some(path.clone());
-                            //: a (re)appearing adapter can power
-                            // On at once — wake the preflight waiter.
-                            self.bump_adapter_watch();
-                            self.emit(MonitorEvent::AdapterAdded { path });
-                        }
-                        self.handle_object_change(&path.to_string()).await;
-                    }
-                }
-                Some(Ok(msg)) = removed.next() => {
-                    let body = msg.body();
-                    if let Ok((path, ifaces)) =
-                        body.deserialize::<(ObjectPath<'_>, Vec<String>)>()
-                    {
-                        if ifaces.contains(&self.settings.adapter_iface) {
-                            let path = path.to_string();
-                            if self.adapter.lock().unwrap().take().is_some() {
-                                //: the tracked adapter vanished —
-                                // The preflight must re-resolve the path
-                                // On its next wake.
-                                self.bump_adapter_watch();
-                                self.emit(MonitorEvent::AdapterRemoved { path: path.clone() });
-                            }
-                        }
-                        self.handle_removed(&path.to_string());
-                    }
-                }
-                Some(Ok(msg)) = props_changed.next() => {
-                    let body = msg.body();
-                    if let Ok((iface, changed, _invalidated)) = body
-                        .deserialize::<(String, HashMap<String, Value>, Vec<String>)>()
-                    {
-                        if iface == self.settings.device_iface
-                            // The standard battery service reports its
-                            // percentage on the SAME device object: the
-                            // same convergence re-read applies it.
-                            || iface == "org.bluez.Battery1"
-                        {
-                            let path = msg
-                                .header()
-                                .path()
-                                .map(|p| p.to_string())
-                                .unwrap_or_default();
-                            self.handle_device_property(&path, &changed).await;
-                        } else if iface == self.settings.adapter_iface {
-                            //: the adapter's Powered/PowerState/
-                            // Discovering moved — the authoritative
-                            // Re-read happens on the waiter's thread;
-                            // This only wakes it. Forwarded as an
-                            // Internal event so the manager's scanner
-                            // Wakes too (a Discovering flip can make
-                            // The session re-evaluate immediately).
-                            self.bump_adapter_watch();
-                            let path = msg
-                                .header()
-                                .path()
-                                .map(|p| p.to_string())
-                                .unwrap_or_default();
-                            self.emit(MonitorEvent::AdapterPropertiesChanged { path });
-                        }
-                    }
-                }
-                else => break,
-            }
-        }
-        Ok(())
-    }
-
-    /// Full `GetManagedObjects` pass (initial + post-restart).
-    async fn enumerate(&self) -> zbus::Result<()> {
-        let objects = match self.resolver.managed_objects_async().await {
-            Ok(o) => o,
-            Err(e) => {
-                // Stock bluetoothd serves the ObjectManager at "/" —
-                // If NEITHER probe path answered, the monitor is blind:
-                // No device can ever be seen. This was a silent warn
-                // Before; the manager's startup log now surfaces the
-                // Last failure too (see last_enumeration_error).
-                tracing::warn!(
-                    "GetManagedObjects failed on every ObjectManager path (\"/\" and \
-                     \"/org/bluez\"): {e} — the monitor sees no devices; discovery \
-                     signals alone cannot classify candidates"
-                );
-                *self.last_enumeration_error.lock().unwrap() = Some(e.to_string());
-                return Ok(());
-            }
-        };
-        *self.last_enumeration_error.lock().unwrap() = None;
-        self.absorb(&objects);
-        Ok(())
-    }
-
     /// The last enumeration failure, if any (the manager's startup
     /// Diagnostics read this after `start`).
     pub fn last_enumeration_error(&self) -> Option<String> {
-        self.last_enumeration_error.lock().unwrap().clone()
-    }
-
-    /// Absorb an object set: track devices, detect ASHA, fire events.
-    fn absorb(&self, objects: &ManagedObjects) {
-        // Track the adapter object (hci0) for adapter lifecycle events.
-        if let Some((path, _)) = objects
-            .objects_with(self.settings.adapter_iface.as_str())
-            .first()
-        {
-            let mut adapter = self.adapter.lock().unwrap();
-            if adapter.as_deref() != Some(path.as_str()) && adapter.is_some() {
-                // A different adapter object replaced the old one.
-                *adapter = Some(path.clone());
-            } else if adapter.is_none() {
-                *adapter = Some(path.clone());
-            }
-        }
-        for (path, props) in objects.objects_with(self.settings.device_iface.as_str()) {
-            let mut device = BluezDevice::from_managed(&path, props);
-            device.characteristics =
-                objects.characteristics_of(&path, &self.settings.gatt_char_iface);
-            device.battery = objects.battery_of(&path);
-            self.absorb_device(device);
-        }
-    }
-
-    fn absorb_device(&self, device: BluezDevice) {
-        let mac = device.mac.clone();
-        let is_asha = device.is_asha();
-        let name_match = name_matches(&self.monitor_settings.name_filters, &device.alias);
-        // R2: an ASHA Service Data advertisement is a third candidate
-        // route — the device advertised the ASHA service's data, so it
-        // is a hearing aid even before its GATT services resolve. It
-        // widens ONLY the candidate classification; the DeviceReady
-        // gate below still demands the five resolved characteristics.
-        let advert_match = device.asha_advert.is_some();
-        let connected = device.connected;
-        let resolved = device.services_resolved;
-        let rssi = device.rssi;
-        let paired = device.paired;
-        let path = device.path.clone();
-
-        let known = self
-            .devices
-            .lock()
-            .unwrap()
-            .insert(mac.clone(), device.clone())
-            .is_some();
-
-        // The Python scanner's dispatch filter: a device is a
-        // Connection candidate when it is ASHA-verified (all five
-        // Characteristics present — the mock bus and post-connect
-        // Enumeration) OR its name matches the configured device
-        // Filters (discovery time, before GATT resolution — the
-        // Scanner's `_matches_filters`). ASHA characteristic
-        // Validation still happens at readiness (below): a
-        // Name-matched device never reaches DeviceReady until its
-        // Services actually resolve and expose the five ASHA
-        // Characteristics, so a misconfigured name can connect but is
-        // Never adopted or reported to the sink.
-        if !is_asha && !name_match && !advert_match {
-            // Neither ASHA-verified nor a configured name nor an ASHA
-            // advertiser: not a candidate, never reported.
-            if known {
-                self.reported_ready.lock().unwrap().remove(&mac);
-            }
-            return;
-        }
-        if !known {
-            tracing::info!(
-                "[BT-DEVICE] Device discovered: {} ({}) path={} paired={} connected={} \
-                 rssi={} services_resolved={} characteristics={} candidate={}",
-                device.alias,
-                mac,
-                path,
-                paired,
-                connected,
-                rssi,
-                resolved,
-                device.characteristics.len(),
-                if is_asha {
-                    "asha"
-                } else if advert_match {
-                    "asha-advert"
-                } else {
-                    "name-match"
-                }
-            );
-            tracing::debug!(
-                "[BT-DEVICE] Device properties resolved: path={} alias={:?} mac={} paired={} \
-                 connected={} rssi={} services_resolved={}",
-                path,
-                device.alias,
-                mac,
-                paired,
-                connected,
-                rssi,
-                resolved
-            );
-            if name_match && !is_asha {
-                tracing::info!(
-                    "[BT-DEVICE] ASHA candidate identified by configured name (services not \
-                     yet resolved; ASHA validation happens at readiness): {} ({})",
-                    device.alias,
-                    mac
-                );
-            }
-            if let Some(advert) = device.asha_advert {
-                // Recognition BEFORE any connection (R2): the side and
-                // the 4-byte HiSyncId prefix off the air. Explicitly a
-                // PROBABLE identity — the complete HiSyncId arrives
-                // only with the GATT ReadOnlyProperties read.
-                tracing::info!(
-                    "[BT-DEVICE] ASHA advertisement: {} ({}) is the {} side of pair {:08x}{} \
-                     (advertisement identity; GATT verification at readiness)",
-                    device.alias,
-                    mac,
-                    if advert.right { "right" } else { "left" },
-                    advert.prefix_le(),
-                    if advert.binaural { " (binaural)" } else { "" }
-                );
-            }
-            self.emit(MonitorEvent::DeviceAdded(Box::new(device.clone())));
-            // The RSSI-driven auto pair/connect of the original
-            // Monitor: only for devices within the thresholds.
-            if !connected && self.monitor_settings.auto_connect {
-                self.maybe_auto_connect(&mac, rssi, paired);
-            }
-        } else {
-            self.emit(MonitorEvent::DeviceAdded(Box::new(device.clone())));
-        }
-
-        // Readiness: connected + services resolved AND the five ASHA
-        // Characteristics present (the validation gate — a
-        // Name-matched device that resolves without them never becomes
-        // Ready). Reported once per connection (re-armed on
-        // Disconnect).
-        if connected && resolved && is_asha {
-            let mut ready = self.reported_ready.lock().unwrap();
-            if !ready.get(&mac).copied().unwrap_or(false) {
-                ready.insert(mac.clone(), true);
-                tracing::info!(
-                    "[BT-DEVICE] Device classified ASHA (5/5 characteristics) and ready: {} ({})",
-                    device.alias,
-                    mac
-                );
-                tracing::info!("ASHA device ready: {mac}");
-                self.emit(MonitorEvent::DeviceReady(Box::new(device)));
-            }
-        } else if !connected {
-            let was_ready = self
-                .reported_ready
-                .lock()
-                .unwrap()
-                .remove(&mac)
-                .unwrap_or(false);
-            if was_ready {
-                // Disconnect: drop the cached handles for this device.
-                self.resolver.invalidate_device(&mac);
-                tracing::info!("ASHA device disconnected: {mac}");
-                self.emit(MonitorEvent::DeviceDisconnected {
-                    mac: mac.clone(),
-                    path,
-                });
-            }
-        }
-    }
-
-    fn maybe_auto_connect(&self, mac: &str, rssi: i16, paired: bool) {
-        // 0 disables the threshold entirely.
-        let threshold = if paired {
-            self.monitor_settings.rssi_paired
-        } else {
-            self.monitor_settings.rssi_unpaired
-        };
-        if threshold == 0 || rssi == 0 || rssi > threshold {
-            tracing::debug!(
-                "[BT-DEVICE] RSSI auto-connect declined for {mac}: rssi={rssi} threshold={threshold} \
-                 paired={paired} (0 threshold or rssi disables)"
-            );
-            return;
-        }
-        // The pair-before-connect gate first (fail-closed semantics).
-        if self.pair_gate.gate_detail(mac) == GateVerdict::FailClosed {
-            tracing::debug!(
-                "[BT-DEVICE] RSSI auto-connect withheld for {mac}: pair gate fail-closed"
-            );
-            return;
-        }
-        tracing::info!(
-            "[BT-DEVICE] Connection dispatched: {mac} (RSSI auto-connect: rssi={rssi} \
-             threshold={threshold} paired={paired})"
-        );
-        if let Err(e) = self.connect_device(mac) {
-            tracing::info!("[BT-DEVICE] Connection result: auto-connect for {mac} failed: {e}");
-        }
+        self.last_enumeration_error.lock_recover().clone()
     }
 
     /// `Connect` on the Device1 object (used by auto-connect and by
     /// Explicit connection paths).
     /// A tracked device by MAC, if present.
     pub fn device(&self, mac: &str) -> Option<BluezDevice> {
-        self.devices.lock().unwrap().get(mac).cloned()
+        self.devices.lock_recover().get(mac).cloned()
     }
 
     /// The adapter object path most recently observed, if any.
     pub fn adapter_path(&self) -> Option<String> {
-        self.adapter.lock().unwrap().clone()
+        self.adapter.lock_recover().clone()
     }
 
     /// Set a device property (Device1) through org.freedesktop.DBus
@@ -769,6 +623,7 @@ impl Monitor {
                 Ok(())
             });
         result.map_err(|e| zbus::Error::FDO(Box::new(zbus::fdo::Error::Failed(format!("{e}")))))?;
+        let _ = self.refresh_adapter_power("set-adapter-powered");
         Ok(())
     }
 
@@ -777,7 +632,7 @@ impl Monitor {
     /// Toward powered/ready.
     fn bump_adapter_watch(&self) {
         let (m, c) = &*self.adapter_watch;
-        let mut guard = m.lock().unwrap();
+        let mut guard = m.lock_recover();
         *guard += 1;
         drop(guard);
         c.notify_all();
@@ -787,9 +642,11 @@ impl Monitor {
     /// Signal loop bumped it or `bound` elapsed.
     fn wait_adapter_watch(&self, bound: std::time::Duration) {
         let (m, c) = &*self.adapter_watch;
-        let mut guard = m.lock().unwrap();
+        let mut guard = m.lock_recover();
         if *guard == 0 {
-            let (g, _timed_out) = c.wait_timeout(guard, bound).unwrap();
+            let (g, _timed_out) = c
+                .wait_timeout(guard, bound)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard = g;
         }
         *guard = 0;
@@ -831,8 +688,17 @@ impl Monitor {
             if last_state.is_none() && last_error.is_none() {
                 tracing::info!("[BT-STARTUP] Adapter power preflight for {path}");
             }
-            match crate::discovery::adapter_properties(&self.conn, &path) {
+            match crate::discovery::adapter_properties_with_settings(
+                &self.conn,
+                &path,
+                &self.settings,
+            ) {
                 Ok(props) => {
+                    let _ = self.adapter_power.observe_properties(
+                        Some(path.clone()),
+                        Some(&props),
+                        "startup-preflight",
+                    );
                     let powered = props
                         .get("Powered")
                         .and_then(|v| v.downcast_ref::<bool>().ok())
@@ -878,6 +744,11 @@ impl Monitor {
                     }
                 }
                 Err(e) => {
+                    let _ = self.adapter_power.observe_properties(
+                        Some(path.clone()),
+                        None,
+                        "startup-preflight-unreadable",
+                    );
                     last_error = Some(e.to_string());
                     tracing::warn!(
                         "[BT-STARTUP] Adapter properties unreadable (operation=GetAll, \
@@ -905,103 +776,108 @@ impl Monitor {
         }
     }
 
+    /// The original, flattened form (a `zbus` error). A vanished object
+    /// keeps its `UnknownObject` class (the manager's terminal
+    /// not-available classification matches it).
     pub fn connect_device(&self, mac: &str) -> zbus::Result<()> {
-        // DBUS.CONNECT_PATH_RESOLVE_ATTEMPTS (2; dbus.py:1360-1390):
-        // When BlueZ reports the resolved object missing, the stale
-        // Cached path is dropped, re-resolved and Connect repeated,
-        // Up to N attempts in total. Success, any other error, a
-        // Timeout or an unresolvable device ends the operation; each
-        // Attempt keeps the same Connect reply deadline.
-        let attempts = self.settings.connect_path_resolve_attempts.max(1);
-        for attempt in 1..=attempts {
-            let (path, result) = self.connect_once(mac);
-            match result {
-                Ok(()) => return Ok(()),
-                Err(failure) => {
-                    let rendered = format!("{failure}");
-                    let (name, message) = call_failure_error_parts(&failure);
-                    let missing = self
-                        .resolver
-                        .drop_resolved_path_if_missing(mac, &path, &name, &message);
-                    if missing && attempt < attempts {
-                        tracing::warn!(
-                            "[BT-DEVICE] {mac}: the resolved object went missing \
-                             ({rendered}); dropping the stale path and re-resolving \
-                             (attempt {attempt}/{attempts}, DBUS.CONNECT_PATH_RESOLVE_ATTEMPTS)"
-                        );
-                        continue;
-                    }
-                    // The failure carries the D-Bus error name and
-                    // Description (the CallFailure renders both); the
-                    // Caller's retry policy governs any retry. A
-                    // missing-object failure keeps its error CLASS
-                    // (UnknownObject, with the full rendering as the
-                    // message): the manager's terminal
-                    // device-not-available classification matches the
-                    // class, and flattening it into a plain Failed
-                    // message would lose it.
-                    tracing::warn!(
-                        "[BT-DEVICE] Connection result: {mac} Connect failed: {rendered} \
-                         (retry governed by the dispatch policy)"
-                    );
-                    let missing_object = self.settings.is_missing_object(&name, &message);
-                    return Err(zbus::Error::FDO(Box::new(if missing_object {
-                        zbus::fdo::Error::UnknownObject(rendered)
-                    } else {
-                        zbus::fdo::Error::Failed(rendered)
-                    })));
-                }
-            }
-        }
-        unreachable!("the loop returns on its last attempt")
+        self.connect_device_classified(mac).map_err(|f| {
+            zbus::Error::FDO(Box::new(
+                if f.kind == crate::connect_failure::ConnectFailureKind::Vanished {
+                    zbus::fdo::Error::UnknownObject(f.detail)
+                } else {
+                    zbus::fdo::Error::Failed(f.detail)
+                },
+            ))
+        })
     }
 
-    /// One Connect attempt: (the resolved object path used, the
-    /// Bounded call's outcome). An unresolvable device surfaces as an
-    /// Error against an empty path — the caller treats it as terminal
-    /// (the Python's "no Device1 object" early return).
-    fn connect_once(&self, mac: &str) -> (String, Result<(), crate::gatt::CallFailure>) {
-        let Some(path) = self.resolver.resolve_device_path(mac) else {
-            return (
-                String::new(),
-                Err(crate::gatt::CallFailure::Zbus(zbus::Error::FDO(Box::new(
-                    zbus::fdo::Error::UnknownObject(format!("no Device1 object for {mac}")),
-                )))),
-            );
+    /// Whether the adapter is `Powered` (read-only: never switches it on —
+    /// an adapter the user turned off must stay off). `None` = unreadable.
+    /// The read also updates the shared authoritative power state.
+    pub fn adapter_powered(&self) -> Option<bool> {
+        self.refresh_adapter_power("adapter-powered-read").powered
+    }
+
+    /// Wait until the adapter is READY, up to `timeout_s`, WITHOUT
+    /// forcing it on. Event-driven: the shared adapter power condvar wakes
+    /// on every transition, with `DBUS.WAIT_SAFETY_SLICE_S` as the
+    /// missed-signal safety slice that re-reads authoritative state.
+    /// `stop` is polled each wake (shutdown / cancel). True when READY.
+    pub fn wait_adapter_powered(&self, timeout_s: f64, stop: &dyn Fn() -> bool) -> bool {
+        let unbounded = timeout_s <= 0.0;
+        let deadline = if unbounded {
+            None
+        } else {
+            Some(std::time::Instant::now() + std::time::Duration::from_secs_f64(timeout_s.max(0.0)))
         };
-        tracing::info!("[BT-DEVICE] Connection dispatched: {mac} ({path})");
-        let obj_path = match ObjectPath::try_from(path.clone()) {
-            Ok(p) => p,
-            Err(e) => {
-                return (
-                    path,
-                    Err(crate::gatt::CallFailure::Zbus(zbus::Error::FDO(Box::new(
-                        zbus::fdo::Error::Failed(format!("{e}")),
-                    )))),
-                )
+        let slice_s = self.settings.wait_safety_slice_s.max(0.0);
+        loop {
+            if stop() {
+                return false;
             }
-        };
-        let proxy = match zbus::blocking::Proxy::new(
-            &self.conn,
-            self.settings.service_name.clone(),
-            obj_path,
-            self.settings.device_iface.clone(),
-        ) {
-            Ok(p) => p,
-            Err(e) => return (path, Err(crate::gatt::CallFailure::Zbus(e))),
-        };
-        // DBUS.CONNECT_TIMEOUT (30.0 default,): the
-        // Native Connect reply deadline.
-        let timeout = self.settings.connect_timeout_s;
-        let result: Result<(), crate::gatt::CallFailure> =
-            crate::gatt::GattClient::with_timeout(timeout, move || {
-                proxy.call_method("Connect", &())?;
-                Ok(())
-            });
-        if let Ok(()) = result {
-            tracing::info!("[BT-DEVICE] Connection result: {mac} Connect succeeded");
+            let snapshot = self.refresh_adapter_power("wait-adapter");
+            if snapshot.state == AdapterPowerState::Ready {
+                return true;
+            }
+            let now = std::time::Instant::now();
+            let mut remaining_s = 0.0;
+            if let Some(d) = deadline {
+                if now >= d {
+                    return false;
+                }
+                remaining_s = d.saturating_duration_since(now).as_secs_f64();
+            }
+            let bound = if slice_s > 0.0 {
+                if deadline.is_some() {
+                    slice_s.min(remaining_s)
+                } else {
+                    slice_s
+                }
+            } else if deadline.is_some() {
+                remaining_s
+            } else {
+                // Unbounded, pure event-driven: condvar wait wakes on the
+                // next transition or explicit cancellation notify.
+                0.0
+            };
+            if self.adapter_power.wait_until_ready(bound, 0.0, stop) {
+                return true;
+            }
+            if deadline.is_none() && slice_s == 0.0 && stop() {
+                return false;
+            }
         }
-        (path, result)
+    }
+
+    /// `connect_device` with the failure's TYPED reason (the retry
+    /// policies of the initial connect and the reconnect worker act on
+    /// it). Delegates to the single-flight, generation-guarded Connect
+    /// coordinator: no `Connect` while the adapter is not READY, at most
+    /// one outstanding operation per device, timeout/InProgress outcomes
+    /// reconciled against BlueZ state.
+    pub fn connect_device_classified(
+        &self,
+        mac: &str,
+    ) -> Result<(), crate::connect_failure::ConnectFailure> {
+        self.connect_gate.connect(mac)
+    }
+
+    /// Cancellable form for reconnect workers: cancellation wakes the
+    /// local waiter without discarding the slot's single-flight guard
+    /// (no second Connect is dispatched while the outstanding operation
+    /// may still be executing).
+    pub fn connect_device_classified_cancellable(
+        &self,
+        mac: &str,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(), crate::connect_failure::ConnectFailure> {
+        self.connect_gate.connect_cancellable(mac, cancelled)
+    }
+
+    /// Release every waiter parked on a pending/unresolved Connect at
+    /// shutdown; late background completions are rejected as stale.
+    pub fn cancel_pending_connects(&self, reason: &'static str) {
+        self.connect_gate.invalidate_all(reason);
     }
 
     /// `Disconnect` on the Device1 object.
@@ -1036,15 +912,15 @@ impl Monitor {
     fn handle_removed(&self, path: &str) {
         // Find which tracked device lived at this path.
         let mac = {
-            let devices = self.devices.lock().unwrap();
+            let devices = self.devices.lock_recover();
             devices
                 .iter()
                 .find(|(_, d)| d.path == path)
                 .map(|(mac, _)| mac.clone())
         };
         if let Some(mac) = mac {
-            self.devices.lock().unwrap().remove(&mac);
-            self.reported_ready.lock().unwrap().remove(&mac);
+            self.devices.lock_recover().remove(&mac);
+            self.reported_ready.lock_recover().remove(&mac);
             self.resolver.forget_device_path(&mac);
             tracing::info!("ASHA device removed: {mac}");
             self.emit(MonitorEvent::DeviceRemoved {
@@ -1060,6 +936,12 @@ impl Monitor {
         if !changed.keys().any(|k| relevant.contains(&k.as_str())) {
             return;
         }
+        // r15 / PHASE78 §3: a relevant device property moved — wake
+        // every ServicesResolved / Connected waiter at once (the
+        // authoritative re-read happens on the waiter's thread; this
+        // only latches the wake-up).
+        self.bump_device_watch();
+        self.connect_gate.notify_device_event();
         match self.resolver.managed_objects_async().await {
             Ok(objects) => {
                 // The property change is applied by re-reading the object
@@ -1086,7 +968,7 @@ impl Monitor {
 
     /// The currently tracked device snapshots (test/inspection).
     pub fn devices(&self) -> Vec<BluezDevice> {
-        self.devices.lock().unwrap().values().cloned().collect()
+        self.devices.lock_recover().values().cloned().collect()
     }
 
     /// Does the monitor currently track the device `device` names?
@@ -1100,7 +982,7 @@ impl Monitor {
     /// By MAC, and BlueZ reports addresses in uppercase while a
     /// Request path may carry any casing.
     pub fn knows_device(&self, device: &str) -> bool {
-        let devices = self.devices.lock().unwrap();
+        let devices = self.devices.lock_recover();
         let mac = device
             .rsplit("dev_")
             .next()
@@ -1114,12 +996,4 @@ impl Monitor {
     pub fn dbus_settings(&self) -> &DbusSettings {
         &self.settings
     }
-}
-
-/// The (error name, message) pair of a failed call for the
-/// Missing/stale-object marker classification: the rendered failure
-/// Embeds the D-Bus error name (zbus's Display), so the marker
-/// Substring search over "name message" sees the full text.
-fn call_failure_error_parts(failure: &crate::gatt::CallFailure) -> (String, String) {
-    (failure.to_string(), String::new())
 }

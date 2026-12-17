@@ -18,21 +18,18 @@ fn asha_service_data(caps: u8, prefix: [u8; 4]) -> Vec<u8> {
     v
 }
 
-fn store_in_temp(tag: &str) -> KnownAidsStore {
-    let dir = std::env::temp_dir().join(format!(
-        "asha_cross_{tag}_{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    KnownAidsStore::open(dir.join("known_hearing_aids.json")).unwrap()
+fn store_in_temp(tag: &str) -> (KnownAidsStore, tempfile::TempDir) {
+    let dir = tempfile::Builder::new()
+        .prefix(&format!("asha_cross_{tag}_"))
+        .tempdir()
+        .unwrap();
+    let store = KnownAidsStore::open(dir.path().join("known_hearing_aids.json")).unwrap();
+    (store, dir)
 }
 
 #[test]
 fn an_advertisement_matches_the_persisted_known_aid() {
-    let store = store_in_temp("match");
+    let (store, _dir) = store_in_temp("match");
 
     // What DeviceReady writes: the GATT-verified identity.
     store.remember(&AshaIdentity {
@@ -68,7 +65,7 @@ fn an_advertisement_matches_the_persisted_known_aid() {
 
 #[test]
 fn the_right_side_of_the_same_pair_is_a_different_record() {
-    let store = store_in_temp("sides");
+    let (store, _dir) = store_in_temp("sides");
     store.remember(&AshaIdentity {
         mac: "AA:00:00:00:00:01".to_owned(),
         side: Side::Left,
@@ -96,7 +93,7 @@ fn the_right_side_of_the_same_pair_is_a_different_record() {
 
 #[test]
 fn an_unknown_advert_finds_nothing() {
-    let store = store_in_temp("unknown");
+    let (store, _dir) = store_in_temp("unknown");
     store.remember(&AshaIdentity {
         mac: "AA:00:00:00:00:01".to_owned(),
         side: Side::Left,

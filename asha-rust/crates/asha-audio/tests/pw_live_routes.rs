@@ -26,9 +26,12 @@
 //! ```
 #![allow(dead_code)]
 
+#[path = "common/live_env.rs"]
+mod live_env;
+
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -40,6 +43,8 @@ use pipewire::spa::param::audio::{AudioFormat, AudioInfoRaw};
 use pipewire::spa::pod::Pod;
 use pipewire::spa::utils::Direction;
 use pipewire::stream::{Stream, StreamRc};
+
+use live_env::{ChildGuard, LiveEnv};
 
 fn have(binary: &str) -> bool {
     Command::new("which")
@@ -66,7 +71,9 @@ fn wait_for(mut cond: impl FnMut() -> bool, timeout: Duration, what: &str) {
 /// runtime dir (never the user's session).
 struct LiveGraph {
     dir: PathBuf,
-    children: Vec<Child>,
+    _root: tempfile::TempDir,
+    _env: LiveEnv,
+    children: Vec<ChildGuard>,
 }
 
 impl LiveGraph {
@@ -89,7 +96,12 @@ impl LiveGraph {
                 return None;
             }
         }
-        let dir = tempfile::tempdir().unwrap().keep();
+        let mut env_guard = LiveEnv::new();
+        let tempdir = tempfile::Builder::new()
+            .prefix("asha-live-routes.")
+            .tempdir()
+            .unwrap();
+        let dir = tempdir.path().to_path_buf();
         let run = dir.join("run");
         fs::create_dir_all(&run).unwrap();
         #[cfg(unix)]
@@ -165,14 +177,14 @@ impl LiveGraph {
                 root.join("usr/lib/x86_64-linux-gnu").display().to_string(),
             ));
         }
-        let spawn = |prog: &str, args: &[&str], log: &str| -> Child {
+        let spawn = |prog: &str, args: &[&str], log: &str| -> ChildGuard {
             let mut c = Command::new(prog);
             c.args(args)
                 .envs(env.iter().cloned())
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(fs::File::create(dir.join(log)).unwrap());
-            c.spawn().unwrap_or_else(|e| panic!("spawn {prog}: {e}"))
+            ChildGuard::new(c.spawn().unwrap_or_else(|e| panic!("spawn {prog}: {e}")))
         };
         let mut children = Vec::new();
         children.push(spawn(
@@ -197,16 +209,21 @@ impl LiveGraph {
         wait_for(
             || {
                 let dump = pw_dump(&run);
-                (dump.contains("\"application.name\": \"WirePlumber\"")
-                    || dump.contains("\"application.name\":\"WirePlumber\""))
-                    && (dump.contains("\"application.name\": \"WirePlumber [export]\"")
-                        || dump.contains("\"application.name\":\"WirePlumber [export]\""))
+                let has = |name: &str| {
+                    dump.contains(&format!("\"application.name\": \"{name}\""))
+                        || dump.contains(&format!("\"application.name\":\"{name}\""))
+                };
+                // The auxiliary client is named "WirePlumber [export]" on
+                // some versions and "WirePlumber [client]" on WirePlumber
+                // 0.5.x (same readiness rule as asha-sink's live_graph).
+                has("WirePlumber") && (has("WirePlumber [export]") || has("WirePlumber [client]"))
             },
+            // [Task 10-C justification] 30 s outer bound for a condition that completes in well under a second on this hardware (see docs/TESTING.md); generous because CI runners stall, never to mask slowness — a real regression trips this at 30 s and the suite stays RED.
             Duration::from_secs(30),
             "wireplumber clients",
         );
-        std::env::set_var("XDG_RUNTIME_DIR", &run);
-        std::env::remove_var("PIPEWIRE_REMOTE");
+        env_guard.set("XDG_RUNTIME_DIR", run.as_os_str());
+        env_guard.remove("PIPEWIRE_REMOTE");
         // The IN-PROCESS client (NativeBackend::connect) resolves SPA
         // plugins and its protocol modules from the same validated
         // sysroot the daemons use — without these pw_context_new
@@ -214,18 +231,30 @@ impl LiveGraph {
         // as hw_volume_pipewire's connect helper).
         if let Ok(root) = std::env::var("ASHA_PW_SYSROOT") {
             let root = std::path::PathBuf::from(root);
-            std::env::set_var(
+            env_guard.set(
                 "SPA_PLUGIN_DIR",
-                root.join("usr/lib/x86_64-linux-gnu/spa-0.2"),
+                root.join("usr/lib/x86_64-linux-gnu/spa-0.2").as_os_str(),
             );
-            std::env::set_var("PIPEWIRE_CONFIG_DIR", root.join("usr/share/pipewire"));
-            std::env::set_var(
+            env_guard.set(
+                "PIPEWIRE_CONFIG_DIR",
+                root.join("usr/share/pipewire").as_os_str(),
+            );
+            env_guard.set(
                 "PIPEWIRE_MODULE_DIR",
-                root.join("usr/lib/x86_64-linux-gnu/pipewire-0.3"),
+                root.join("usr/lib/x86_64-linux-gnu/pipewire-0.3")
+                    .as_os_str(),
             );
-            std::env::set_var("LD_LIBRARY_PATH", root.join("usr/lib/x86_64-linux-gnu"));
+            env_guard.set(
+                "LD_LIBRARY_PATH",
+                root.join("usr/lib/x86_64-linux-gnu").as_os_str(),
+            );
         }
-        Some(LiveGraph { dir: run, children })
+        Some(LiveGraph {
+            dir: run,
+            _root: tempdir,
+            _env: env_guard,
+            children,
+        })
     }
 
     fn command(&self, prog: &str) -> Command {
@@ -238,10 +267,8 @@ impl LiveGraph {
 impl Drop for LiveGraph {
     fn drop(&mut self) {
         for child in self.children.iter_mut().rev() {
-            let _ = child.kill();
-            let _ = child.wait();
+            child.terminate();
         }
-        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 

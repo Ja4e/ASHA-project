@@ -135,8 +135,14 @@ static STATE: OnceLock<LoggerState> = OnceLock::new();
 
 /// `localtime_r`'s broken-down time for one epoch instant.
 fn local_hms(secs: i64) -> (i32, i32, i32) {
+    // SAFETY: libc::tm is a POD struct of plain integers (valid at
+    // all zero — no references/niches); `t` is a live local and
+    // localtime_r WRITES only tm (re-entrant — no static state);
+    // both borrows are valid, aligned, exclusive; result checked.
     let t = secs as libc::time_t;
+    // SAFETY: see the detailed invariants above; this block holds.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: see the detailed invariants above; this block holds.
     let ok = unsafe { !libc::localtime_r(&t, &mut tm).is_null() };
     if ok {
         (tm.tm_hour, tm.tm_min, tm.tm_sec)
@@ -224,6 +230,9 @@ pub fn init(debug: bool, log_file: Option<&str>, colors: ColorTable) {
     });
     let _ = STATE.set(LoggerState {
         level: if debug { DEBUG } else { INFO },
+        // SAFETY: isatty takes the fixed STDERR_FILENO constant (a
+        // valid open descriptor for this process's lifetime) and
+        // reads only the tty flag — no memory, no side effects.
         colors: unsafe { libc::isatty(libc::STDERR_FILENO) } == 1,
         colors_table: colors,
         file,
@@ -664,19 +673,52 @@ mod tests {
         assert!(redaction.extra.is_empty());
     }
 
+    extern "C" {
+        fn tzset();
+    }
+
+    /// Serializes TZ mutation within this test binary and restores the
+    /// previous TZ and libc timezone state on drop (including panic unwind).
+    struct TzGuard {
+        _serial: std::sync::MutexGuard<'static, ()>,
+        saved: Option<std::ffi::OsString>,
+    }
+
+    impl TzGuard {
+        fn set(value: &str) -> Self {
+            static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let serial = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let saved = std::env::var_os("TZ");
+            std::env::set_var("TZ", value);
+            // SAFETY: tzset only re-reads the TZ environment into libc's
+            // per-process timezone state; it touches no Rust-owned memory.
+            unsafe { tzset() };
+            Self {
+                _serial: serial,
+                saved,
+            }
+        }
+    }
+
+    impl Drop for TzGuard {
+        fn drop(&mut self) {
+            match self.saved.take() {
+                Some(value) => std::env::set_var("TZ", value),
+                None => std::env::remove_var("TZ"),
+            }
+            // SAFETY: same as TzGuard::set: pure libc timezone re-read,
+            // no Rust-owned memory involved.
+            unsafe { tzset() };
+        }
+    }
+
     #[test]
     fn local_time_honors_the_timezone() {
         // Epoch (1970-01-01T00:00Z) under a fixed POSIX TZ: "UTC-2"
         // Means UTC+2 (POSIX sign inversion) -> 02:00:00. tzset is
-        // Not exposed by the libc crate; declare it locally.
-        extern "C" {
-            fn tzset();
-        }
-        unsafe { std::env::set_var("TZ", "UTC-2") };
-        unsafe { tzset() };
+        // Not exposed by the libc crate; declared above.
+        let _tz = TzGuard::set("UTC-2");
         let (h, m, s) = local_hms(0);
-        unsafe { std::env::remove_var("TZ") };
-        unsafe { tzset() };
         assert_eq!((h, m, s), (2, 0, 0));
     }
 

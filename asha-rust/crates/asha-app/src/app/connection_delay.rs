@@ -26,6 +26,7 @@
 //! deterministically testable; production callers pass
 //! `Instant::now()`.
 
+use asha_core::poison::PoisonPolicy;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -142,7 +143,7 @@ impl ConnectionDelayManager {
 
     /// `is_active()` (connector.py:748's dispatch gate).
     pub fn is_active(&self, now: Instant) -> bool {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock_recover();
         Self::active_locked(&mut state, now, &self.logger)
     }
 
@@ -152,7 +153,7 @@ impl ConnectionDelayManager {
         if !self.eligible(dtype, primary, secondary) {
             return false;
         }
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock_recover();
         if Self::active_locked(&mut state, now, &self.logger) {
             return false;
         }
@@ -167,7 +168,7 @@ impl ConnectionDelayManager {
 
     /// `reset()` (delay.py:57-60).
     pub fn reset(&self) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock_recover();
         state.active = false;
     }
 

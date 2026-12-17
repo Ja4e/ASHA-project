@@ -1,0 +1,24 @@
+{
+    "APP": {
+        "SESSION": {
+            "DEVICES": {
+                "PRIMARY_DEVICES": [
+                    "My left hearing aid"
+                ],
+                "SECONDARY_DEVICES": [
+                    "My right hearing aid"
+                ]
+            }
+        }
+    },
+    "BLUETOOTH": {
+        "DBUS": {
+            "USE_DBUS": true
+        }
+    },
+    "UI": {
+        "APPLICATION": {
+            "ENABLED": true
+        }
+    }
+}

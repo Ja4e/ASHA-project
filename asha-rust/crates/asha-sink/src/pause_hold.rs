@@ -31,6 +31,7 @@
 //!   pause stops the sides immediately. Zero is a CONFIGURED value
 //!   (the immediate stop), never "unset" or "use the default".
 
+use asha_core::poison::PoisonPolicy;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -160,7 +161,7 @@ fn hold_spawn_failed_fallback(
         hold_healthy.store(false, Ordering::Relaxed);
         *token = 0;
     }
-    buffer.lock().unwrap().stream_stop();
+    buffer.lock_recover().stream_stop();
 }
 
 /// The ticker body ([`engage_pause_hold`]'s ticker thread). Every
@@ -231,7 +232,7 @@ fn hold_ticker(
             // the expiry-vs-resume race is decided before the stop
             // lands.
             clear_if_mine(&hold_active);
-            let mut b = buffer.lock().unwrap();
+            let mut b = buffer.lock_recover();
             if !flags_still_mine() {
                 return; // a resume won the race mid-stop: keep it up
             }
@@ -242,12 +243,12 @@ fn hold_ticker(
         // (a device removal, an external stop, the sink's teardown):
         // a hold with nothing to keep alive exits instead of ticking
         // forever.
-        if !buffer.lock().unwrap().is_device_streaming() {
+        if !buffer.lock_recover().is_device_streaming() {
             clear_if_mine(&hold_active);
             return;
         }
         if policy.ticker_feeds_silence {
-            let ok = buffer.lock().unwrap().send_silence();
+            let ok = buffer.lock_recover().send_silence();
             if ok {
                 failing_since = None;
             } else {
@@ -265,7 +266,7 @@ fn hold_ticker(
                     // completed-stop end state without a write.
                     clear_if_mine(&hold_healthy);
                     clear_if_mine(&hold_active);
-                    let mut b = buffer.lock().unwrap();
+                    let mut b = buffer.lock_recover();
                     if !flags_still_mine() {
                         return; // a resume won the race
                     }

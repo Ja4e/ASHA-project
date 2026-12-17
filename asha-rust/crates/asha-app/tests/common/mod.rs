@@ -14,7 +14,8 @@ pub mod xclose;
 /// processes with X activity at the same time steal each other's
 /// windows and starve each other's polls. This lock serializes the
 /// X-based tests ACROSS BINARIES (cargo runs test binaries in
-/// parallel) through a file lock in /tmp.
+/// parallel) through a file lock in the build's integration-test temp
+/// directory (shared by every asha-app test binary, isolated from /tmp).
 pub struct XSerial(std::fs::File);
 
 impl XSerial {
@@ -23,7 +24,17 @@ impl XSerial {
         // open-file-description, so it serializes BOTH the test
         // threads of one binary AND the parallel test binaries, and
         // it is MSRV-clean (libc has had flock forever).
-        let f = std::fs::File::create("/tmp/asha-gui-x-serial.lock").unwrap();
+        let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("asha-gui-x-serial.lock");
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
         unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) };
         XSerial(f)
     }

@@ -81,8 +81,8 @@ impl ApplicationObjectManager {
     ) -> HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedValue>>> {
         let mut props = HashMap::new();
         let uuids: Vec<String> = self.uuids.clone();
-        let uuid_value = OwnedValue::try_from(Value::new(uuids))
-            .unwrap_or_else(|_| Value::from(0u8).try_into().expect("owned u8"));
+        let uuid_value =
+            OwnedValue::try_from(Value::new(uuids)).unwrap_or_else(|_| OwnedValue::from(0u8));
         props.insert("UUIDs".to_owned(), uuid_value);
         let mut interfaces = HashMap::new();
         interfaces.insert(GATT_PROFILE_IFACE.to_owned(), props);
@@ -237,11 +237,8 @@ impl GattProfileRegistration {
             adapter_path.as_str(),
             IFACE_GATT_MANAGER,
         );
-        if let Ok(gm) = gm {
-            let _ = gm.call_method(
-                "UnregisterApplication",
-                &(ObjectPath::try_from(APPLICATION_PATH).unwrap(),),
-            );
+        if let (Ok(gm), Ok(app_path)) = (gm, ObjectPath::try_from(APPLICATION_PATH)) {
+            let _ = gm.call_method("UnregisterApplication", &(app_path,));
         }
         let server = self.async_conn.object_server();
         if let Ok(p) = ObjectPath::try_from(GATT_PROFILE_PATH) {

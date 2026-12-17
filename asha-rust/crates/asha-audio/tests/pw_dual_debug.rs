@@ -1,4 +1,6 @@
 #![cfg(feature = "pipewire")]
+#[path = "common/live_env.rs"]
+mod live_env;
 // Direct repro of native_dual_output_end_to_end using the SAME
 // backend API, but dumping the graph at each stage to find where
 // tgt_a's audio goes silent. Run with the same env as the live
@@ -485,16 +487,25 @@ fn write_wav(path: &std::path::Path, rate: u32, secs: u32, freq: f64) {
 mod live {
     use std::fs;
     use std::path::PathBuf;
-    use std::process::{Child, Command, Stdio};
+    use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
+
+    use super::live_env::{ChildGuard, LiveEnv};
 
     pub struct LiveGraph {
         pub dir: PathBuf,
-        children: Vec<Child>,
+        _root: tempfile::TempDir,
+        _env: LiveEnv,
+        children: Vec<ChildGuard>,
     }
     impl LiveGraph {
         pub fn start() -> Option<LiveGraph> {
-            let dir = std::env::temp_dir().join(format!("asha-dbg-{}", std::process::id()));
+            let mut env_guard = LiveEnv::new();
+            let tempdir = tempfile::Builder::new()
+                .prefix("asha-dbg.")
+                .tempdir()
+                .unwrap();
+            let dir = tempdir.path().to_path_buf();
             let run = dir.join("run");
             fs::create_dir_all(&run).unwrap();
             use std::os::unix::fs::PermissionsExt;
@@ -542,14 +553,14 @@ mod live {
                 ));
             }
             let mut children = Vec::new();
-            let spawn = |prog: &str, args: &[&str], log: &str| -> Child {
+            let spawn = |prog: &str, args: &[&str], log: &str| -> ChildGuard {
                 let mut c = Command::new(prog);
                 c.args(args)
                     .envs(env.iter().cloned())
                     .stdin(Stdio::null())
                     .stdout(Stdio::null());
                 c.stderr(fs::File::create(dir.join(log)).unwrap());
-                c.spawn().unwrap_or_else(|e| panic!("spawn {prog}: {e}"))
+                ChildGuard::new(c.spawn().unwrap_or_else(|e| panic!("spawn {prog}: {e}")))
             };
             children.push(spawn(
                 "dbus-daemon",
@@ -568,31 +579,41 @@ mod live {
             // asynchronously; the original test checks the dump for
             // the WirePlumber client names).
             std::thread::sleep(Duration::from_secs(4));
-            std::env::set_var("XDG_RUNTIME_DIR", &run);
-            std::env::remove_var("PIPEWIRE_REMOTE");
+            env_guard.set("XDG_RUNTIME_DIR", run.as_os_str());
+            env_guard.remove("PIPEWIRE_REMOTE");
             if let Ok(root) = std::env::var("ASHA_PW_SYSROOT") {
                 let root = PathBuf::from(root);
-                std::env::set_var(
+                env_guard.set(
                     "SPA_PLUGIN_DIR",
-                    root.join("usr/lib/x86_64-linux-gnu/spa-0.2"),
+                    root.join("usr/lib/x86_64-linux-gnu/spa-0.2").as_os_str(),
                 );
-                std::env::set_var("PIPEWIRE_CONFIG_DIR", root.join("usr/share/pipewire"));
-                std::env::set_var(
+                env_guard.set(
+                    "PIPEWIRE_CONFIG_DIR",
+                    root.join("usr/share/pipewire").as_os_str(),
+                );
+                env_guard.set(
                     "PIPEWIRE_MODULE_DIR",
-                    root.join("usr/lib/x86_64-linux-gnu/pipewire-0.3"),
+                    root.join("usr/lib/x86_64-linux-gnu/pipewire-0.3")
+                        .as_os_str(),
                 );
-                std::env::set_var("LD_LIBRARY_PATH", root.join("usr/lib/x86_64-linux-gnu"));
+                env_guard.set(
+                    "LD_LIBRARY_PATH",
+                    root.join("usr/lib/x86_64-linux-gnu").as_os_str(),
+                );
             }
-            Some(LiveGraph { dir: run, children })
+            Some(LiveGraph {
+                dir: run,
+                _root: tempdir,
+                _env: env_guard,
+                children,
+            })
         }
     }
     impl Drop for LiveGraph {
         fn drop(&mut self) {
             for c in self.children.iter_mut().rev() {
-                let _ = c.kill();
-                let _ = c.wait();
+                c.terminate();
             }
-            let _ = fs::remove_dir_all(&self.dir);
         }
     }
     pub fn wait_for<F: Fn() -> bool>(f: F, to: Duration, what: &str) {

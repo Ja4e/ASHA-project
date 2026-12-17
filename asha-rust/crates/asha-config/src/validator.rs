@@ -62,21 +62,14 @@ pub fn file_diagnostics(data: &Map<String, Value>) -> (Vec<String>, Vec<String>)
                 continue;
             }
             if prefixes.contains(&key) {
-                if !value.is_object() {
+                if let Some(section) = value.as_object() {
+                    walk(section, &key, known, prefixes, errors, warnings);
+                } else {
                     errors.push(format!(
                         "{key}: {} ({}); expected section object",
                         value_repr(value),
                         py_type_name(value)
                     ));
-                } else {
-                    walk(
-                        value.as_object().unwrap(),
-                        &key,
-                        known,
-                        prefixes,
-                        errors,
-                        warnings,
-                    );
                 }
             } else {
                 warnings.push(format!(
@@ -124,6 +117,20 @@ pub fn file_diagnostics(data: &Map<String, Value>) -> (Vec<String>, Vec<String>)
         }
     }
     // Canonical hierarchical names win over every older spelling.
+    // A registered key that is ALSO a canonical section prefix (for
+    // example AUDIO.BACKEND is both a legacy flat key and the parent
+    // object of AUDIO.BACKEND.MODE / FALLBACK_POLICY) is a section
+    // when the document holds the canonical nested object there — not
+    // a legacy value. Treating that object as a legacy value produced
+    // false conflict warnings on every generated canonical config.
+    let canonical_sections: std::collections::HashSet<String> = REGISTRY
+        .canonical
+        .values()
+        .flat_map(|canon| {
+            let parts: Vec<&str> = canon.split('.').collect();
+            (1..parts.len()).map(move |i| parts[..i].join("."))
+        })
+        .collect();
     let mut legacy_in_use: Vec<(String, String)> = Vec::new();
     for (rid, canon) in &REGISTRY.canonical {
         if rid == canon {
@@ -138,6 +145,9 @@ pub fn file_diagnostics(data: &Map<String, Value>) -> (Vec<String>, Vec<String>)
             let Some(old_value) = lookup(&spelling) else {
                 continue;
             };
+            if canonical_sections.contains(&spelling) && old_value.is_object() {
+                continue;
+            }
             legacy_in_use.push((spelling.clone(), canon.clone()));
             if let Some(new_value) = new_value {
                 if new_value != old_value {
@@ -396,9 +406,10 @@ fn check_list_items(
     };
     if rule.command_matrix {
         if items.iter().any(|cmd| {
-            !cmd.is_array()
-                || cmd.as_array().unwrap().is_empty()
-                || cmd.as_array().unwrap().iter().any(|a| !a.is_string())
+            let Some(commands) = cmd.as_array() else {
+                return true;
+            };
+            commands.is_empty() || commands.iter().any(|a| !a.is_string())
         }) {
             fail("expected list of nonempty command lists containing strings");
         }
@@ -788,5 +799,41 @@ mod tests {
         assert!(check_percent_format("base-%%").is_err()); // zero conversions
         assert!(check_percent_format("%s-%s").is_err()); // two
         assert!(check_percent_format("%d").is_err()); // not a string conversion
+    }
+
+    #[test]
+    fn canonical_nested_audio_backend_section_is_not_a_legacy_conflict() {
+        let mut file = Map::new();
+        file.insert("AUDIO".to_owned(), {
+            let mut audio = Map::new();
+            audio.insert("BACKEND".to_owned(), {
+                let mut backend = Map::new();
+                backend.insert("MODE".to_owned(), Value::from("legacy"));
+                backend.insert("FALLBACK_POLICY".to_owned(), Value::from("once"));
+                Value::Object(backend)
+            });
+            Value::Object(audio)
+        });
+        let (errors, warnings) = file_diagnostics(&file);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(
+            !warnings.iter().any(|w| w.contains("AUDIO.BACKEND")),
+            "canonical nested section must not warn: {warnings:?}"
+        );
+    }
+
+    #[test]
+    fn flat_legacy_audio_backend_value_still_warns() {
+        let mut file = Map::new();
+        file.insert("AUDIO".to_owned(), {
+            let mut audio = Map::new();
+            audio.insert("BACKEND".to_owned(), Value::from("native-only"));
+            Value::Object(audio)
+        });
+        let (_, warnings) = file_diagnostics(&file);
+        assert!(
+            warnings.iter().any(|w| w.contains("AUDIO.BACKEND")),
+            "a real legacy flat value must still warn: {warnings:?}"
+        );
     }
 }

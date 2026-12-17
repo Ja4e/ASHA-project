@@ -18,6 +18,7 @@
 //! * characteristic resolutions are cached per (epoch, device path) —
 //!   the `ConnectionGattCache` generation model.
 
+use asha_core::poison::PoisonPolicy;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -49,6 +50,11 @@ pub struct Resolver {
 
 #[derive(Default)]
 struct ResolverInner {
+    /// The currently tracked adapter object path. When set, device
+    /// resolution only accepts Device1 objects under this adapter so a
+    /// stale device path from a previously tracked adapter cannot be
+    /// selected after a preferred-adapter switch/fallback.
+    preferred_adapter: Option<String>,
     /// mac (lowercase) → device object path (positive cache only).
     device_paths: HashMap<String, String>,
     /// mac (lowercase) → when the device path in
@@ -95,7 +101,7 @@ impl Resolver {
     }
 
     pub fn enumerate_count(&self) -> u64 {
-        self.inner.lock().unwrap().enumerate_count
+        self.inner.lock_recover().enumerate_count
     }
 
     /// `GetManagedObjects` (counted; the failure is the
@@ -117,7 +123,7 @@ impl Resolver {
     }
 
     pub fn managed_objects(&self) -> zbus::Result<ManagedObjects> {
-        let cached = self.inner.lock().unwrap().om_path;
+        let cached = self.inner.lock_recover().om_path;
         let mut first_err = None;
         for path in cached.into_iter().chain(
             OM_PATH_CANDIDATES
@@ -137,7 +143,7 @@ impl Resolver {
                         HashMap<String, HashMap<String, OwnedValue>>,
                     > = reply.body().deserialize()?;
                     self.remember_om_path(path);
-                    self.inner.lock().unwrap().enumerate_count += 1;
+                    self.inner.lock_recover().enumerate_count += 1;
                     return Ok(ManagedObjects::from_typed(typed));
                 }
                 Err(e) => {
@@ -155,7 +161,7 @@ impl Resolver {
     /// The async flavor of [`Self::managed_objects`] (for callers
     /// already driving a runtime).
     pub async fn managed_objects_async(&self) -> zbus::Result<ManagedObjects> {
-        let cached = self.inner.lock().unwrap().om_path;
+        let cached = self.inner.lock_recover().om_path;
         let mut first_err = None;
         for path in cached.into_iter().chain(
             OM_PATH_CANDIDATES
@@ -176,7 +182,7 @@ impl Resolver {
                         HashMap<String, HashMap<String, OwnedValue>>,
                     > = reply.body().deserialize()?;
                     self.remember_om_path(path);
-                    self.inner.lock().unwrap().enumerate_count += 1;
+                    self.inner.lock_recover().enumerate_count += 1;
                     return Ok(ManagedObjects::from_typed(typed));
                 }
                 Err(e) => {
@@ -194,7 +200,7 @@ impl Resolver {
     /// Cache a working ObjectManager path, logging the (re)discovery of
     /// a non-default layout once.
     fn remember_om_path(&self, path: &'static str) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_recover();
         if inner.om_path != Some(path) {
             tracing::debug!("ObjectManager answering at {path}");
             inner.om_path = Some(path);
@@ -203,20 +209,38 @@ impl Resolver {
 
     /// The ObjectManager path that last answered, if any (tests).
     pub fn object_manager_path(&self) -> Option<&'static str> {
-        self.inner.lock().unwrap().om_path
+        self.inner.lock_recover().om_path
+    }
+
+    /// Restrict device-path resolution to the tracked adapter object.
+    /// Changing the tracked adapter drops cached positive device paths
+    /// so a stale path from the previous adapter cannot be reused.
+    pub fn set_preferred_adapter(&self, adapter_path: Option<String>) {
+        let mut inner = self.inner.lock_recover();
+        if inner.preferred_adapter != adapter_path {
+            inner.preferred_adapter = adapter_path;
+            inner.device_paths.clear();
+            inner.device_path_seen.clear();
+        }
     }
 
     /// Return the real `org.bluez.Device1` object path for `mac`, or
     /// `None`. Positive resolutions are cached; misses re-resolve on
-    /// every call.
+    /// every call. When a tracked adapter is known, only Device1
+    /// objects under that adapter are eligible (multiple adapters can
+    /// export the same address).
     pub fn resolve_device_path(&self, mac: &str) -> Option<String> {
         let key = mac.trim().to_ascii_lowercase();
         if key.is_empty() {
             return None;
         }
-        if let Some(cached) = self.inner.lock().unwrap().device_paths.get(&key) {
-            return Some(cached.clone());
-        }
+        let preferred = {
+            let inner = self.inner.lock_recover();
+            if let Some(cached) = inner.device_paths.get(&key) {
+                return Some(cached.clone());
+            }
+            inner.preferred_adapter.clone()
+        };
         let objects = match self.managed_objects() {
             Ok(o) => o,
             Err(e) => {
@@ -227,7 +251,21 @@ impl Resolver {
                 return None;
             }
         };
-        let resolved = match objects.match_device_path(mac, &self.settings.device_iface) {
+        let resolved = if let Some(adapter_path) = preferred.as_deref() {
+            let prefix = format!("{adapter_path}/");
+            let target = mac.trim();
+            objects.0.iter().find_map(|(path, obj)| {
+                if !path.starts_with(&prefix) {
+                    return None;
+                }
+                let props = obj.interfaces.get(&self.settings.device_iface)?;
+                let addr = props.get("Address")?.as_str()?;
+                addr.eq_ignore_ascii_case(target).then(|| path.clone())
+            })
+        } else {
+            objects.match_device_path(mac, &self.settings.device_iface)
+        };
+        let resolved = match resolved {
             Some(p) => p,
             None => {
                 self.log_path_miss(mac);
@@ -236,7 +274,7 @@ impl Resolver {
         };
         tracing::debug!("Resolved Device1 {mac} -> {resolved}");
         {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.lock_recover();
             // DBUS.CACHE_MAX_SIZE (64): the clear-on-overflow guard.
             if inner.device_paths.len() > self.settings.cache_max_size {
                 inner.device_paths.clear();
@@ -269,7 +307,7 @@ impl Resolver {
         let key = mac.trim().to_ascii_lowercase();
         let interval = Duration::from_secs_f64(self.settings.path_miss_log_interval_s.max(0.0));
         {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.lock_recover();
             let fresh = inner
                 .fail_log
                 .get(&key)
@@ -298,7 +336,7 @@ impl Resolver {
         let now = Instant::now();
         let key = mac.trim().to_ascii_lowercase();
         let interval = Duration::from_secs_f64(self.settings.path_miss_log_interval_s.max(0.0));
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_recover();
         let fresh = inner
             .path_miss_log
             .get(&key)
@@ -317,8 +355,7 @@ impl Resolver {
     /// Drop the cached resolution (device removed / re-paired).
     pub fn forget_device_path(&self, mac: &str) {
         self.inner
-            .lock()
-            .unwrap()
+            .lock_recover()
             .device_paths
             .remove(&mac.trim().to_ascii_lowercase());
     }
@@ -336,7 +373,7 @@ impl Resolver {
             return false;
         }
         let key = mac.trim().to_ascii_lowercase();
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_recover();
         if inner.device_paths.get(&key).map(String::as_str) == Some(path) {
             inner.device_paths.remove(&key);
             inner.device_path_seen.remove(&key);
@@ -355,8 +392,7 @@ impl Resolver {
         let uuid_key = uuid.trim().to_ascii_lowercase();
         if let Some(cached) = self
             .inner
-            .lock()
-            .unwrap()
+            .lock_recover()
             .characteristic_paths
             .get(&cache_key)
             .and_then(|m| m.get(&uuid_key))
@@ -379,7 +415,7 @@ impl Resolver {
             })?
             .path
             .clone();
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_recover();
         inner
             .characteristic_paths
             .entry(cache_key)
@@ -416,7 +452,7 @@ impl Resolver {
     /// connection/bluez lifetime can never be applied. Called on
     /// disconnect, services-changed and BlueZ restart.
     pub fn invalidate_all(&self) -> u64 {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_recover();
         inner.device_paths.clear();
         inner.device_path_seen.clear();
         inner.characteristic_paths.clear();
@@ -437,12 +473,11 @@ impl Resolver {
     pub fn invalidate_device(&self, mac: &str) {
         let epoch = self.epoch();
         let key = mac.trim().to_ascii_lowercase();
-        let Some(path) = self.inner.lock().unwrap().device_paths.get(&key).cloned() else {
+        let Some(path) = self.inner.lock_recover().device_paths.get(&key).cloned() else {
             return;
         };
         self.inner
-            .lock()
-            .unwrap()
+            .lock_recover()
             .characteristic_paths
             .remove(&(epoch, path));
     }

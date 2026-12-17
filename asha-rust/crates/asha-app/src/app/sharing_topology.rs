@@ -33,6 +33,7 @@ use std::sync::Mutex;
 
 use asha_audio::routing::RoutingBackend;
 use asha_core::channel::ChannelMode;
+use asha_core::poison::PoisonPolicy;
 
 use crate::logging::Logger;
 use crate::persistence::ChannelPersistenceSettings;
@@ -219,7 +220,7 @@ pub fn apply_channel_selection(
     //    GUI refresh reflects the actual backend state even when the
     //    save fails.
     let pair = {
-        let mut state = live.lock().unwrap();
+        let mut state = live.lock_recover();
         if side1 {
             state.chan1 = mode;
         } else {
@@ -237,18 +238,18 @@ pub fn apply_channel_selection(
         pair.1.as_str(),
     ) {
         Ok(true) => {
-            live.lock().unwrap().saved = pair;
-            live.lock().unwrap().save_error = None;
+            live.lock_recover().saved = pair;
+            live.lock_recover().save_error = None;
             ChannelApplyOutcome::AppliedAndSaved
         }
         Ok(false) => {
             let reason = "the configuration was left unchanged (invalid or unexpected file layout)"
                 .to_owned();
-            live.lock().unwrap().save_error = Some(reason.clone());
+            live.lock_recover().save_error = Some(reason.clone());
             ChannelApplyOutcome::AppliedSaveFailed(reason)
         }
         Err(e) => {
-            live.lock().unwrap().save_error = Some(e.clone());
+            live.lock_recover().save_error = Some(e.clone());
             ChannelApplyOutcome::AppliedSaveFailed(e)
         }
     }
@@ -264,7 +265,7 @@ pub fn retry_channel_save(
     logger: &Logger,
 ) -> Result<bool, String> {
     let (pair, owed) = {
-        let state = live.lock().unwrap();
+        let state = live.lock_recover();
         ((state.chan1, state.chan2), state.save_owed())
     };
     if !owed {
@@ -277,18 +278,18 @@ pub fn retry_channel_save(
         pair.1.as_str(),
     ) {
         Ok(true) => {
-            let mut state = live.lock().unwrap();
+            let mut state = live.lock_recover();
             state.saved = pair;
             state.save_error = None;
             Ok(true)
         }
         Ok(false) => {
             let reason = "the configuration was left unchanged (invalid or unexpected file layout)";
-            live.lock().unwrap().save_error = Some(reason.to_owned());
+            live.lock_recover().save_error = Some(reason.to_owned());
             Err(reason.to_owned())
         }
         Err(e) => {
-            live.lock().unwrap().save_error = Some(e.clone());
+            live.lock_recover().save_error = Some(e.clone());
             Err(e)
         }
     }
@@ -302,8 +303,7 @@ mod tests {
         CombineSpec, ForeignModule, LoopbackSpec, NullSpec, RoutingGateSnapshot, SinkInfo,
         SinkObservation, VolumeProbeReport,
     };
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
     /// A scripting backend for the channel flow: `set_branch_channel`
@@ -387,18 +387,11 @@ mod tests {
         }
     }
 
-    fn temp_dir() -> PathBuf {
-        // A function-local static is shared by all parallel tests. Creating a
-        // fresh AtomicUsize on every call always returned zero and caused
-        // tests to delete or overwrite one another's temporary directories.
-        static NEXT_TEMP_DIR_ID: AtomicUsize = AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "asha-sharing-topology-{}-{}",
-            std::process::id(),
-            NEXT_TEMP_DIR_ID.fetch_add(1, Ordering::SeqCst)
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn temp_dir() -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .prefix("asha-sharing-topology-")
+            .tempdir()
+            .unwrap()
     }
 
     fn logger() -> Logger {
@@ -516,7 +509,7 @@ mod tests {
     #[test]
     fn backend_rejection_changes_nothing_and_does_not_persist() {
         let dir = temp_dir();
-        let settings = config_settings(&dir, "rej.json");
+        let settings = config_settings(dir.path(), "rej.json");
         let live = Mutex::new(ChannelSelectionState::new(
             ChannelMode::Both,
             ChannelMode::Both,
@@ -549,13 +542,12 @@ mod tests {
         assert!(!live.lock().unwrap().save_owed());
         assert!(!std::path::Path::new(&settings.config_path).exists());
         drop(outcome);
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn successful_apply_persists_and_a_backend_refusal_afterwards_keeps_the_file() {
         let dir = temp_dir();
-        let settings = config_settings(&dir, "ok.json");
+        let settings = config_settings(dir.path(), "ok.json");
         let live = Mutex::new(ChannelSelectionState::new(
             ChannelMode::Both,
             ChannelMode::Both,
@@ -612,7 +604,6 @@ mod tests {
         assert!(matches!(out3, ChannelApplyOutcome::BackendRejected(_)));
         let body = std::fs::read_to_string(&settings.config_path).unwrap();
         assert!(body.contains("\"CHAN1\": \"left\""), "{body}");
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -620,8 +611,8 @@ mod tests {
         let dir = temp_dir();
         // A DIRECTORY at the config path: every write fails while it
         // stands, then the retry succeeds once it is removed.
-        let settings = config_settings(&dir, "retry.json");
-        let blocker = dir.join("retry.json");
+        let settings = config_settings(dir.path(), "retry.json");
+        let blocker = dir.path().join("retry.json");
         std::fs::create_dir(&blocker).unwrap();
         let live = Mutex::new(ChannelSelectionState::new(
             ChannelMode::Both,
@@ -669,6 +660,5 @@ mod tests {
         assert_eq!(live.lock().unwrap().save_error(), None);
         // Nothing owed anymore: the retry is a no-op.
         assert_eq!(retry_channel_save(&live, &settings, &log), Ok(false));
-        std::fs::remove_dir_all(&dir).ok();
     }
 }

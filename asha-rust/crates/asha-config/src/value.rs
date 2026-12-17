@@ -91,6 +91,19 @@ impl ConfigValue {
         Ok(value)
     }
 
+    /// A static `Null` value: the coercion-failure fallback of
+    /// `ConfigResolver::get_cv` (never fails, unlike parsing raw text).
+    pub(crate) fn null() -> Self {
+        Self {
+            mode: Mode::Static,
+            rand_min: None,
+            rand_max: None,
+            rand_choices: None,
+            int_mode: false,
+            static_val: Some(Value::Null),
+        }
+    }
+
     fn parse(&mut self, raw: &Value) -> Result<(), String> {
         let Some(text) = raw.as_str() else {
             self.mode = Mode::Static;

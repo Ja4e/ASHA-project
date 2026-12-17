@@ -62,7 +62,9 @@ pub struct AshaIdentity {
 /// the enum's name, not a number, so a hand-edited file stays legible.
 /// `Hash`/`Eq` make `(hi_sync_id, Side)` usable as a HashMap key — the
 /// known-aids resolver's claim table keys by exactly that composite.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum Side {
     Left,
     Right,
@@ -87,7 +89,10 @@ pub fn parse_asha_props(mac: &str, blob: &[u8]) -> Option<AshaIdentity> {
         return None;
     }
     let capabilities = blob[1];
-    let hi_sync_id = u64::from_le_bytes(blob[2..10].try_into().expect("8 bytes"));
+    let Ok(hi_sync_id_bytes) = blob[2..10].try_into() else {
+        return None;
+    };
+    let hi_sync_id = u64::from_le_bytes(hi_sync_id_bytes);
     // The codecs field is a LITTLE-ENDIAN u16 at bytes 15..17 (the
     // G.722 bit is 0x0002). The pre-fix shape read only byte 16 —
     // the HIGH byte, which is zero for every G.722 aid, so the

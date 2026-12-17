@@ -222,11 +222,8 @@ impl AdvertisementRegistration {
             self.adapter_path.as_str(),
             self.settings.adapter_iface.clone(),
         );
-        if let Ok(adapter) = adapter {
-            let _ = adapter.call_method(
-                "UnregisterAdvertisement",
-                &(ObjectPath::try_from(self.path.as_str()).unwrap(),),
-            );
+        if let (Ok(adapter), Ok(path)) = (adapter, ObjectPath::try_from(self.path.as_str())) {
+            let _ = adapter.call_method("UnregisterAdvertisement", &(path,));
         }
         if let Ok(path) = ObjectPath::try_from(self.path.as_str()) {
             let async_conn = self.async_conn.clone();

@@ -9,8 +9,9 @@
 
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::Path;
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use asha_app::config::{lock_paths, prepare_lock_dir, ConfigError};
@@ -36,17 +37,93 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
     }
 }
 
-fn temp_root() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "p111_lock_{}_{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+/// Reaps the child (and the process group it leads, spawned with
+/// `process_group(0)`) when a test unwinds: a panicking assertion must
+/// not leave a manager, mock bus/daemon or flock holder running.
+struct ChildGuard {
+    child: Child,
+    reaped: bool,
+    close_stdin_on_drop: bool,
+}
+
+impl ChildGuard {
+    fn new(child: Child) -> Self {
+        Self {
+            child,
+            reaped: false,
+            close_stdin_on_drop: false,
+        }
+    }
+
+    /// Ask a stdin-driven helper (mock_bluez) to exit normally first so
+    /// its own Drop reaps the daemon and removes the temp bus dir.
+    fn graceful_on_drop(mut self) -> Self {
+        self.close_stdin_on_drop = true;
+        self
+    }
+
+    fn id(&self) -> u32 {
+        self.child.id()
+    }
+
+    fn take_stdin(&mut self) -> Option<ChildStdin> {
+        self.child.stdin.take()
+    }
+
+    fn take_stdout(&mut self) -> Option<ChildStdout> {
+        self.child.stdout.take()
+    }
+
+    fn take_stderr(&mut self) -> Option<ChildStderr> {
+        self.child.stderr.take()
+    }
+
+    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        let status = self.child.try_wait()?;
+        if status.is_some() {
+            self.reaped = true;
+        }
+        Ok(status)
+    }
+
+    fn wait(&mut self) -> std::io::Result<ExitStatus> {
+        let status = self.child.wait()?;
+        self.reaped = true;
+        Ok(status)
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if self.reaped || matches!(self.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        if self.close_stdin_on_drop && self.child.stdin.take().is_some() {
+            let deadline = Instant::now() + Duration::from_millis(1000);
+            while Instant::now() < deadline {
+                if matches!(self.child.try_wait(), Ok(Some(_))) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        // The child leads its own process group; killing the negative
+        // pid also takes down helpers it spawned (the mock bus's
+        // dbus-daemon, a holder's shell).
+        // SAFETY: kill(2) targets only the child's own process group;
+        // ESRCH is ignored if it exited between the probe and signal.
+        unsafe {
+            libc::kill(-(self.child.id() as i32), libc::SIGKILL);
+        }
+        let _ = self.child.wait();
+    }
+}
+
+fn temp_root() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix("p111_lock_")
+        .tempdir()
+        .unwrap()
 }
 
 fn mode_of(path: &Path) -> u32 {
@@ -61,7 +138,7 @@ fn mode_of(path: &Path) -> u32 {
 fn fresh_lock_directory_is_created_enterable_and_lockable() {
     let _serial = serial();
     let root = temp_root();
-    let dir = root.join("fresh/nested/lockdir"); // also covers missing parents
+    let dir = root.path().join("fresh/nested/lockdir"); // also covers missing parents
     let resolver = resolver_with_lock_dir(dir.to_str().unwrap());
 
     prepare_lock_dir(&resolver);
@@ -84,7 +161,6 @@ fn fresh_lock_directory_is_created_enterable_and_lockable() {
         "acquire in the freshly prepared directory"
     );
     manager.release(true);
-    std::fs::remove_dir_all(&root).ok();
 }
 
 // 2. Existing writable directory (mode from a previous, different
@@ -94,7 +170,7 @@ fn fresh_lock_directory_is_created_enterable_and_lockable() {
 fn existing_writable_directory_reacquires() {
     let _serial = serial();
     let root = temp_root();
-    let dir = root.join("existing");
+    let dir = root.path().join("existing");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
 
@@ -114,7 +190,6 @@ fn existing_writable_directory_reacquires() {
     );
     assert!(manager.acquire());
     manager.release(true);
-    std::fs::remove_dir_all(&root).ok();
 }
 
 // 3. Missing parent directories: create_dir_all creates the chain.
@@ -122,7 +197,7 @@ fn existing_writable_directory_reacquires() {
 fn missing_parent_directories_are_created() {
     let _serial = serial();
     let root = temp_root();
-    let dir = root.join("a/b/c/d");
+    let dir = root.path().join("a/b/c/d");
     let resolver = resolver_with_lock_dir(dir.to_str().unwrap());
     prepare_lock_dir(&resolver);
     assert!(dir.is_dir());
@@ -134,7 +209,6 @@ fn missing_parent_directories_are_created() {
     );
     assert!(manager.acquire());
     manager.release(true);
-    std::fs::remove_dir_all(&root).ok();
 }
 
 // 4. Unwritable location: the lock directory does not exist and its
@@ -153,7 +227,7 @@ fn unwritable_parent_fails_closed() {
     }
     let _serial = serial();
     let root = temp_root();
-    let parent = root.join("parent");
+    let parent = root.path().join("parent");
     std::fs::create_dir_all(&parent).unwrap();
     std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o555)).unwrap();
     let dir = parent.join("lockdir");
@@ -172,7 +246,6 @@ fn unwritable_parent_fails_closed() {
     );
     assert!(!manager.acquire(), "no silent unlocked execution");
     std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::fs::remove_dir_all(&root).ok();
 }
 
 // 4b. A read-only directory we OWN is repaired by the preparation
@@ -183,7 +256,7 @@ fn unwritable_parent_fails_closed() {
 fn owned_readonly_directory_is_repaired_by_preparation() {
     let _serial = serial();
     let root = temp_root();
-    let dir = root.join("readonly");
+    let dir = root.path().join("readonly");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
     let resolver = resolver_with_lock_dir(dir.to_str().unwrap());
@@ -198,7 +271,6 @@ fn owned_readonly_directory_is_repaired_by_preparation() {
     );
     assert!(manager.acquire());
     manager.release(true);
-    std::fs::remove_dir_all(&root).ok();
 }
 
 // 5. Existing lock held by ANOTHER PROCESS: a real child holds the
@@ -207,7 +279,7 @@ fn owned_readonly_directory_is_repaired_by_preparation() {
 fn lock_held_by_another_process_is_contended() {
     let _serial = serial();
     let root = temp_root();
-    let dir = root.join("contended");
+    let dir = root.path().join("contended");
     std::fs::create_dir_all(&dir).unwrap();
     let lock_path = dir.join("process.lock");
 
@@ -217,20 +289,23 @@ fn lock_held_by_another_process_is_contended() {
     // process flocking the file; with the Python package retired we use
     // util-linux flock(1) instead of a python3 one-liner. The handshake
     // ("held") and the hold-until-stdin-EOF semantics are unchanged.
-    let mut holder = Command::new("flock")
-        .arg("-o")
-        .arg(&lock_path)
-        .arg("sh")
-        .arg("-c")
-        .arg("echo held; cat >/dev/null")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("holder process");
-    let holder_stdin = holder.stdin.take().unwrap();
+    let mut holder = ChildGuard::new(
+        Command::new("flock")
+            .arg("-o")
+            .arg(&lock_path)
+            .arg("sh")
+            .arg("-c")
+            .arg("echo held; cat >/dev/null")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .expect("holder process"),
+    );
+    let holder_stdin = holder.take_stdin().unwrap();
     {
         use std::io::{BufRead, BufReader};
-        let reader = BufReader::new(holder.stdout.take().unwrap());
+        let reader = BufReader::new(holder.take_stdout().unwrap());
         let line = reader.lines().next().unwrap().unwrap();
         assert_eq!(line, "held", "holder acquired the flock first");
     }
@@ -243,11 +318,10 @@ fn lock_held_by_another_process_is_contended() {
     assert!(!manager.acquire(), "contention with a live holder");
     // Release the holder; acquisition succeeds now.
     drop(holder_stdin);
-    let status = holder.wait_with_output().unwrap();
-    assert!(status.status.success());
+    let status = holder.wait().unwrap();
+    assert!(status.success());
     assert!(manager.acquire(), "acquire after the holder released");
     manager.release(true);
-    std::fs::remove_dir_all(&root).ok();
 }
 
 // 6. Repeated acquisition (idempotence): a second acquire while held
@@ -256,7 +330,7 @@ fn lock_held_by_another_process_is_contended() {
 fn repeated_acquisition_while_held_succeeds() {
     let _serial = serial();
     let root = temp_root();
-    let dir = root.join("repeated");
+    let dir = root.path().join("repeated");
     std::fs::create_dir_all(&dir).unwrap();
     let manager = asha_core::lock::ProcessLockManager::new(
         dir.join("process.lock"),
@@ -266,7 +340,6 @@ fn repeated_acquisition_while_held_succeeds() {
     assert!(manager.acquire());
     assert!(manager.acquire(), "second acquire while held");
     manager.release(true);
-    std::fs::remove_dir_all(&root).ok();
 }
 
 // 7. Release and reacquisition.
@@ -274,7 +347,7 @@ fn repeated_acquisition_while_held_succeeds() {
 fn release_then_reacquire() {
     let _serial = serial();
     let root = temp_root();
-    let dir = root.join("cycle");
+    let dir = root.path().join("cycle");
     std::fs::create_dir_all(&dir).unwrap();
     let manager = asha_core::lock::ProcessLockManager::new(
         dir.join("process.lock"),
@@ -285,7 +358,6 @@ fn release_then_reacquire() {
         assert!(manager.acquire(), "acquire round {round}");
         manager.release(round % 2 == 0);
     }
-    std::fs::remove_dir_all(&root).ok();
 }
 
 // 8. Process termination while holding: a killed holder leaves the
@@ -295,26 +367,29 @@ fn release_then_reacquire() {
 fn killed_holder_releases_and_lock_is_reclaimable() {
     let _serial = serial();
     let root = temp_root();
-    let dir = root.join("killed");
+    let dir = root.path().join("killed");
     std::fs::create_dir_all(&dir).unwrap();
     let lock_path = dir.join("process.lock");
 
     // as above — flock(1) holds the lock while the
     // child sleeps; SIGKILL on the flock process closes its fd and the
     // kernel drops the lock (same assertion as before).
-    let mut holder = Command::new("flock")
-        .arg("-o")
-        .arg(&lock_path)
-        .arg("sh")
-        .arg("-c")
-        .arg("echo held; sleep 60")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut holder = ChildGuard::new(
+        Command::new("flock")
+            .arg("-o")
+            .arg(&lock_path)
+            .arg("sh")
+            .arg("-c")
+            .arg("echo held; sleep 60")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap(),
+    );
     {
         use std::io::{BufRead, BufReader};
-        let reader = BufReader::new(holder.stdout.take().unwrap());
+        let reader = BufReader::new(holder.take_stdout().unwrap());
         assert_eq!(reader.lines().next().unwrap().unwrap(), "held");
     }
 
@@ -326,7 +401,6 @@ fn killed_holder_releases_and_lock_is_reclaimable() {
     assert!(!manager.acquire(), "held while the holder lives");
 
     // Kill -9 the holder: the kernel drops the flock.
-    use std::os::unix::process::ExitStatusExt;
     let pid = holder.id() as i32;
     unsafe {
         libc::kill(pid, libc::SIGKILL);
@@ -346,7 +420,6 @@ fn killed_holder_releases_and_lock_is_reclaimable() {
     }
     assert!(reclaimed, "lock reclaimable after SIGKILL of the holder");
     manager.release(true);
-    std::fs::remove_dir_all(&root).ok();
 }
 
 // 9. Invalid lock configuration: a bad LOCK.DIR_PERMS (missing
@@ -357,7 +430,7 @@ fn killed_holder_releases_and_lock_is_reclaimable() {
 fn invalid_dir_perms_fall_back_to_0700() {
     let _serial = serial();
     let root = temp_root();
-    let dir = root.join("badperms");
+    let dir = root.path().join("badperms");
     std::fs::create_dir_all(&dir).unwrap();
 
     let mut cli = HashMap::new();
@@ -381,7 +454,6 @@ fn invalid_dir_perms_fall_back_to_0700() {
 
     prepare_lock_dir(&resolver);
     assert_eq!(mode_of(&dir), 0o700, "fallback applied, never 0o600");
-    std::fs::remove_dir_all(&root).ok();
 }
 
 // 10. Concurrent application startup with a LIVE holder: the real
@@ -407,28 +479,36 @@ fn concurrent_real_binary_startup_exactly_one_wins() {
     );
 
     let root = temp_root();
-    let dir = root.join("concurrent");
-    let config = root.join("config.json");
+    let dir = root.path().join("concurrent");
+    let config = root.path().join("config.json");
     std::fs::write(
         &config,
         serde_json::json!({
             "APP": {"PRIMARY_DEVICES": ["Left"], "SECONDARY_DEVICES": ["Right"]},
+            // Lock lifecycle only: keep the real binary off the host
+            // audio server (no pactl subscribe / combiner thread from
+            // the developer's desktop session).
+            "AUDIO": {"ENABLED": false},
         })
         .to_string(),
     )
     .unwrap();
 
     // The mock BlueZ bus.
-    let mut bus = Command::new(&mock)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("mock_bluez starts");
+    let mut bus = ChildGuard::new(
+        Command::new(&mock)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .expect("mock_bluez starts"),
+    )
+    .graceful_on_drop();
     let bus_addr = {
         use std::io::{BufRead, BufReader};
         let mut line = String::new();
-        BufReader::new(bus.stdout.take().unwrap())
+        BufReader::new(bus.take_stdout().unwrap())
             .read_line(&mut line)
             .unwrap();
         line.trim().to_string()
@@ -439,21 +519,24 @@ fn concurrent_real_binary_startup_exactly_one_wins() {
     );
 
     // Instance A: the live holder (manager on the mock bus, main loop).
-    let mut a = Command::new(&bin)
-        .args([
-            "--config",
-            config.to_str().unwrap(),
-            "--lock-dir",
-            dir.to_str().unwrap(),
-            "--use-dbus",
-            "--no-gtk-ui",
-        ])
-        .env("ASHA_DBUS_ADDRESS", &bus_addr)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("instance A starts");
+    let mut a = ChildGuard::new(
+        Command::new(&bin)
+            .args([
+                "--config",
+                config.to_str().unwrap(),
+                "--lock-dir",
+                dir.to_str().unwrap(),
+                "--use-dbus",
+                "--no-gtk-ui",
+            ])
+            .env("ASHA_DBUS_ADDRESS", &bus_addr)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .expect("instance A starts"),
+    );
 
     // Wait until A is genuinely running (alive past startup, holding
     // the lock): poll its liveness for 2 s after the lock state file
@@ -473,8 +556,7 @@ fn concurrent_real_binary_startup_exactly_one_wins() {
         if a.try_wait().unwrap().is_some() {
             panic!(
                 "instance A died before holding the lock: {:?}",
-                a.stderr
-                    .take()
+                a.take_stderr()
                     .map(|mut e| {
                         use std::io::Read;
                         let mut s = String::new();
@@ -537,9 +619,8 @@ fn concurrent_real_binary_startup_exactly_one_wins() {
     assert_eq!(a_status.code(), Some(0), "A exits 0 after SIGTERM");
 
     // The mock bus shuts down when stdin closes.
-    drop(bus.stdin.take());
+    drop(bus.take_stdin());
     let _ = bus.wait();
-    std::fs::remove_dir_all(&root).ok();
 }
 
 // A CLI bootstrap error is still a config error (parity with the

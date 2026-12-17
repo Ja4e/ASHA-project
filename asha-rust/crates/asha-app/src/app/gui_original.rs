@@ -5,6 +5,7 @@
 //! Selection: `GTK.DESIGN` resolution, the model feed from the
 //! Per-device lifecycle registry, and the open path.
 
+use asha_core::poison::PoisonPolicy;
 use std::sync::Mutex;
 
 use crate::app::device_lifecycle::{DeviceLifecycleRegistry, Side, ROUTING_TARGET_PREFIX};
@@ -35,7 +36,7 @@ pub fn feed_model(
     registry: &Mutex<DeviceLifecycleRegistry>,
     applied_stream_volume: Option<i8>,
 ) -> asha_gui::original::OriginalWindowModel {
-    let reg = registry.lock().unwrap();
+    let reg = registry.lock_recover();
     // "No device found" only while NO device was ever seen; a
     // later empty state is a REMOVAL (the cleared row).
     let mut model = asha_gui::original::OriginalWindowModel {

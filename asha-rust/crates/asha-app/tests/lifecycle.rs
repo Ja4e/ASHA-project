@@ -27,18 +27,43 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
 
 fn bin(name: &str) -> String {
     // The packaging verification points ASHA_BIN_DIR at an INSTALL prefix
-    // And puts it on PATH: the full device flow then runs against the
-    // INSTALLED binaries (manager, mock bus, and the sink discovered on
-    // PATH) instead of the cargo target directory. Default: target/release.
+    // and puts it on PATH: the full device flow then runs against the
+    // INSTALLED binaries instead of the cargo target directory.
+    // Default: <workspace>/target/release.
     if let Ok(dir) = std::env::var("ASHA_BIN_DIR") {
         let p = format!("{dir}/{name}");
-        assert!(Path::new(&p).exists(), "{p} missing");
+        // The binary-to-PACKAGE mapping is the fix's core: the
+        // manager binary is called `asha-manager` but is built by the
+        // `asha-app` package — a bare `cargo build --release` hint
+        // sends the user hunting for a package that does not exist.
+        let pkg = match name {
+            "asha-manager" => "asha-app",
+            "asha-sink-app" => "asha-sink-app",
+            "mock_bluez" => "asha-mock-bluez",
+            other => other,
+        };
+        assert!(
+            Path::new(&p).exists(),
+            "{p} missing (ASHA_BIN_DIR={dir} was set, but the required \
+             test binary '{name}' is not in it). \
+             Fix (package-specific): build the package that produces it — \
+             `cargo build --release -p {pkg}` (from the asha-rust workspace \
+             root) — then either install into {dir} or unset ASHA_BIN_DIR \
+             so the test falls back to the workspace target/release."
+        );
         return p;
     }
     let target_root = std::env::var("CARGO_TARGET_DIR")
         .unwrap_or_else(|_| format!("{}/../../target", env!("CARGO_MANIFEST_DIR")));
     let p = format!("{target_root}/release/{name}");
-    assert!(Path::new(&p).exists(), "{p} missing; cargo build --release");
+    assert!(
+        Path::new(&p).exists(),
+        "{p} missing: this is a PROCESS-LEVEL test that drives the real \
+         release binaries, not the libtest binary. \
+         Fix: `cargo build --release -p asha-app -p asha-mock-bluez -p asha-sink-app` \
+         (or set ASHA_BIN_DIR to an installed prefix). \
+         (CARGO_TARGET_DIR={target_root} was the search root.)"
+    );
     p
 }
 
@@ -64,25 +89,20 @@ fn with_sink_wait(mut extra: serde_json::Value, seconds: &str) -> serde_json::Va
 struct Harness {
     app: Child,
     bus: Child,
-    bus_stdin: std::process::ChildStdin,
+    bus_stdin: Option<std::process::ChildStdin>,
     /// App stderr lines, pumped by a reader thread — a blocking
     /// Read_line here would deadlock every deadline below.
     lines: Receiver<String>,
     log: String,
-    root: std::path::PathBuf,
+    root: tempfile::TempDir,
 }
 
 impl Harness {
     fn start(extra_config: serde_json::Value) -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "p111_life_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = tempfile::Builder::new()
+            .prefix("p111_life_")
+            .tempdir()
+            .unwrap();
 
         let mut bus = Command::new(bin("mock_bluez"))
             .stdin(Stdio::piped())
@@ -104,7 +124,7 @@ impl Harness {
         };
         let bus_stdin = bus.stdin.take().unwrap();
 
-        let config_path = root.join("config.json");
+        let config_path = root.path().join("config.json");
         let mut config = serde_json::json!({
             "APP": {
                 "PRIMARY_DEVICES": ["LeftAid"],
@@ -137,7 +157,7 @@ impl Harness {
                 "--config",
                 config_path.to_str().unwrap(),
                 "--lock-dir",
-                root.join("locks").to_str().unwrap(),
+                root.path().join("locks").to_str().unwrap(),
                 "--use-dbus",
                 "--no-gtk-ui",
             ])
@@ -165,7 +185,7 @@ impl Harness {
         let mut h = Self {
             app,
             bus,
-            bus_stdin,
+            bus_stdin: Some(bus_stdin),
             lines: rx,
             log: String::new(),
             root,
@@ -212,8 +232,9 @@ impl Harness {
 
     fn mock_cmd(&mut self, cmd: &str) -> String {
         let out = String::new();
-        writeln!(self.bus_stdin, "{cmd}").unwrap();
-        self.bus_stdin.flush().unwrap();
+        let stdin = self.bus_stdin.as_mut().expect("bus stdin open");
+        writeln!(stdin, "{cmd}").unwrap();
+        stdin.flush().unwrap();
         // The mock answers every command; replies come on ITS stdout,
         // Which we dropped after reading the address. Commands are
         // Fire-and-forget here; the observable effect arrives through
@@ -270,9 +291,19 @@ impl Drop for Harness {
     fn drop(&mut self) {
         let _ = self.app.kill();
         let _ = self.app.wait();
+        // Closing stdin lets mock_bluez exit normally, so its own
+        // MockBus drop reaps the private dbus-daemon and removes the
+        // temp bus directory; kill only if it does not exit in time.
+        drop(self.bus_stdin.take());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if matches!(self.bus.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let _ = self.bus.kill();
         let _ = self.bus.wait();
-        std::fs::remove_dir_all(&self.root).ok();
     }
 }
 
@@ -459,15 +490,11 @@ fn lifecycle_startup_volume_seeds_spawn_and_persists_applied_volume() {
         + "/release";
     // The wrapper appends every spawn's argv so the test can read
     // What --volume each session got, then execs the real sink.
-    let argv_path = std::env::temp_dir().join(format!(
-        "p52_argv_{}_{}.txt",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    let _ = std::fs::remove_file(&argv_path);
+    let argv_dir = tempfile::Builder::new()
+        .prefix("p52_argv_")
+        .tempdir()
+        .unwrap();
+    let argv_path = argv_dir.path().join("argv.txt");
     let wrapper = format!(
         "printf '%s\n' \"$@\" >> {}; exec \"$0\" \"$@\"",
         argv_path.display()
@@ -528,7 +555,7 @@ fn lifecycle_startup_volume_seeds_spawn_and_persists_applied_volume() {
         "an unchanged volume must not rewrite the config; log:\n{}",
         h.log
     );
-    let cfg_raw = std::fs::read_to_string(h.root.join("config.json")).unwrap();
+    let cfg_raw = std::fs::read_to_string(h.root.path().join("config.json")).unwrap();
     assert!(
         !cfg_raw.contains("\"VOLUME\""),
         "no canonical volume cell written for an unchanged value: {cfg_raw}"
@@ -628,16 +655,11 @@ fn lifecycle_disconnect_during_in_flight_sink_wait_is_processed_once_it_complete
 #[test]
 fn lifecycle_invalid_config_exits_with_config_error() {
     let _serial = serial();
-    let root = std::env::temp_dir().join(format!(
-        "p111_badcfg_{}_{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
-    let bad = root.join("bad.json");
+    let root = tempfile::Builder::new()
+        .prefix("p111_badcfg_")
+        .tempdir()
+        .unwrap();
+    let bad = root.path().join("bad.json");
     std::fs::write(&bad, "not json at all").unwrap();
 
     let out = Command::new(bin("asha-manager"))
@@ -657,40 +679,52 @@ fn lifecycle_invalid_config_exits_with_config_error() {
         String::from_utf8_lossy(&out.stderr).contains("Config error"),
         "diagnostic present"
     );
-    std::fs::remove_dir_all(&root).ok();
 }
 
-// No configured devices: exit 3 before any Bluetooth startup.
-// Use an isolated HOME so the user's real configuration cannot affect
-// this default-configuration contract test.
+// First run with no config and no configured devices is recoverable:
+// the default config is generated, diagnostics name the checked path /
+// generated default / next action / GTK setup hint, and the old exit-3
+// pre-Bluetooth refusal never happens. Use an isolated HOME so the
+// user's real configuration cannot affect this contract test.
 #[test]
-fn lifecycle_no_devices_exits_3() {
+fn lifecycle_no_devices_is_recoverable_first_run_not_exit_3() {
     let _serial = serial();
-    let root = std::env::temp_dir().join(format!(
-        "p111_no_devices_{}_{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("p111_no_devices_")
+        .tempdir()
+        .unwrap();
+    let config = root.path().join(".config/asha_manager/config.json");
 
     let out = Command::new(bin("asha-manager"))
-        .env("HOME", &root)
+        .env("HOME", root.path())
         .env("ASHA_DBUS_ADDRESS", "unix:path=/nonexistent")
         .output()
         .unwrap();
 
-    assert_eq!(
+    assert_ne!(
         out.status.code(),
         Some(3),
-        "expected APP.EXIT_CODE_NO_DEVICES; stdout: {}; stderr: {}",
+        "no exit-3 for recoverable first run; stdout: {}; stderr: {}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr),
     );
-
-    std::fs::remove_dir_all(&root).ok();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("[FIRST-RUN] Config checked:"), "{stderr}");
+    assert!(stderr.contains("default generated: yes"), "{stderr}");
+    assert!(
+        stderr.contains("Launch GTK setup: asha-manager --gtk-ui"),
+        "{stderr}"
+    );
+    assert!(
+        config.is_file(),
+        "default config generated at canonical path"
+    );
+    let cfg: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    assert_eq!(
+        cfg["APP"]["SESSION"]["DEVICES"]["PRIMARY_DEVICES"],
+        serde_json::json!([])
+    );
 }
 
 // Missing configuration file (explicit --config, file absent): the
@@ -724,16 +758,11 @@ fn lifecycle_missing_explicit_config_is_a_config_error() {
 #[test]
 fn lifecycle_repeated_startup_shutdown_cycles() {
     let _serial = serial();
-    let root = std::env::temp_dir().join(format!(
-        "p111_cycles_{}_{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
-    let config = root.join("config.json");
+    let root = tempfile::Builder::new()
+        .prefix("p111_cycles_")
+        .tempdir()
+        .unwrap();
+    let config = root.path().join("config.json");
     std::fs::write(
         &config,
         serde_json::json!({"APP": {
@@ -749,7 +778,7 @@ fn lifecycle_repeated_startup_shutdown_cycles() {
                 "--config",
                 config.to_str().unwrap(),
                 "--lock-dir",
-                root.join("locks").to_str().unwrap(),
+                root.path().join("locks").to_str().unwrap(),
                 "--use-dbus",
                 "--no-gtk-ui",
             ])
@@ -766,7 +795,6 @@ fn lifecycle_repeated_startup_shutdown_cycles() {
             "round {round}: startup failure (no bus), not a lock failure"
         );
     }
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// The ON_CONNECT_FAILURE production path, end to end.

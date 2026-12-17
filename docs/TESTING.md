@@ -23,9 +23,14 @@ cargo test -p asha-protocol # ASHA frame + volume byte tests
 
 GUI/lifecycle process tests need `Xvfb` and a display; without one the
 display-gated tests report `SKIPPED: No display` on stderr and return
-(a self-skip **counted as a pass** — the harness captures their output,
-so read the durations, or rerun with `-- --nocapture`, to tell a
-self-skip from a real run).
+(a self-skip **counted as a pass** on a dev machine — the harness
+captures their output, so read the durations, or rerun with
+`-- --nocapture`, to tell a self-skip from a real run). **This is NOT
+the whole story**: under `ASHA_REQUIRE_DISPLAY=1` (every CI step that
+promises a display) a missing display is a hard RED failure, and under
+`ASHA_REQUIRE_LIVE_PW=1` a missing-or-dying PipeWire graph likewise —
+see "GUI skip semantics" below for the full three-state discipline and
+the CI contract (zero `SKIPPED_GUI:` hits in a required-mode log).
 
 Tests that need a **live isolated PipeWire graph**
 (`pw_live*`, plus `sink_process`, `asha-sink-app`'s `process*`,
@@ -101,7 +106,45 @@ provisioned (pipewire 1.4.2 + wireplumber 0.5.10 from source; see the
  `gtk_window_gatt_only`, plus `gui_reopen_live_graph` (close/reopen
  inside a live isolated PipeWire graph, `ASHA_REQUIRE_LIVE_PW=1`).
  (In a display-less run the display-gated tests self-skip, as
- disclosed above.)
+ disclosed above — **unless `ASHA_REQUIRE_DISPLAY=1` is set**.)
+
+#### GUI skip semantics (updated r20 follow-up)
+
+A display-gated GUI test has THREE distinct outcomes, and they must
+never be conflated:
+
+1. **Run** — a display exists (`$DISPLAY` reachable); the test
+   executes for real.
+2. **Self-skip (a counted pass)** — no display and
+   `ASHA_REQUIRE_DISPLAY` is unset: the test prints the greppable
+   marker `SKIPPED_GUI: no display (run under xvfb-run)` and returns.
+   This is the HEADLESS DEV MACHINE case: skipping is correct there.
+3. **Hard failure** — no display and `ASHA_REQUIRE_DISPLAY=1`:
+   the test panics "ASHA_REQUIRE_DISPLAY=1 but no display". This is
+   the CI/GUARANTEE case: the CI integration job sets
+   `ASHA_REQUIRE_DISPLAY=1` under `xvfb-run`, so a broken Xvfb, a
+   clobbered `$DISPLAY` or a renamed gate can never silently turn
+   the GUI suite green-by-skipping. Grep a CI log for
+   `SKIPPED_GUI:` — zero hits is the CI contract.
+
+The same tri-state discipline applies to the live PipeWire gate
+(`ASHA_REQUIRE_LIVE_PW=1`) and, in the sink-app containment suites,
+the isolated-graph gate added in the r20 follow-up: CI sets the
+REQUIRE variable in the jobs that PROMISE the environment; dev
+machines leave it unset and keep the honest skip.
+
+#### The mid-run PipeWire death (T4 closing)
+
+The containment suite has one more skip shape than the display gate:
+the graph CAN come up and the sink still die on
+`PipeWire runtime failed to start` before the fault injection lands
+(the `skipped_no_pw` classifier). Under `ASHA_REQUIRE_LIVE_PW=1`
+that path is a hard failure too — a required run that could not
+actually run must stay RED, not convert into a skipped pass. The
+asymmetry is pinned by the `required_mode_turns_pw_failure_into_a_
+hard_failure` negative-control test: required mode panics on the
+classifier, optional mode keeps the honest skip, and a non-PipeWire
+failure is NEVER a skip in either mode.
 ### GUI follow-up (this delivery)
 
 The original-design window (the default `GTK.DESIGN`) had a real bug
@@ -290,6 +333,52 @@ libpipewire 1.4.2), with `ASHA_REQUIRE_LIVE_PW=1`:
  additionally needs `xauth`, which minimal containers may lack) or
  they fail to open a display (the failure is then environmental, not
  a regression).
+
+## The 30-second timeout inventory (Task 10-C, r20 follow-up)
+
+Every `Duration::from_secs(30)` in the tree, with purpose and
+justification. The central distinction: a **safety deadline** must be
+generous (its job is to bound a hang so the suite stays red instead
+of hanging forever — it never measures health), while a **performance
+regression detector** must be tight (its job is to FAIL when the
+normal path got slower). Every value below is a safety deadline; the
+performance-regression detectors in this tree are tighter and
+separate (e.g. the microbench `#[ignore]`d probes, the packet-gap
+assertions in the process tests).
+
+### Production code (5 sites — shipped bounds, not test waits)
+
+| Site | What it bounds | Why 30 s |
+| --- | --- | --- |
+| `asha-audio/src/pw.rs` `CALL_TIMEOUT` | A synchronous PipeWire method-call answer | A healthy graph answers in <10 ms; the bound exists for cold-start graph reconfigurations, not to detect slowness. Configurable (`AUDIO.PIPEWIRE_CALL_TIMEOUT_S`, r17) — lowering it aborts legitimate reconfigurations. |
+| `asha-audio/src/combiner.rs:1911` | The wait before an abandoned connect attempt is retried by the event-driven recovery | The outer bound of the shipped recovery policy; a retry LOOP guard, never a health measurement. |
+| `asha-core/src/lock.rs:1488` `safety_net` | A state-file takeover while a peer instance may still be flushing | Peer flushes can take seconds; 30 s is the outer bound before the new instance proceeds. Production takeover semantics. |
+| `asha-sink/src/buffer.rs:772` `STALL_RESTART_FLOOR` | Minimum gap between stall-triggered restarts | A rate limiter for the CoC escalation ladder: tight values turn normal CI jitter into restart storms. The 30 s IS the shipped policy, not an observation. |
+| `asha-sink/src/buffer.rs:992` | The starve window that arms the zombie-recovery path | Pairs with `STALL_RESTART_FLOOR` as the shipped stall policy; a device that grants no credits for 30 s is beyond any ACP write. |
+
+### Test code (45 sites — hang bounds on conditions that complete in ≪1 s)
+
+All test-side 30 s values share ONE shape: poll a condition that
+completes in well under a second on healthy code, bound the poll so a
+regression trips at 30 s and the suite stays RED (never hangs the CI
+runner), and the in-code justification comment is
+`[Task 10-C justification]`. The distribution:
+
+| File | Sites | What waits |
+| --- | --- | --- |
+| `asha-app/tests/hw_lifecycle_failures.rs` | 15 | `wait_lane_idle` / process-exit deadlines around injected hardware-op failures |
+| `asha-app/tests/pw_node_concurrency.rs` | 10 | node-lane idleness after concurrent PW node events |
+| `asha-app/tests/hw_op_identity.rs` | 6 | hardware-op identity under retry |
+| `asha-app/tests/pw_node_dispatch.rs` | 5 | dispatch-lane drain after PW dispatch |
+| `asha-sink-app/tests/process.rs` | 4 | real sink process startup/exit bounds |
+| `asha-app/tests/sink_process.rs`, `channel_persistence.rs`, `combiner_exit_cleanup.rs` | 3 | manager SIGTERM exit / channel persist / combiner cleanup |
+| `asha-app/tests/hw_lifecycle_failures.rs:405` + `asha-audio/tests/pw_live_routes.rs:206` + `asha-sink-app/tests/process_timing.rs` | 3 | live-graph route settlement, process timing envelope |
+
+None of these is a performance detector: if the underlying operation
+took even 5 s the suite would still pass — by design. Performance
+regressions are caught by the envelope assertions inside the tests
+(packet gaps, wake counts, byte-identity), which fail long before a
+30 s deadline is reached.
 
 ## What is explicitly NOT covered
 

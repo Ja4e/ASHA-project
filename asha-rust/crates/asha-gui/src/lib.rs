@@ -20,7 +20,9 @@ pub mod settings;
 #[cfg(feature = "gtk")]
 pub mod host;
 pub mod original;
-pub use original::{GtkDesign, OriginalDeviceModel, OriginalWindowModel};
+pub use original::{
+    GtkDesign, OriginalDeviceModel, OriginalWindowModel, SetupCandidateModel, SetupModel, SetupRole,
+};
 
 pub use manual_gatt::ManualGattController;
 pub use model::GuiModel;

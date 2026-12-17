@@ -28,13 +28,19 @@
 //! Cannot start, `unblock_shutdown_signals` + the legacy
 //! `libc::signal` atomic-flip handlers (observed at the main-loop
 //! Tick) remain the documented compatibility path.
+use asha_core::poison::PoisonPolicy;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 static SIGNALS_BLOCKED: AtomicBool = AtomicBool::new(false);
 
 fn fill_set() -> libc::sigset_t {
+    // SAFETY: sigset_t is a fixed-size POD kernel struct (valid at
+    // all zero, no references); sigemptyset/sigaddset only WRITE
+    // the live aligned local with fixed SIGINT/SIGTERM/SIGHUP
+    // constants — a fully-initialized set is returned.
     let mut set: libc::sigset_t = unsafe { std::mem::zeroed() };
+    // SAFETY: see the detailed invariants above; this block holds.
     unsafe {
         libc::sigemptyset(&mut set);
         libc::sigaddset(&mut set, libc::SIGINT);
@@ -148,7 +154,7 @@ impl SignalWatcher {
     /// Callback never blocks).
     pub fn stop(&self) {
         if !self.stop_requested.swap(true, Ordering::SeqCst) {
-            if let Some(fd) = *self.stop_write.lock().unwrap() {
+            if let Some(fd) = *self.stop_write.lock_recover() {
                 let mut tries = 0;
                 // EINTR retries; EPIPE (thread already gone, read end
                 // Closed) and EAGAIN (impossible: one byte, empty
@@ -166,7 +172,7 @@ impl SignalWatcher {
                 }
             }
         }
-        if let Some(handle) = self.join.lock().unwrap().take() {
+        if let Some(handle) = self.join.lock_recover().take() {
             // A panicking watcher joins with Err: ignored, never
             // Propagated into the shutdown sequence.
             let _ = handle.join();
@@ -177,7 +183,7 @@ impl SignalWatcher {
 impl Drop for SignalWatcher {
     fn drop(&mut self) {
         self.stop();
-        if let Some(fd) = self.stop_write.lock().unwrap().take() {
+        if let Some(fd) = self.stop_write.lock_recover().take() {
             // SAFETY: close(2) the write end this struct owned.
             unsafe { libc::close(fd) };
         }
@@ -232,6 +238,10 @@ fn watcher_loop(
             // Drain everything queued (repeated signals become
             // Multiple acknowledged callbacks; the target event is
             // Idempotent).
+            // SAFETY: signalfd_siginfo is a POD struct of plain
+            // integers/arrays (128 bytes, valid at all zero, no
+            // references); the read(2) below WRITES at most
+            // sizeof(signalfd_siginfo) into it and checks the count.
             let mut info: libc::signalfd_siginfo = unsafe { std::mem::zeroed() };
             loop {
                 // SAFETY: read(2) of one signalfd_siginfo from the

@@ -915,8 +915,11 @@ fn post_start_volume_write_matches_the_phone() {
 
 #[tokio::test]
 async fn control_end_to_end_over_real_socket() {
-    let path = std::env::temp_dir().join(format!("asha_sink_test_{}.sock", std::process::id()));
-    let _ = std::fs::remove_file(&path);
+    let dir = tempfile::Builder::new()
+        .prefix("asha_sink_test_")
+        .tempdir()
+        .unwrap();
+    let path = dir.path().join("control.sock");
 
     let gate = Arc::new(ForwardingGate::new());
     let agg = Aggregator::new(Arc::clone(&gate), SinkConfig::default());
@@ -1005,5 +1008,4 @@ async fn control_end_to_end_over_real_socket() {
     sub.unsubscribe().await.expect("unsubscribe");
     c.close().await;
     server.shutdown().await;
-    let _ = std::fs::remove_file(&path);
 }

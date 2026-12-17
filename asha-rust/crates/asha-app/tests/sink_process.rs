@@ -44,7 +44,10 @@ fn sink_binary() -> String {
     let p = format!("{target_root}/release/asha-sink-app");
     assert!(
         std::path::Path::new(&p).exists(),
-        "{p} missing: cargo build --release -p asha-sink-app"
+        "{p} missing: this is a PROCESS-LEVEL test that drives the real \
+         release sink binary. Fix: `cargo build --release -p asha-sink-app` \
+         (or set ASHA_SINK_BINARY to an installed sink path). \
+         (CARGO_TARGET_DIR={target_root} was the search root.)"
     );
     p
 }
@@ -90,6 +93,7 @@ impl Sink {
     /// Ready = the control socket answers PING (implementation independent).
     fn wait_ready(&mut self, sock: &str) {
         let probe = gate(sock);
+        // [Task 10-C justification] 30 s outer bound for a condition that completes in well under a second on this hardware (see docs/TESTING.md); generous because CI runners stall, never to mask slowness — a real regression trips this at 30 s and the suite stays RED.
         let end = Instant::now() + Duration::from_secs(30);
         let mut seen = String::new();
         while Instant::now() < end {

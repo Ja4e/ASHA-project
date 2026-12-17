@@ -36,4 +36,15 @@ pub trait StreamControl: Send + Sync {
     /// This only starts the sequence; readiness is a later view with
     /// `STREAMING` and a larger generation.
     fn restart_stream(&self) -> RestartResult;
+
+    /// Read-only per-device diagnostic detail (Task 5): side
+    /// identity (object paths = left/right), live side states,
+    /// pending ACP commands, outstanding Start epochs, verified
+    /// socket generations, live CoC facts and the device's stream
+    /// generation. Strictly read-only — the default (devices without
+    /// the detail surface) reports "detail unavailable" so the
+    /// control protocol never invents values.
+    fn view_detail(&self) -> String {
+        "ERR NO_DETAIL".to_string()
+    }
 }

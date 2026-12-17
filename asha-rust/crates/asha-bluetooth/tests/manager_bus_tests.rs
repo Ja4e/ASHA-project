@@ -1036,3 +1036,201 @@ fn notify_callback_may_make_blocking_zbus_calls() {
     sub.stop();
     manager.shutdown();
 }
+
+/// Start a manager against a fresh mock bus with one known, disconnected
+/// ASHA device (the pair gate is off, the shipped default).
+fn connect_rig() -> (MockBus, std::sync::Arc<BluetoothManager>, String) {
+    let bus = MockBus::start();
+    bus.add_manager_interfaces();
+    let device = add_asha(&bus, MAC, "LeftHA", false, false);
+    let manager = BluetoothManager::start(manager_settings(&bus.address)).expect("manager start");
+    assert!(wait_for(|| manager.device(MAC).is_some(), 5000));
+    (bus, manager, device)
+}
+
+/// BlueZ answers a timeout / abort on `Connect` while the link came up
+/// anyway: that is a SUCCESS, not a failure to escalate (cooldown,
+/// removal, controller off/on recovery).
+#[test]
+fn a_connect_error_with_the_link_up_is_a_success() {
+    let _guard = BUS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (bus, manager, device) = connect_rig();
+    assert!(bus.fail_next_connect(MAC, "br-connection-canceled", true));
+    let started = std::time::Instant::now();
+    assert!(
+        manager.connect_device(MAC).is_ok(),
+        "the link is up: the reported failure must not stand"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "confirmed on the first re-check, not after the whole window"
+    );
+    assert_eq!(
+        bus.calls()
+            .iter()
+            .filter(|(p, m)| p == &device && m == "Connect")
+            .count(),
+        1,
+        "no second Connect is issued on top of the one that raced"
+    );
+    manager.shutdown();
+}
+
+/// `InProgress` means an earlier attempt is still resolving: wait for it
+/// instead of failing (and instead of stacking another Connect). The link
+/// is raised at 3 s — PAST the 2 s window an ordinary failure gets — so
+/// this only passes if the longer in-progress window really applies (the
+/// kind is taken from the typed error, not from rendered text).
+#[test]
+fn a_connect_in_progress_waits_for_the_earlier_attempt() {
+    let _guard = BUS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (bus, manager, device) = connect_rig();
+    assert!(bus.fail_next_connect(MAC, "Operation already in progress", false));
+    let started = std::time::Instant::now();
+    let result = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(3000));
+            bus.set_property(&device, "org.bluez.Device1", "Connected", ov(true));
+        });
+        manager.connect_device(MAC)
+    });
+    assert!(result.is_ok(), "the earlier attempt completed: {result:?}");
+    assert!(started.elapsed() >= Duration::from_millis(2500));
+    manager.shutdown();
+}
+
+/// The same link-up at 3 s does NOT rescue an ORDINARY failure: its window
+/// is the short one (proves the two windows are really different).
+#[test]
+fn an_ordinary_failure_does_not_get_the_long_window() {
+    let _guard = BUS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (bus, manager, device) = connect_rig();
+    assert!(bus.fail_next_connect(MAC, "br-connection-page-timeout", false));
+    let result = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(3000));
+            bus.set_property(&device, "org.bluez.Device1", "Connected", ov(true));
+        });
+        manager.connect_device(MAC)
+    });
+    assert!(
+        result.is_err(),
+        "outside the 2 s re-check an ordinary failure stands"
+    );
+    manager.shutdown();
+}
+
+/// The classified API carries the TYPED reason the retry policies act on.
+#[test]
+fn the_classified_connect_reports_the_failure_kind() {
+    use asha_bluetooth::connect_failure::ConnectFailureKind as K;
+    let _guard = BUS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (bus, manager, _device) = connect_rig();
+
+    // An adapter that is not ready: reported at once (nothing to
+    // re-check — no link can exist), kind NotReady.
+    assert!(bus.fail_next_connect(MAC, "Resource Not Ready", false));
+    let started = std::time::Instant::now();
+    let failure = manager.connect_device_classified(MAC).unwrap_err();
+    assert_eq!(failure.kind, K::NotReady, "{failure}");
+    assert!(
+        started.elapsed() < Duration::from_millis(1200),
+        "no re-check window for NotReady: {:?}",
+        started.elapsed()
+    );
+
+    // The host's own aborted attempt.
+    assert!(bus.fail_next_connect(MAC, "le-connection-abort-by-local", false));
+    let failure = manager.connect_device_classified(MAC).unwrap_err();
+    assert_eq!(failure.kind, K::AbortedLocally, "{failure}");
+
+    // Anything else is a refusal.
+    assert!(bus.fail_next_connect(MAC, "br-connection-page-timeout", false));
+    let failure = manager.connect_device_classified(MAC).unwrap_err();
+    assert_eq!(failure.kind, K::Refused, "{failure}");
+
+    // And the legacy API still answers a plain error for the same cases.
+    assert!(bus.fail_next_connect(MAC, "Resource Not Ready", false));
+    assert!(manager.connect_device(MAC).is_err());
+    manager.shutdown();
+}
+
+/// A real failure still fails — after the bounded re-check, never hanging.
+#[test]
+fn a_genuine_connect_failure_still_fails_within_the_bound() {
+    let _guard = BUS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (bus, manager, _device) = connect_rig();
+    assert!(bus.fail_next_connect(MAC, "le-connection-abort-by-local", false));
+    let started = std::time::Instant::now();
+    assert!(manager.connect_device(MAC).is_err());
+    let took = started.elapsed();
+    assert!(
+        took >= Duration::from_millis(1800) && took < Duration::from_secs(6),
+        "re-checked for ~2 s then failed: {took:?}"
+    );
+    manager.shutdown();
+}
+
+/// Explicit manual pairing through the single manager/pair gate:
+/// one Pair for an unpaired device, actual-connected probe success,
+/// no repeat traffic once bonded+connected, fail-closed refusal for a
+/// missing device, and unknown errors returned as Err.
+#[test]
+fn manager_manual_pair_device_uses_the_shared_gate_and_verifies_connection() {
+    let _guard = BUS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let bus = MockBus::start();
+    bus.add_manager_interfaces();
+    let device = bus.add_device(MAC, "LeftHA", false);
+    let manager = BluetoothManager::start(manager_settings(&bus.address)).expect("manager start");
+    assert!(wait_for(|| manager.device(MAC).is_some(), 5000));
+    // First submission: unpaired -> exactly one Pair, then connected.
+    assert_eq!(manager.manual_pair_device(MAC, true), Ok(true));
+    assert!(
+        bus.calls().iter().any(|(p, m)| p == &device && m == "Pair"),
+        "unpaired manual pairing issues Pair"
+    );
+    assert_eq!(manager.is_device_connected_probe(MAC), Some(true));
+    let pair_calls = bus
+        .calls()
+        .iter()
+        .filter(|(p, m)| p == &device && m == "Pair")
+        .count();
+    // Second call: bonded + already connected -> no additional traffic.
+    assert_eq!(manager.manual_pair_device(MAC, true), Ok(true));
+    assert_eq!(
+        bus.calls()
+            .iter()
+            .filter(|(p, m)| p == &device && m == "Pair")
+            .count(),
+        pair_calls,
+        "no duplicate Pair"
+    );
+    assert!(
+        !bus.calls()
+            .iter()
+            .any(|(p, m)| p == &device && m == "Connect"),
+        "a bonded already-connected device needs no Connect"
+    );
+    // Missing device / unknown state: fail closed without traffic.
+    let before = bus.calls().len();
+    assert_eq!(
+        manager.manual_pair_device("99:88:77:66:55:44", true),
+        Ok(false)
+    );
+    assert_eq!(bus.calls().len(), before, "fail-closed: no traffic");
+
+    // Unresolved backend error is an Err (the workflow's sticky
+    // fail-closed input) rather than a definitive refusal.
+    let device2 = bus.add_device(MAC2, "RightHA", false);
+    assert!(wait_for(|| manager.device(MAC2).is_some(), 5000));
+    bus.state.lock().unwrap().pair_behavior.insert(
+        device2.clone(),
+        common::MethodBehavior::Error("unclassified backend failure".to_owned()),
+    );
+    let result = manager.manual_pair_device(MAC2, true);
+    assert!(
+        result.is_err(),
+        "unresolved outcome must be Err: {result:?}"
+    );
+    manager.shutdown();
+}

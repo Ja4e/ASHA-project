@@ -2,11 +2,16 @@
 
 ## Start here: which file do I edit?
 
-**Startup note:** with GTK disabled and both configured device-name
-lists empty, startup now exits with APP.EXIT_CODE_NO_DEVICES (default 3) before
-resource setup. Configure a primary/secondary name or enable GTK for manual use.
-This is not a timeout for devices that are configured but currently absent.
-
+**First-run note:** a recoverable first run with no device names and
+GTK disabled no longer exits with code 3. If the default config file is
+missing, the application creates a minimal valid config atomically at
+**`~/.config/asha_manager/config.json`** (created parent directories
+mode `0700`, file mode `0600`; existing files are never overwritten and
+malformed existing files are never replaced). Startup diagnostics name
+the checked path, whether a default was generated, the next action, and
+how to launch GTK setup (`asha-manager --gtk-ui`). Use `--gtk-ui` for
+the guided discovery/selection/pairing flow, or configure from the CLI
+(`--primary-device` / `--secondary-device`).
 
 **The repository `config.json` is a personalized sample, not factory defaults.**
 It contains personal device names and audio targets, enables packet-loss handling,
@@ -15,26 +20,46 @@ those choices before explicitly copying or selecting it. Its GATT block now uses
 one spelling per setting; compatibility spellings remain accepted by the resolver.
 
 Normally edit **`~/.config/asha_manager/config.json`**. The application loads that
-file if it exists. It does **not** discover `./config.json` in the current directory.
+file if it exists (and generates the minimal default when it is absent). It does
+**not** discover `./config.json` in the current directory.
 To select another file use `--config /path/config.json` (or `--app-config-path`).
 `ASHA_APP_CONFIG_PATH` overrides either CLI spelling in the default namespace.
 The ENV names shown in this document assume `ENV.PREFIX="ASHA_"`; see the
-`ENV.PREFIX` notes below for custom namespaces and fixed/explicit-name exceptions. An explicit unreadable file
-is an error; absence of the default file uses registered defaults.
+`ENV.PREFIX` notes below for custom namespaces and fixed/explicit-name exceptions.
+An explicit missing or unreadable file is a config error.
 
-You do not need to copy the entire catalog. A small ordinary-user file can be:
+The canonical nested device keys are
+`APP.SESSION.DEVICES.PRIMARY_DEVICES` and
+`APP.SESSION.DEVICES.SECONDARY_DEVICES` (the older
+`APP.PRIMARY_DEVICES` / `APP.SECONDARY_DEVICES` JSON spellings remain
+accepted compatibility aliases; see the catalog table below). A small
+ordinary-user file is in the repository as
+[`config.minimal.example.json`](../config.minimal.example.json);
+the full generated reference remains
+[`config.example.json`](../config.example.json):
 
 ```json
 {
   "APP": {
-    "PRIMARY_DEVICES": ["Your primary device name"],
-    "SECONDARY_DEVICES": ["Your secondary device name"]
+    "SESSION": {
+      "DEVICES": {
+        "PRIMARY_DEVICES": ["Your primary device name"],
+        "SECONDARY_DEVICES": ["Your secondary device name"]
+      }
+    }
   },
-  "GTK": {"ENABLED": true},
-  "AUDIO": {"LAT1": 34, "LAT2": 0},
+  "BLUETOOTH": {"DBUS": {"USE_DBUS": true}},
+  "UI": {"APPLICATION": {"ENABLED": true}},
+  "AUDIO": {"LATENCY": {"LAT1": 34, "LAT2": 0}},
   "GATT": {"VOLUME_VALUE": "0xff"}
 }
 ```
+
+Device entries are advertised-name fragments (case-sensitive substring
+match, preserving the existing semantics) or exact Bluetooth MAC
+addresses (case-insensitive; the GUI setup saves selected identities as
+MACs). The canonical keys and compatibility aliases are both accepted;
+the minimal example uses only canonical nested names.
 
 This is an editing example, not a promise that device names or audio targets match
 your system. JSON has no comments. Consult the sections below rather than adding
@@ -49,10 +74,13 @@ unrecognized comment keys to the runtime file.
 | Compatibility aliases | `--lat1`, `--connection-delay`, nested `GATT.Volume.Value`, `SCAN.ON_CMD` | Same source tiers; see conflict rules |
 | Internal/debug tuning | Regexes, command verbs/argument arrays, parser markers, logging formats/colors, thread diagnostics | Restart; change only with consumer knowledge |
 
-CLI help is grouped into these categories; **no options or aliases were removed**.
-The complete catalog below also retains reserved/unwired options. Their presence
-is not a claim that every option has an operational consumer; see the explicit
-unresolved list below.
+`asha-manager --help` is concise and covers the common options;
+`asha-manager --help-advanced` prints the complete option surface,
+including advanced settings and every compatibility alias. **No
+options or aliases were removed.** The complete catalog below also
+retains reserved/unwired options. Their presence is not a claim that
+every option has an operational consumer; see the explicit unresolved
+list below.
 
 ### Live edits, Reset, restart and precedence
 
@@ -482,8 +510,10 @@ structured arguments and use `--option=value` if the value starts with a dash.
 
 `--config`/`-c` and `--app-config-path` are aliases. `ASHA_APP_CONFIG_PATH` wins
 over either CLI spelling. If no explicit path is supplied, an existing file at
-`APP.CONFIG_PATH`'s default location is loaded; an absent default file is fine.
-An explicit unreadable file is an error. `~` is expanded.
+`APP.CONFIG_PATH`'s default location is loaded; a missing default file is
+created atomically as the minimal canonical config (never overwriting an
+existing/malformed file). An explicit missing or unreadable file is an error.
+`~` is expanded.
 
 Historical nested GATT file keys (`GATT.Volume.Value`, `GATT.Trigger.Duration_s`,
 etc.) remain supported. Their nested spelling wins over the flat spelling
@@ -515,8 +545,11 @@ nothing enables Bluetooth, starts the bluetooth service or changes pairing unles
 you set one of them to true yourself, in the JSON file, the environment or on the
 command line; `--no-app-enable-bluetooth` / `--no-app-manual-pairing` or an ENV
 value of false turns a file value off for one run.
-Manual-pair delay/budgets are configurable, but the default delay is still
-3.54 seconds and the workflow still makes at most one Pair/Connect submission.
+`--manual-pairing` is wired into the shared bounded manual-pairing workflow used
+by both connection dispatch and first-run GUI confirmation: one Pair/Connect
+submission per address per session, actual-connected confirmation, fail-closed
+unknown handling. Manual-pair delay/budgets are configurable; the default delay
+is 3.54 seconds.
 
 Some catalog entries are compatibility metadata or conditional settings:
 - `DBUS.AGENT_PROCEED_ON_FAILURE=True` is rejected before transport creation;
@@ -1599,7 +1632,7 @@ Default-namespace ENV: `ASHA_APP_FILTER_DFU`, `ASHA_REGEX_DFU_PATTERN`.
 
 ## Complete registered catalog
 
-721 registered settings. ENV names below show the default namespace; see ENV.PREFIX exceptions above.
+734 registered settings. ENV names below show the default namespace; see ENV.PREFIX exceptions above.
 
 | Setting | Canonical name | Default-namespace ENV | Registered-name CLI | Default |
 |---|---|---|---|---|

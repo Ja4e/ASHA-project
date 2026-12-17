@@ -31,6 +31,10 @@ struct Sink {
     child: Child,
     stderr: Receiver<String>,
     log: String,
+    /// [Task 10-C] spawn time, for the startup-latency timing
+    /// assertion (the 30 s bounds above are outer fences, not
+    /// latency measurements).
+    started_at: std::time::Instant,
 }
 
 impl Sink {
@@ -62,6 +66,8 @@ impl Sink {
         });
         Self {
             child,
+            // [Task 10-C] the spawn instant for the latency assertion.
+            started_at: std::time::Instant::now(),
             stderr: rx,
             log: String::new(),
         }
@@ -150,7 +156,19 @@ fn launch_arguments_are_honored_and_forwarding_commands_are_acknowledged() {
     let args = manager_args(&sock);
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut sink = Sink::spawn(&graph, &argv);
+    // [Task 10-C justification] 30 s bound for a child-process marker that lands in ~2 s; CI cold-start disk caches are the only reason it is not tighter.
     sink.wait_for("asha-sink: started", Duration::from_secs(30));
+    // [Task 10-C] THE timing assertion: the startup marker must land
+    // in under 10 s wall time (measured ~2 s with a live PipeWire
+    // graph; 5x headroom for a cold CI cache). The 30 s bound above
+    // is the outer fence; THIS assert is the latency regression
+    // tripwire — a slow-start regression fails here long before the
+    // fence hides it.
+    let startup = sink.started_at.elapsed();
+    assert!(
+        startup < Duration::from_secs(10),
+        "sink startup marker took {startup:?} (>10 s): a latency regression, not CI jitter"
+    );
     assert!(
         !sink.log.contains("Invalid config entry"),
         "arguments rejected:\n{}",
@@ -211,6 +229,7 @@ fn sigterm_sends_shutdown_to_subscribers_exits_zero_and_removes_the_socket() {
     let args = manager_args(&sock);
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut sink = Sink::spawn(&graph, &argv);
+    // [Task 10-C justification] 30 s bound for a child-process marker that lands in ~2 s; CI cold-start disk caches are the only reason it is not tighter.
     sink.wait_for("asha-sink: started", Duration::from_secs(30));
 
     let runtime = rt();
@@ -255,6 +274,7 @@ fn a_crash_leaves_no_stale_state_for_the_next_start() {
     let runtime = rt();
 
     let mut first = Sink::spawn(&graph, &argv);
+    // [Task 10-C justification] 30 s bound for a child-process marker that lands in ~2 s; CI cold-start disk caches are the only reason it is not tighter.
     first.wait_for("asha-sink: started", Duration::from_secs(30));
     runtime.block_on(async {
         let c = AshaForwardingController::new(sock.clone()).with_timeout(3.0);
@@ -268,6 +288,7 @@ fn a_crash_leaves_no_stale_state_for_the_next_start() {
     );
 
     let mut second = Sink::spawn(&graph, &argv);
+    // [Task 10-C justification] 30 s bound for a child-process marker that lands in ~2 s; CI cold-start disk caches are the only reason it is not tighter.
     second.wait_for("asha-sink: started", Duration::from_secs(30));
     runtime.block_on(async {
         let c = AshaForwardingController::new(sock.clone()).with_timeout(3.0);

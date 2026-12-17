@@ -1,5 +1,16 @@
 # Verification Report
 
+## r16 re-verification (2026-12-11, Rust 1.100.1)
+
+The r16 round bumped the pinned toolchain to Rust 1.100.1 and
+re-ran the full CI workflow against the r15+r16 patched tree:
+fmt --check, clippy --workspace --all-targets -D warnings,
+release --locked build + `asha-manager --version`, unit suites,
+integration suites (mock BlueZ, Xvfb), the three docs checks, and
+the pipewire-feature job — all green. The report below is the
+original 1.100.0-era verification record and is kept unchanged.
+
+---
 Environment: Linux sandbox (no physical Bluetooth adapters, no `/dev/snd`,
 no GNOME session — see "Hardware tests" for what this excludes), Rust
 1.100.0, GTK 4.18.6 (gtk4-rs 0.9), PipeWire 1.4.2, WirePlumber 0.5.8,

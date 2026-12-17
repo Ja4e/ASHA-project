@@ -45,7 +45,7 @@ jobs:
         working-directory: asha-rust
     steps:
       - uses: actions/checkout@v5
-      # The toolchain comes from rust-toolchain.toml (1.100.0 + its
+      # The toolchain comes from rust-toolchain.toml (1.100.1 + its
       # own components list): bare `rustup toolchain install` reads
       # that file and preinstalls exactly it. A `@stable` action here
       # would install a second, never-used toolchain — rust-toolchain
@@ -152,16 +152,44 @@ jobs:
         run: cargo test -p asha-bluetooth --tests
       - name: Build process-level test binaries
         run: cargo build --release --locked -p asha-app -p asha-mock-bluez -p asha-sink-app
+      # Panic containment (Task 1): the sink-app subprocess suites
+      # drive the REAL binary through the REAL panic paths. They boot
+      # their own isolated PipeWire graph (LiveGraph: dbus + pipewire
+      # + wireplumber in a throw-away runtime dir); without a graph
+      # they would SKIP and pass vacuously. ASHA_REQUIRE_LIVE_PW=1
+      # (the same discipline ASHA_REQUIRE_DISPLAY uses for the GUI
+      # steps) turns a missing graph into a hard RED failure here:
+      # this runner installs libpipewire-0.3-dev + libspa-0.2-dev and
+      # the graph must come up, so the main/named/unnamed/
+      # cross-thread-exempt containment coverage can never silently
+      # skip in CI. Headless dev machines keep the skip path.
+      - name: Sink panic-containment + process tests (live PipeWire graph required)
+        run: |
+          xvfb-run -a cargo test -p asha-sink-app --features fault-injection --test panic_containment
+          xvfb-run -a cargo test -p asha-sink-app --test panic_injection_gated
+          xvfb-run -a cargo test -p asha-sink-app --test process
+        env:
+          ASHA_REQUIRE_LIVE_PW: "1"
       # Under xvfb-run: without a DISPLAY the GUI lifecycle tests in
-      # this suite skip themselves ("SKIPPED: no display") and pass
-      # vacuously — the X display is what makes them real coverage.
+      # this suite would skip themselves and pass VACUOUSLY. Task 10-B:
+      # ASHA_REQUIRE_DISPLAY=1 turns a missing display in THIS job
+      # into a hard failure — this step promises a GUI-capable
+      # environment, so skipped-GUI coverage can never report green
+      # here; headless dev machines keep the skip (the env var is
+      # unset there). The skip markers are greppable: "SKIPPED_GUI:".
       - name: Process-level lifecycle tests (GUI tests under the X display)
         run: xvfb-run -a cargo test -p asha-app --tests
+        env:
+          ASHA_REQUIRE_DISPLAY: "1"
       # The widget/window suite: same story, feature-gated on gtk,
-      # self-skipping without a display (the "42 Xvfb GTK tests" of
-      # the verification log — this job now actually exercises them).
+      # self-skipping without a display on headless dev machines —
+      # but NOT here: ASHA_REQUIRE_DISPLAY=1 (Task 10-B) makes a
+      # missing display fail this step RED (the "42 Xvfb GTK tests"
+      # of the verification log must actually run, every time).
       - name: GTK window tests (asha-gui)
         run: xvfb-run -a cargo test -p asha-gui
+        env:
+          ASHA_REQUIRE_DISPLAY: "1"
 
   docs:
     name: documentation consistency
@@ -275,3 +303,47 @@ jobs:
         with:
           workspaces: asha-rust
       - run: xvfb-run -a cargo test --workspace
+
+  # Task 4 (archive enforcement): a release archive is produced by the
+  # SAME script the maintainer runs locally, then MANDATORILY passes
+  # check_archive_clean.py — core dumps, target/ build trees, Python
+  # __pycache__/.pyc artifacts, linker artifacts and any ELF binary
+  # outside the runtime allowlist are REJECTED, and the job fails RED
+  # before anything could be published. A dirty tree cannot reach
+  # publication: the archive uploaded as the workflow artifact is the
+  # one that passed the gate (or the job is red and there is no
+  # artifact at all).
+  release-archive:
+    name: release archive (validated)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # The archive must contain the full source tree, exactly as
+          # a maintainer-produced release does.
+          fetch-depth: 0
+      - name: Build the release archive through the gated script
+        run: |
+          OUT="$PWD/ASHA-release.zip"
+          bash asha-rust/scripts/make_release_archive.sh "$OUT" .
+      - name: Validate the archive (check_archive_clean.py must pass)
+        run: python3 asha-rust/scripts/check_archive_clean.py "$PWD/ASHA-release.zip"
+      - name: Negative control (a dirty archive MUST be rejected)
+        # Demonstrates the gate actually bites: an archive carrying a
+        # planted core dump and a planted .pyc is rejected with exit 1
+        # and the job goes RED — publication is unreachable for it.
+        run: |
+          cd "$RUNNER_TEMP"
+          mkdir -p dirty/asha-rust/crates/asha-app/src/__pycache__
+          echo "not a real core dump" > dirty/asha-rust/core
+          echo "bytecode" > dirty/asha-rust/crates/asha-app/src/__pycache__/app.cpython-314.pyc
+          (cd dirty && zip -qr "$PWD/dirty.zip" .)
+          if python3 "$GITHUB_WORKSPACE/asha-rust/scripts/check_archive_clean.py" dirty.zip; then
+            echo "FAIL: the validator accepted a dirty archive"; exit 1
+          fi
+          echo "negative control OK: the dirty archive was rejected"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ASHA-release-validated
+          path: ASHA-release.zip
+          retention-days: 7

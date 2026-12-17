@@ -100,6 +100,12 @@ pub struct SinkConfig {
     /// caps a pending socket. 0 = the built-in defaults (750 ms on a
     /// connected device, 2500 ms while dialing).
     pub l2cap_pending_bound_ms: u32,
+    /// r17: how long an object-path RPA stays a PREFERRED connect
+    /// candidate (`BT.RPA_FRESHNESS_S`, the CLI
+    /// `--rpa_freshness_s`; the r16 constant 300 as the default).
+    /// 0 = the never-stale sentinel (the RPA always leads while
+    /// disconnected).
+    pub rpa_freshness_s: u64,
     pub description: String,
     /// Persisted/updated items (SetConfigItem); the sink keeps last-set
     /// Values for the volume keys the sides write.
@@ -139,6 +145,7 @@ impl Default for SinkConfig {
             control_socket: String::new(),
             render_delay_hold: RenderDelayHold::Auto,
             l2cap_pending_bound_ms: 0,
+            rpa_freshness_s: 300, // the r16 constant; BT.RPA_FRESHNESS_S overrides
             description: "Implementation of ASHA streaming protocol for pipewire.".into(),
             modified: false,
         }
@@ -229,6 +236,8 @@ const HELP_OPTIONS: &str =
                        packet, so both aids start at the same sample.
                        'auto'/'on' (default) uses the reported value,
                        'off' disables the hold, or a fixed 0..1000 ms.
+  --rpa_freshness_s         How long (s) an object-path RPA stays the PREFERRED
+                            connect candidate (r17; 0 = never stale).
   --l2cap_pending_bound_ms  The upper bound (ms) waited on a genuinely PENDING
                        L2CAP CoC candidate (an immediate rejection or a
                        completed connect never waits). 0 = the built-in
@@ -405,6 +414,9 @@ impl SinkConfig {
             }
             "l2cap_pending_bound_ms" => {
                 self.l2cap_pending_bound_ms = parse_int(value, key, 0, 60_000)? as u32;
+            }
+            "rpa_freshness_s" => {
+                self.rpa_freshness_s = parse_int(value, key, 0, 86_400)? as u64;
             }
             "rssi_paired" => {
                 self.rssi_paired = parse_int(value, key, -127, 0)? as i16;

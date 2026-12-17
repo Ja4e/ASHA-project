@@ -2,7 +2,12 @@
 # The version this repository's verification runs used
 # (see docs/BUILDING.md). Bump deliberately, together with
 # a full `cargo test --workspace` run recorded in docs/TESTING.md.
-channel = "1.100.0"
+# r16 (2026-12-11): bumped 1.100.0 -> 1.100.1 together with a full
+# CI-workflow reproduction (all six jobs green). Note: rustfmt
+# 1.100.0 and 1.100.1 agree on the one r15 line-wrap in gatt.rs
+# (both require the same normalized form); it is carried as the
+# separate rustfmt alignment patch in this release's patch set.
+channel = "1.100.1"
 profile = "minimal"
 # The components CI needs: rustup's AUTO-install (triggered by this
 # file on a clean runner) uses the minimal profile and would leave

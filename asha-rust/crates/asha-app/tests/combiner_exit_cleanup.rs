@@ -20,13 +20,44 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 fn bin(name: &str) -> String {
-    // CARGO_TARGET_DIR overrides the workspace's default `target/`
-    // (CI and sandbox builds redirect it); the release binary lives
-    // under the OVERRIDE when set, the default path otherwise.
+    // The packaging verification points ASHA_BIN_DIR at an INSTALL prefix
+    // and puts it on PATH: the full device flow then runs against the
+    // INSTALLED binaries instead of the cargo target directory.
+    // Default: <workspace>/target/release.
+    if let Ok(dir) = std::env::var("ASHA_BIN_DIR") {
+        let p = format!("{dir}/{name}");
+        // The binary-to-PACKAGE mapping is the fix's core: the
+        // manager binary is called `asha-manager` but is built by the
+        // `asha-app` package — a bare `cargo build --release` hint
+        // sends the user hunting for a package that does not exist.
+        let pkg = match name {
+            "asha-manager" => "asha-app",
+            "asha-sink-app" => "asha-sink-app",
+            "mock_bluez" => "asha-mock-bluez",
+            other => other,
+        };
+        assert!(
+            Path::new(&p).exists(),
+            "{p} missing (ASHA_BIN_DIR={dir} was set, but the required \
+             test binary '{name}' is not in it). \
+             Fix (package-specific): build the package that produces it — \
+             `cargo build --release -p {pkg}` (from the asha-rust workspace \
+             root) — then either install into {dir} or unset ASHA_BIN_DIR \
+             so the test falls back to the workspace target/release."
+        );
+        return p;
+    }
     let target_root = std::env::var("CARGO_TARGET_DIR")
         .unwrap_or_else(|_| format!("{}/../../target", env!("CARGO_MANIFEST_DIR")));
     let p = format!("{target_root}/release/{name}");
-    assert!(Path::new(&p).exists(), "{p} missing; cargo build --release");
+    assert!(
+        Path::new(&p).exists(),
+        "{p} missing: this is a PROCESS-LEVEL test that drives the real \
+         release binaries, not the libtest binary. \
+         Fix: `cargo build --release -p asha-app -p asha-mock-bluez -p asha-sink-app` \
+         (or set ASHA_BIN_DIR to an installed prefix). \
+         (CARGO_TARGET_DIR={target_root} was the search root.)"
+    );
     p
 }
 
@@ -99,7 +130,17 @@ impl MockBus {
 
 impl Drop for MockBus {
     fn drop(&mut self) {
+        // Closing stdin lets mock_bluez exit normally, so its own
+        // MockBus drop reaps the private dbus-daemon and removes the
+        // temp bus directory; kill only if it does not exit in time.
         self.stdin.take();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -180,6 +221,7 @@ impl Instance {
             let pid = self.app.id().to_string();
             let _ = Command::new("kill").arg("-TERM").arg(&pid).status();
         }
+        // [Task 10-C justification] 30 s outer bound for a condition that completes in well under a second on this hardware (see docs/TESTING.md); generous because CI runners stall, never to mask slowness — a real regression trips this at 30 s and the suite stays RED.
         let deadline = Instant::now() + Duration::from_secs(30);
         while self.app.try_wait().map(|s| s.is_none()).unwrap_or(false) {
             if Instant::now() >= deadline {
@@ -202,19 +244,14 @@ impl Instance {
 
 #[test]
 fn exit_unloads_the_modules_and_restores_the_default_sink() {
-    let root = std::env::temp_dir().join(format!(
-        "combiner_exit_{}_{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
-    let (shim, pactl_log) = write_pactl_shim(&root);
+    let root = tempfile::Builder::new()
+        .prefix("combiner_exit_")
+        .tempdir()
+        .unwrap();
+    let (shim, pactl_log) = write_pactl_shim(root.path());
     let shim_dir = shim.parent().unwrap().to_path_buf();
 
-    let config = root.join("config.json");
+    let config = root.path().join("config.json");
     std::fs::write(
         &config,
         serde_json::json!({
@@ -232,7 +269,7 @@ fn exit_unloads_the_modules_and_restores_the_default_sink() {
     .unwrap();
 
     let (mut bus, addr) = MockBus::start();
-    let locks = root.join("locks");
+    let locks = root.path().join("locks");
     let mut app = Instance::spawn(&config, &locks, &addr, &shim_dir);
     app.wait_for_log("Bluetooth transport: RUST manager", 60_000);
     // A two-output combiner requires both sides to be connected.
@@ -339,5 +376,4 @@ fn exit_unloads_the_modules_and_restores_the_default_sink() {
     );
 
     drop(bus);
-    std::fs::remove_dir_all(&root).ok();
 }

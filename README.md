@@ -105,49 +105,61 @@ configuration reference under `docs/config/`), the validation tooling
 `asha-rust/` (all commands in [docs/BUILDING.md](docs/BUILDING.md)
 assume that working directory; CI uses the same path).
 
-[`config.example.json`](config.example.json) lives at the root — one
-canonical location, referenced by the validators and regenerated with
+[`config.example.json`](config.example.json) lives at the root — the
+full generated reference (every setting at its default), validated
+against the registry. [`config.minimal.example.json`](config.minimal.example.json)
+is a short, readable starting point using the canonical nested keys.
+Regenerate the full reference with
 `python -B tools/example_config.py --write`. Your own configuration
 is not tracked.
 
 ## Quick start
 
-1. **Create your config file.** The default location is
-   `~/.config/asha_manager/config.json`. Otherwise pass
-   `--config /path/to/config.json`. A `./config.json` is **not** picked
-   up automatically.
+1. **First run needs no configuration file.** If
+   `~/.config/asha_manager/config.json` is missing, ASHA Manager
+   creates a minimal valid default there (private `0700` parent
+   directories, `0600` file, atomic creation; an existing file is
+   never overwritten and a malformed file is never replaced). The
+   canonical device keys are nested:
+   `APP.SESSION.DEVICES.PRIMARY_DEVICES` and
+   `APP.SESSION.DEVICES.SECONDARY_DEVICES`; the older
+   `APP.PRIMARY_DEVICES` / `APP.SECONDARY_DEVICES` spellings remain
+   accepted compatibility aliases.
 
-   Start from [`config.example.json`](config.example.json) (every
-   setting at its generated default) and replace:
-   - `APP.PRIMARY_DEVICES` and `APP.SECONDARY_DEVICES`: device names,
-     matched against discovery results;
-   - `AUDIO.TARGET1` and `AUDIO.TARGET2`: must match a name in
-     `pactl list short sinks` exactly (combiner feature only);
-   - the `GATT.*` UUIDs and values.
-
-2. **Run it:**
+   Start the guided setup (GTK4):
 
    ```bash
-   asha-manager --config config.json --use-dbus
+   asha-manager --gtk-ui --use-dbus
    ```
 
-   A fuller example enables the BlueZ agent, manual pairing, the GTK
-   window and debug logging — every part can live in the config file
-   instead:
+   The setup view explains discovery, lists only compatible ASHA
+   hearing aids (ASHA advertisement or GATT-verified — other Bluetooth
+   devices are ignored), lets you select aids and assign
+   **Left**, **Right**, or **Monaural** roles, and asks for explicit
+   confirmation before pairing through the shared bounded manual
+   pairing workflow and saving the selected Bluetooth identities. It
+   then transitions to the normal management window using the same
+   process and backend.
+
+   Or configure entirely from the CLI (no JSON editing needed):
 
    ```bash
-   ASHA_GTK_ENABLED=true ASHA_DBUS_AGENT=true ASHA_APP_DEBUG=true \
-   asha-manager --config config.json --use-dbus --enable-bluetooth --manual-pairing
+   asha-manager --use-dbus --no-gtk-ui \
+     --primary-device "LeftAid" --secondary-device "RightAid"
    ```
 
-   ```json
-   {
-       "APP": {"DEBUG": true, "ENABLE_BLUETOOTH": true, "MANUAL_PAIRING": true},
-       "BT": {"USE_DBUS": true},
-       "DBUS": {"AGENT": true},
-       "GTK": {"ENABLED": true}
-   }
-   ```
+   Startup diagnostics always state the checked config path, whether a
+   default was generated, the next action, and the GTK setup command.
+   A missing explicit `--config PATH` file remains a config error.
+   A `./config.json` is **not** picked up automatically.
+
+2. **Editing the file instead:** start from
+   [`config.minimal.example.json`](config.minimal.example.json) for the
+   ordinary keys, or [`config.example.json`](config.example.json) for
+   the complete reference. Besides advertised-name fragments, the
+   canonical device lists accept exact Bluetooth MAC addresses (the
+   GUI setup saves identities this way). Audio targets (combiner only)
+   must match names in `pactl list short sinks` exactly.
 
 3. **If it exits immediately with `Config error: …`,** the startup
    check rejected a value. It lists every problem at once and runs
@@ -179,7 +191,7 @@ latency Apply/Reset controls.
 **Full reference:**
 
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md) — the complete
-  catalog and detailed behaviour notes (721 registered settings);
+  catalog and detailed behaviour notes (734 registered settings);
 - [docs/config/README.md](docs/config/README.md) —
   shared rules and one page per section (`wiki/Configuration-*.md`);
 - [docs/config/RECOMMENDATIONS.md](docs/config/RECOMMENDATIONS.md) — what to change first and what to
@@ -205,30 +217,47 @@ names suggest:
 ## GUI
 
 `asha-manager` hosts the GTK4 window in-process when `GTK.ENABLED` is
-on (`--gtk-ui`; run with `--no-gtk-ui` for headless). The window offers
-per-side latency Apply/Reset and manual GATT volume. Closing the window
-does not stop the backend: a second `asha-manager` invocation (or
-`SIGUSR2`) reopens the window while the session keeps running. The
-window lifecycle was verified under Xvfb by automated tests (open,
-close, reopen, shutdown-during-reopen, simultaneous reopen requests).
+on (`--gtk-ui`; run with `--no-gtk-ui` for headless). With no
+configured aids the window opens the first-run setup view (discovery
+explanation, candidate list, roles, confirmation, configuration
+diagnostics, and Start/Stop/Retry discovery); after confirmation it
+transitions to the normal management grid in the same window and
+backend. The window offers per-side latency Apply/Reset and manual
+GATT volume.
+
+**Window lifecycle:** closing the window (or the window manager close
+button) keeps the background session alive; a second `asha-manager`
+invocation (or the configured reopen signal, `SIGUSR1` by default)
+reopens it. The window and setup page provide an explicit **Quit ASHA
+Manager** button (or send `SIGTERM`/`SIGINT`) for orderly full
+shutdown: discovery is stopped, BlueZ/D-Bus registrations are released,
+the sink is stopped/detached per configuration, the GUI thread joins,
+and the single-instance lock is released. These lifecycle paths are
+verified under Xvfb by automated tests.
 
 Details: [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
 
 ## CLI
 
-Every registered setting has a CLI flag (`asha-manager --help` lists
-them all). The full argument reference, generated from the parser:
+`asha-manager --help` is concise and shows the common first-run,
+setup, device, GUI, diagnostics and locking flags.
+`asha-manager --help-advanced` lists every option, including every
+registered setting in both spellings and compatibility aliases; no
+configuration option was removed. The full argument reference:
 [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md).
 
 Key runtime flags:
 
 | Flag | Effect |
 | --- | --- |
-| `--config PATH` | Config file (required in practice; no auto-discovery of `./config.json`). |
+| `--config PATH` | Config file; the default path is generated on first run and no `./config.json` is auto-discovered. An explicit missing path is a config error. |
 | `--use-dbus` | Use the native D-Bus backend (the production path). |
-| `--no-gtk-ui` | Run headless. |
+| `--gtk-ui` / `--no-gtk-ui` | Enable the GTK setup/management window or run headless. |
+| `--primary-device NAME` / `--secondary-device NAME` | CLI-only device configuration (repeatable; exact MAC addresses also accepted). |
+| `--manual-pairing` | Use the shared bounded manual Pair/Connect workflow for connection dispatch (one attempt per MAC, fail-closed unknown state, actual-connected confirmation). |
+| `--diagnose` / `--diagnose-json` | Read-only diagnostic report. |
 | `--lock-dir PATH` | Directory for the single-instance run lock. |
-| `--help` | The full flag surface. |
+| `--help` / `--help-advanced` | Concise help / complete option surface. |
 
 ## Testing
 

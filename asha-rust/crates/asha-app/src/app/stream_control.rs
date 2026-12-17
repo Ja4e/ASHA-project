@@ -43,6 +43,7 @@
 //!   aSHA STOP;
 //! * ASHA_CONTROL.RESTART_ON_STREAMING_TO_PAUSED — recovery after a
 //!   genuine STREAMING → PAUSED transition.
+use asha_core::poison::PoisonPolicy;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -50,6 +51,8 @@ use std::time::{Duration, Instant};
 use crate::app::combined_output::{self, CombinedOutputBarrier};
 use crate::app::forwarding::{ForwardingGate, ReadyOutcome, RestartMode};
 use crate::logging::Logger;
+
+mod worker;
 
 // ---------------------------------------------------------------------------
 // Retry policies (RETRY.START_* / RETRY.STOP_* / RETRY.VOLUME_*)
@@ -540,6 +543,12 @@ pub struct StreamControlEngine {
     queue: Mutex<Vec<Job>>,
     cv: Condvar,
     stop_flag: Arc<AtomicBool>,
+    /// The hold-wait condvar (Task 7): bound to `state`; the
+    /// minimum-pause hold waits on it instead of a 20 ms poll, so a
+    /// resume/shutdown wakes the holder THE MOMENT the state flips
+    /// (the notify sites: the resume path, begin_shutdown, and the
+    /// stop-flag rearm points below).
+    hold_cv: Condvar,
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
@@ -575,12 +584,13 @@ impl StreamControlEngine {
             }),
             queue: Mutex::new(Vec::new()),
             cv: Condvar::new(),
+            hold_cv: Condvar::new(),
             stop_flag: Arc::new(AtomicBool::new(false)),
             worker: Mutex::new(None),
         });
         let weak = Arc::downgrade(&engine);
         let stop_flag = Arc::clone(&engine.stop_flag);
-        let handle = std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("asha-stream-control".into())
             .spawn(move || {
                 while !stop_flag.load(Ordering::SeqCst) {
@@ -589,7 +599,7 @@ impl StreamControlEngine {
                         None => return,
                     };
                     let job = {
-                        let mut queue = engine.queue.lock().unwrap();
+                        let mut queue = engine.queue.lock_recover();
                         loop {
                             if let Some(job) = queue.pop() {
                                 break Some(job);
@@ -597,7 +607,7 @@ impl StreamControlEngine {
                             let (guard, timeout) = engine
                                 .cv
                                 .wait_timeout(queue, Duration::from_millis(200))
-                                .unwrap();
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
                             queue = guard;
                             if timeout.timed_out() && queue.is_empty() {
                                 break None;
@@ -607,9 +617,13 @@ impl StreamControlEngine {
                     let Some(job) = job else { continue };
                     engine.run_job(job);
                 }
-            })
-            .expect("stream-control worker");
-        *engine.worker.lock().unwrap() = Some(handle);
+            });
+        match spawned {
+            Ok(handle) => *engine.worker.lock_recover() = Some(handle),
+            Err(e) => engine.logger.error(&format!(
+                "[ASHA-CONTROL] could not spawn the stream-control worker: {e}"
+            )),
+        }
         engine
     }
 
@@ -619,7 +633,7 @@ impl StreamControlEngine {
     /// Captured HERE (step 1 of the sequence).
     pub fn request_stream_recovery(&self, source: &str) {
         let generation = {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.state.lock_recover();
             if st.shutdown {
                 return;
             }
@@ -630,7 +644,7 @@ impl StreamControlEngine {
         self.logger.info(&format!(
             "[ASHA-CONTROL] stream recovery requested ({source}, generation {generation})"
         ));
-        self.queue.lock().unwrap().push(Job::Recovery {
+        self.queue.lock_recover().push(Job::Recovery {
             generation,
             source: source.to_string(),
         });
@@ -650,7 +664,7 @@ impl StreamControlEngine {
         }
         let mut followups: Vec<Job> = Vec::new();
         {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.state.lock_recover();
             let generation = st.generation;
             let previous = st.observed;
             st.observed = Some(if streaming { "STREAMING" } else { "PAUSED" });
@@ -667,6 +681,9 @@ impl StreamControlEngine {
                     self.logger.info(
                         "[ASHA-CONTROL] short pause (< STOP_MIN_PAUSE_SECONDS): stop not sent",
                     );
+                    // Wake the minimum-pause hold (Task 7): the
+                    // holder returns as soon as the lock releases.
+                    self.hold_cv.notify_all();
                 }
             }
             if st.shutdown || !self.settings.enabled {
@@ -748,7 +765,7 @@ impl StreamControlEngine {
                         self.settings.stop_min_pause_seconds,
                         self.settings.silence_hold_seconds
                     ));
-                    st = self.state.lock().unwrap();
+                    st = self.state.lock_recover();
                 }
                 if self.settings.effective_stop_min_pause_seconds > 0.0 {
                     st.deferred_stop = Some(generation);
@@ -775,7 +792,7 @@ impl StreamControlEngine {
                 followups.push(Job::StartAll { generation });
             }
         }
-        let mut queue = self.queue.lock().unwrap();
+        let mut queue = self.queue.lock_recover();
         queue.extend(followups);
         drop(queue);
         self.cv.notify_all();
@@ -785,14 +802,16 @@ impl StreamControlEngine {
     /// (the write path and the waits are interruptible through the
     /// Stop flag).
     pub fn begin_shutdown(&self) {
-        self.state.lock().unwrap().shutdown = true;
+        self.state.lock_recover().shutdown = true;
         self.stop_flag.store(true, Ordering::SeqCst);
         self.cv.notify_all();
+        // Wake any minimum-pause hold (Task 7).
+        self.hold_cv.notify_all();
     }
 
     pub fn shutdown(&self) {
         self.begin_shutdown();
-        if let Some(handle) = self.worker.lock().unwrap().take() {
+        if let Some(handle) = self.worker.lock_recover().take() {
             let _ = handle.join();
         }
     }
@@ -801,751 +820,18 @@ impl StreamControlEngine {
     /// routing gates). Called after construction; the engine's jobs
     /// are the ONLY callers of its release path.
     pub fn set_routing_barrier(&self, barrier: Option<Arc<CombinedOutputBarrier>>) {
-        *self.routing_barrier.lock().unwrap() = barrier;
+        *self.routing_barrier.lock_recover() = barrier;
     }
 
     pub fn recovery_in_flight(&self) -> bool {
-        self.state.lock().unwrap().recovery_inflight.is_some()
+        self.state.lock_recover().recovery_inflight.is_some()
     }
 
     pub fn set_other_state_observer(&self, _mac: &str, _value: u8) {
         // Reserved: the session-derived Otherstate view (the app
         // Implements AshaWriter::other_state_for directly)
     }
-
-    // -- worker --------------------------------------------------------
-
-    fn run_job(&self, job: Job) {
-        match job {
-            Job::Recovery { generation, source } => self.run_recovery(generation, &source),
-            Job::StopAll { generation } => self.run_stop_all(generation, false),
-            Job::DeferredStop { generation } => {
-                // The deferred stop fires only if it is still armed for
-                // THIS generation (a short pause dropped it).
-                let fire = {
-                    let st = self.state.lock().unwrap();
-                    st.deferred_stop == Some(generation)
-                };
-                if fire {
-                    self.run_stop_all(generation, true);
-                }
-            }
-            Job::StartAll { generation } => self.run_start_all(generation),
-            Job::AutoRecover {
-                generation,
-                attempt,
-            } => {
-                let go = {
-                    let st = self.state.lock().unwrap();
-                    !st.shutdown
-                        && st.generation == generation
-                        && st.observed == Some("STREAMING")
-                        && st.desired == Some("start")
-                        && attempt <= self.settings.auto_recover_max_attempts
-                };
-                if go {
-                    self.logger.warn(&format!(
-                        "[ASHA-CONTROL] auto-recovery attempt {attempt} after an unconfirmed start"
-                    ));
-                    self.run_recovery(generation, "auto-recover");
-                }
-            }
-        }
-    }
-
-    fn stale(&self, generation: u64) -> bool {
-        let st = self.state.lock().unwrap();
-        st.shutdown || st.generation != generation
-    }
-
-    fn run_stop_all(&self, generation: u64, deferred: bool) {
-        if deferred {
-            let st = self.state.lock().unwrap();
-            if let Some(started) = st.pause_started_at {
-                let held = started.elapsed().as_secs_f64();
-                if held < self.settings.effective_stop_min_pause_seconds {
-                    let wait = self.settings.effective_stop_min_pause_seconds - held;
-                    drop(st);
-                    // Interruptible minimum-pause hold. The pause may
-                    // END while we hold — the resume arrives on the
-                    // Reader's thread and clears both the deferred
-                    // Marker and pause_started_at; a stop for a
-                    // Resumed stream must never fire (the
-                    // 23:04:04 stop: this worker entered the hold
-                    // Before the reader processed the resume, and the
-                    // Old loop never looked).
-                    let deadline = Instant::now() + Duration::from_secs_f64(wait);
-                    while Instant::now() < deadline {
-                        if self.stop_flag.load(Ordering::SeqCst) || self.stale(generation) {
-                            return;
-                        }
-                        {
-                            let st = self.state.lock().unwrap();
-                            if st.deferred_stop != Some(generation) || st.pause_started_at.is_none()
-                            {
-                                return;
-                            }
-                        }
-                        std::thread::sleep(Duration::from_millis(20));
-                    }
-                }
-            }
-            // Post-hold re-verify: the pause must still be ongoing
-            // (the same race, one hold later).
-            let st = self.state.lock().unwrap();
-            if st.deferred_stop != Some(generation) || st.pause_started_at.is_none() {
-                return;
-            }
-        }
-        if !self.settings.stop_dispatch_enabled || self.stale(generation) {
-            return;
-        }
-        //: the no-stream invariant. A Stop only ever answers
-        // A PAUSED report that is still in force — if the sink's last
-        // Observed state is not PAUSED (the stream already came down,
-        // Or never came up), NO stop is written to any device.
-        {
-            let st = self.state.lock().unwrap();
-            let observed = st.observed;
-            if observed != Some("PAUSED") {
-                drop(st);
-                self.logger.info(&format!(
-                    "[ASHA-CONTROL] stop not dispatched: the sink reports no paused stream \
-                     (last observed {observed:?}) — a stop without a stream is never written"
-                ));
-                return;
-            }
-        }
-        let devices = self.devices.list_connected();
-        for (mac, name) in devices {
-            if self.stale(generation) {
-                return;
-            }
-            if !self.devices.is_connected(&mac) {
-                self.logger.warn(&format!(
-                    "[ASHA-CONTROL] stop skipped for {name}: device no longer connected"
-                ));
-                continue;
-            }
-            let payload = self.settings.stop_payload();
-            let stop_flag = Arc::clone(&self.stop_flag);
-            let (outcome, attempts) = run_with_retry(
-                &self.stop_policy,
-                &stop_flag,
-                |_| {
-                    self.writer
-                        .write_asha(&mac, &payload, self.settings.write_timeout)
-                },
-                || !self.stale(generation) && self.devices.is_connected(&mac),
-            );
-            self.logger.info(&format!(
-                "[ASHA-CONTROL] stop to {name}: {outcome:?} after {attempts} attempt(s)"
-            ));
-            if outcome == FinalOutcome::Confirmed && self.settings.restart_after_stop {
-                // The acknowledged-STOP trigger (independent of the
-                // STREAMING -> PAUSED trigger).
-                self.logger
-                    .info("[ASHA-CONTROL] acknowledged ASHA STOP; stream recovery");
-                self.request_stream_recovery("after-stop");
-            }
-        }
-        {
-            let mut st = self.state.lock().unwrap();
-            if st.generation == generation {
-                st.deferred_stop = None;
-                st.desired = None;
-            }
-        }
-    }
-
-    fn run_start_all(&self, generation: u64) {
-        if !self.settings.start_dispatch_enabled || self.stale(generation) {
-            return;
-        }
-        //: the no-stream invariant, start side. StartAll is
-        // Dispatched by a sink STREAMING report (the resume); at
-        // Execution the sink must still report STREAMING — a start
-        // Outside a live stream session is never written. (The
-        // Recovery paths deliberately bypass this: their whole
-        // Purpose is to bring a dead stream back with a fresh Start.)
-        {
-            let st = self.state.lock().unwrap();
-            let observed = st.observed;
-            if observed != Some("STREAMING") {
-                drop(st);
-                self.logger.info(&format!(
-                    "[ASHA-CONTROL] start not dispatched: the sink reports no streaming \
-                     session (last observed {observed:?}) — a start outside a stream is \
-                     never written"
-                ));
-                return;
-            }
-        }
-        let devices = self.devices.list_connected();
-        let mut all_confirmed = true;
-        for (mac, name) in devices {
-            if self.stale(generation) {
-                return;
-            }
-            if !self.devices.is_connected(&mac) {
-                all_confirmed = false;
-                continue;
-            }
-            let other = self.writer.other_state_for(&mac);
-            let payload = self.settings.start_payload(other);
-            let stop_flag = Arc::clone(&self.stop_flag);
-            let (outcome, attempts) = run_with_retry(
-                &self.start_policy,
-                &stop_flag,
-                |_| {
-                    self.writer
-                        .write_asha(&mac, &payload, self.settings.write_timeout)
-                },
-                || !self.stale(generation) && self.devices.is_connected(&mac),
-            );
-            self.logger.info(&format!(
-                "[ASHA-CONTROL] start to {name}: {outcome:?} after {attempts} attempt(s)"
-            ));
-            if outcome != FinalOutcome::Confirmed {
-                all_confirmed = false;
-            }
-        }
-        if !all_confirmed && self.settings.auto_recover && !self.stale(generation) {
-            let attempt = self.state.lock().unwrap().auto_attempts + 1;
-            self.state.lock().unwrap().auto_attempts = attempt;
-            self.queue.lock().unwrap().push(Job::AutoRecover {
-                generation,
-                attempt,
-            });
-            self.cv.notify_all();
-        }
-    }
-
-    /// The coordinated recovery (.3): hold -> stop -> start ->
-    /// Readiness -> release-if-current.
-    fn run_recovery(&self, generation: u64, source: &str) {
-        let devices = self.devices.list_connected();
-        if devices.is_empty() {
-            self.logger.warn(&format!(
-                "[ASHA-CONTROL] recovery (generation {generation}): no connected device to recover"
-            ));
-            self.finish_recovery(generation);
-            return;
-        }
-        self.logger.info(&format!(
-            "[ASHA-CONTROL] stream recovery (generation {generation}, {source}) -> {} device(s)",
-            devices.len()
-        ));
-
-        // ---- Phase H: acknowledged forwarding hold --------------------
-        // The routing-side branch gates close FIRST — the strict
-        // barrier's global close, before any per-device messaging. On
-        // the legacy backend this logs the refusal once and degrades
-        // to the sink-side gate alone (never a silent no-op).
-        {
-            let barrier = self.routing_barrier.lock().unwrap().clone();
-            combined_output::engine_hold(&barrier, "recovery-stop");
-        }
-        let mut gate = self.gate.clone();
-        let mut mode = RestartMode::Gatt;
-        if let Some(g) = gate.as_ref() {
-            if !g.settings.enabled {
-                self.logger.info(
-                    "[FORWARDING-HOLD] recovery proceeds without the gate (FORWARDING_HOLD.ENABLED is false)",
-                );
-                gate = None;
-            } else {
-                let proceed = g.settings.on_hold_failure == "proceed";
-                match g.resolve_restart_mode() {
-                    Some(resolved) => {
-                        let held_ok = if g.held_by_us() == Some(true) {
-                            if resolved == RestartMode::Native {
-                                g.mark_stream_baseline();
-                            }
-                            true
-                        } else {
-                            g.hold("recovery-stop")
-                        };
-                        if !held_ok {
-                            self.logger.warn(&format!(
-                                "[FORWARDING-HOLD] recovery hold NOT acknowledged ({} policy)",
-                                if proceed { "proceed" } else { "abort" }
-                            ));
-                            if !proceed {
-                                // The gate is NOT released and the
-                                // Failure is reported: never silently
-                                // Held, never silently abandoned.
-                                self.logger.error(&format!(
-                                    "[ASHA-CONTROL] recovery aborted (generation {generation}): forwarding hold not acknowledged"
-                                ));
-                                self.finish_recovery(generation);
-                                return;
-                            }
-                            gate = None;
-                        } else {
-                            mode = resolved;
-                        }
-                    }
-                    None => {
-                        self.logger.warn(&format!(
-                            "[FORWARDING-HOLD] recovery hold NOT acknowledged: RESTART_VIA cannot be honoured by this sink ({} policy)",
-                            if proceed { "proceed" } else { "abort" }
-                        ));
-                        if !proceed {
-                            self.logger.error(&format!(
-                                "[ASHA-CONTROL] recovery aborted (generation {generation}): forwarding hold not acknowledged"
-                            ));
-                            self.finish_recovery(generation);
-                            return;
-                        }
-                        gate = None;
-                    }
-                }
-            }
-        } else {
-            self.logger
-                .info("[FORWARDING-HOLD] recovery proceeds without a gate (no coordinator wired)");
-        }
-
-        // ---- Phase S: the existing Stop path per device ----------------
-        for (mac, name) in &devices {
-            if self.stale(generation) {
-                self.logger.info(&format!(
-                    "[ASHA-CONTROL] recovery generation {generation} superseded before stop ({name}); the gate decision belongs to the newer operation now"
-                ));
-                return; // the gate stays held: the newer operation owns it
-            }
-            if !self.devices.is_connected(mac) {
-                self.logger.warn(&format!(
-                    "[ASHA-CONTROL] recovery stop skipped for {name}: device no longer connected"
-                ));
-                continue;
-            }
-            let payload = self.settings.stop_payload();
-            let stop_flag = Arc::clone(&self.stop_flag);
-            let (_, attempts) = run_with_retry(
-                &self.stop_policy,
-                &stop_flag,
-                |_| {
-                    self.writer
-                        .write_asha(mac, &payload, self.settings.write_timeout)
-                },
-                || !self.stale(generation) && self.devices.is_connected(mac),
-            );
-            self.logger.info(&format!(
-                "[ASHA-CONTROL] recovery stop to {name} after {attempts} attempt(s)"
-            ));
-        }
-
-        // ---- Phase R: restart + readiness, then the guarded release ---
-        let token = gate.as_ref().and_then(|g| g.hold_token());
-        let baseline = gate.as_ref().and_then(|g| g.stream_baseline());
-        if let Some(g) = gate.as_ref() {
-            if mode == RestartMode::Native {
-                if self.stale(generation) {
-                    return;
-                }
-                let restart = g.restart_stream();
-                self.logger.info(&format!(
-                    "[ASHA-CONTROL] native stream restart: {restart:?}"
-                ));
-                let stop_flag = Arc::clone(&self.stop_flag);
-                let cancelled = move || stop_flag.load(Ordering::SeqCst);
-                let ready = g.wait_stream_ready(baseline, Some(&cancelled), None);
-                match ready {
-                    ReadyOutcome::Ready => {
-                        let stale_now = self.stale(generation);
-                        self.release_if_current(
-                            g,
-                            token,
-                            generation,
-                            "recovery-complete",
-                            stale_now,
-                        );
-                    }
-                    verdict => {
-                        // The gate stays held through any other
-                        // Outcome; the failure is reported.
-                        self.logger.error(&format!(
-                            "[ASHA-CONTROL] recovery readiness verdict {verdict:?} (generation {generation}); forwarding stays held"
-                        ));
-                    }
-                }
-                self.finish_recovery(generation);
-                return;
-            }
-        }
-        // GATT mode: start per device, wait for every response, then
-        // Release only if all confirmed AND the generation is current.
-        let mut all_confirmed = true;
-        for (mac, name) in &devices {
-            if self.stale(generation) {
-                self.logger.info(&format!(
-                    "[ASHA-CONTROL] recovery generation {generation} superseded before start ({name}); the gate decision belongs to the newer operation now"
-                ));
-                return;
-            }
-            if !self.devices.is_connected(mac) {
-                all_confirmed = false;
-                continue;
-            }
-            let other = self.writer.other_state_for(mac);
-            let payload = self.settings.start_payload(other);
-            let stop_flag = Arc::clone(&self.stop_flag);
-            let (outcome, attempts) = run_with_retry(
-                &self.start_policy,
-                &stop_flag,
-                |_| {
-                    self.writer
-                        .write_asha(mac, &payload, self.settings.write_timeout)
-                },
-                || !self.stale(generation) && self.devices.is_connected(mac),
-            );
-            self.logger.info(&format!(
-                "[ASHA-CONTROL] recovery start to {name}: {outcome:?} after {attempts} attempt(s)"
-            ));
-            if outcome != FinalOutcome::Confirmed {
-                all_confirmed = false;
-            }
-        }
-        if self.stale(generation) {
-            return;
-        }
-        {
-            let mut st = self.state.lock().unwrap();
-            if st.generation == generation {
-                st.desired = Some("start");
-            }
-        }
-        if let Some(g) = gate.as_ref() {
-            if !all_confirmed {
-                // A failed Start never releases the gate.
-                self.logger.error(&format!(
-                    "[ASHA-CONTROL] recovery (generation {generation}) start not confirmed on every device; forwarding stays held"
-                ));
-            } else {
-                let stale_now = self.stale(generation);
-                self.release_if_current(g, token, generation, "recovery-complete", stale_now);
-            }
-        }
-        self.finish_recovery(generation);
-    }
-
-    fn release_if_current(
-        &self,
-        gate: &ForwardingGate,
-        token: Option<u64>,
-        generation: u64,
-        reason: &str,
-        stale_now: bool,
-    ) {
-        if stale_now {
-            self.logger.info(&format!(
-                "[ASHA-CONTROL] recovery generation {generation} superseded; the release is refused and the gate stays with the newer operation"
-            ));
-            return;
-        }
-        // The strict dual-output barrier: the ROUTING gates verify and
-        // open FIRST — a refused verification keeps BOTH the routing
-        // gates and the sink-side gate closed (the barrier is the
-        // enforcement point; the sink gate never opens into a closed
-        // routing barrier).
-        {
-            let barrier = self.routing_barrier.lock().unwrap().clone();
-            if !combined_output::engine_release(&barrier, reason) {
-                self.logger.warn(&format!(
-                    "[ASHA-CONTROL] recovery generation {generation}: the combined-output barrier refused the release ({reason}); forwarding stays held"
-                ));
-                return;
-            }
-        }
-        let verdict = gate.release_if_current(token, Some(&|| !self.stale(generation)), reason);
-        self.logger.info(&format!(
-            "[FORWARDING-HOLD] recovery release ({reason}): {verdict:?}"
-        ));
-    }
-
-    fn finish_recovery(&self, generation: u64) {
-        let mut st = self.state.lock().unwrap();
-        if st.recovery_inflight == Some(generation) {
-            st.recovery_inflight = None;
-        }
-    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Records every write; the deferred-stop race tests assert on it.
-    struct TestWriter(std::sync::Mutex<Vec<(String, Vec<u8>)>>);
-    impl AshaWriter for TestWriter {
-        fn write_asha(&self, mac: &str, payload: &[u8], _timeout: f64) -> WriteResult {
-            self.0
-                .lock()
-                .unwrap()
-                .push((mac.to_string(), payload.to_vec()));
-            WriteResult::Confirmed
-        }
-        fn other_state_for(&self, _mac: &str) -> u8 {
-            0
-        }
-    }
-
-    struct TestDevices;
-    impl ConnectedDevices for TestDevices {
-        fn list_connected(&self) -> Vec<(String, String)> {
-            vec![("AA".into(), "Left Aid".into())]
-        }
-        fn is_connected(&self, mac: &str) -> bool {
-            mac == "AA"
-        }
-    }
-
-    /// Build settings with the full clamp inputs (the
-    /// Coordination): stop = ASHA_CONTROL.STOP_MIN_PAUSE_SECONDS, hold
-    /// = ASHA.SILENCE_HOLD_SECONDS, forever = ASHA.SILENCE_FOREVER.
-    fn clamped_engine(
-        writer: Arc<TestWriter>,
-        stop: f64,
-        hold: f64,
-        forever: bool,
-    ) -> Arc<StreamControlEngine> {
-        let loader =
-            asha_config::loader::ConfigLoader::new(None, None, Some(serde_json::Map::new()), None)
-                .expect("loader");
-        let resolver = asha_config::resolver::ConfigResolver::new(loader);
-        let settings = StreamControlSettings {
-            stop_min_pause_seconds: stop,
-            silence_hold_seconds: hold,
-            silence_forever: forever,
-            effective_stop_min_pause_seconds: if forever {
-                f64::INFINITY
-            } else {
-                stop.max(hold)
-            },
-            ..StreamControlSettings::default()
-        };
-        StreamControlEngine::new(
-            settings,
-            &resolver,
-            None,
-            writer,
-            Arc::new(TestDevices),
-            Logger::new("T"),
-        )
-    }
-
-    fn engine(writer: Arc<TestWriter>, min_pause: f64) -> Arc<StreamControlEngine> {
-        let loader =
-            asha_config::loader::ConfigLoader::new(None, None, Some(serde_json::Map::new()), None)
-                .expect("loader");
-        let resolver = asha_config::resolver::ConfigResolver::new(loader);
-        let settings = StreamControlSettings {
-            stop_min_pause_seconds: min_pause,
-            effective_stop_min_pause_seconds: min_pause,
-            ..StreamControlSettings::default()
-        };
-        StreamControlEngine::new(
-            settings,
-            &resolver,
-            None,
-            writer,
-            Arc::new(TestDevices),
-            Logger::new("T"),
-        )
-    }
-
-    /// The 23:04:04 stop: the worker entered the deferred hold
-    /// BEFORE the reader processed the resume, and the old hold loop
-    /// Never looked — a live stream got a STOP 5 s in. The stop may
-    /// Fire only while the pause is still ongoing.
-    #[test]
-    fn deferred_stop_never_fires_for_a_resumed_flicker() {
-        let writer = Arc::new(TestWriter(std::sync::Mutex::new(Vec::new())));
-        let e = engine(writer.clone(), 0.3);
-        e.on_stream_state("STREAMING"); // the startup baseline
-        e.on_stream_state("PAUSED"); // arms the deferred stop
-                                     // Let the worker pick the job up and enter its hold.
-        std::thread::sleep(Duration::from_millis(50));
-        e.on_stream_state("STREAMING"); // the resume — before the hold ends
-        std::thread::sleep(Duration::from_millis(1200));
-        let writes = writer.0.lock().unwrap().clone();
-        assert!(
-            !writes.iter().any(|(_, p)| p.as_slice() == [2]),
-            "a resumed flicker must never produce a stop: {writes:?}"
-        );
-    }
-
-    #[test]
-    fn deferred_stop_fires_for_a_real_pause() {
-        let writer = Arc::new(TestWriter(std::sync::Mutex::new(Vec::new())));
-        let e = engine(writer.clone(), 0.3);
-        e.on_stream_state("STREAMING");
-        e.on_stream_state("PAUSED"); // and it STAYS paused
-        std::thread::sleep(Duration::from_millis(1500));
-        let writes = writer.0.lock().unwrap().clone();
-        assert!(
-            writes
-                .iter()
-                .any(|(mac, p)| mac == "AA" && p.as_slice() == [2]),
-            "a real pause must produce the stop after the hold: {writes:?}"
-        );
-    }
-
-    // ---- the coordination: the manager may never stop before
-    // ---- the sink's own hold decision ----
-
-    #[test]
-    fn the_sink_hold_extends_the_deferred_stop_window() {
-        // The field report's exact shape: STOP_MIN_PAUSE=5, the sink's
-        // Hold 30 s. The manager's stop must wait for the hold's
-        // Window, not fire at 5 s into it.
-        let writer = Arc::new(TestWriter(std::sync::Mutex::new(Vec::new())));
-        let e = clamped_engine(writer.clone(), 0.3, 30.0, false);
-        e.on_stream_state("STREAMING");
-        e.on_stream_state("PAUSED"); // and it STAYS paused
-                                     // Well past the configured 0.3 s window: the extended window
-                                     // (30 s) must still hold the stop back.
-        std::thread::sleep(Duration::from_millis(1500));
-        let writes = writer.0.lock().unwrap().clone();
-        assert!(
-            !writes.iter().any(|(_, p)| p.as_slice() == [2]),
-            "the stop must not fire before the sink's hold window: {writes:?}"
-        );
-    }
-
-    #[test]
-    fn silence_forever_disables_the_pause_driven_stop() {
-        let writer = Arc::new(TestWriter(std::sync::Mutex::new(Vec::new())));
-        let e = clamped_engine(writer.clone(), 0.3, 30.0, true);
-        e.on_stream_state("STREAMING");
-        e.on_stream_state("PAUSED"); // and it STAYS paused
-        std::thread::sleep(Duration::from_millis(1500));
-        let writes = writer.0.lock().unwrap().clone();
-        assert!(
-            !writes.iter().any(|(_, p)| p.as_slice() == [2]),
-            "SILENCE_FOREVER owns the pause: the manager must never stop it: {writes:?}"
-        );
-    }
-
-    /// ASHA.SILENCE_HOLD_SECONDS=0 with ASHA_CONTROL.STOP_MIN_PAUSE
-    /// _SECONDS=0: the effective window is 0 — the pause-driven stop
-    /// dispatches IMMEDIATELY (Job::StopAll, no deferred wait). The
-    /// zero value is the sink-side legacy immediate stop's manager
-    /// counterpart; it is NOT "unset" (that would fall back to the
-    /// registry's 30 s hold and defer the stop past the window).
-    #[test]
-    fn zero_silence_hold_with_a_zero_min_pause_stops_immediately() {
-        let writer = Arc::new(TestWriter(std::sync::Mutex::new(Vec::new())));
-        let e = clamped_engine(writer.clone(), 0.0, 0.0, false);
-        e.on_stream_state("STREAMING");
-        e.on_stream_state("PAUSED"); // and it STAYS paused
-                                     // No 30 s window, no 0.3 s deferral: the stop lands promptly.
-        std::thread::sleep(Duration::from_millis(300));
-        let writes = writer.0.lock().unwrap().clone();
-        assert!(
-            writes
-                .iter()
-                .any(|(mac, p)| mac == "AA" && p.as_slice() == [2]),
-            "the zero window dispatches the stop immediately: {writes:?}"
-        );
-        // And it stays exactly one stop.
-        std::thread::sleep(Duration::from_millis(300));
-        let writes = writer.0.lock().unwrap().clone();
-        assert_eq!(
-            writes.iter().filter(|(_, p)| p.as_slice() == [2]).count(),
-            1,
-            "one immediate stop, no follow-ups: {writes:?}"
-        );
-    }
-
-    /// Repeated PAUSED reports coalesce: the desired action is a
-    /// single stop, one deferred job, ONE write — repeated reports
-    /// (flickers, duplicate reader lines) never stack stops.
-    #[test]
-    fn repeated_pause_reports_coalesce_into_one_stop() {
-        let writer = Arc::new(TestWriter(std::sync::Mutex::new(Vec::new())));
-        let e = engine(writer.clone(), 0.3);
-        e.on_stream_state("STREAMING");
-        e.on_stream_state("PAUSED");
-        e.on_stream_state("PAUSED");
-        e.on_stream_state("PAUSED"); // and it STAYS paused
-        std::thread::sleep(Duration::from_millis(1500));
-        let writes = writer.0.lock().unwrap().clone();
-        assert_eq!(
-            writes.iter().filter(|(_, p)| p.as_slice() == [2]).count(),
-            1,
-            "repeated PAUSED reports arm exactly one stop: {writes:?}"
-        );
-    }
-
-    /// Shutdown with a pending deferred stop: the stop flag and the
-    /// shutdown state cancel the deferred wait — no stop is written
-    /// for a stream the process is tearing down (no stale timer, no
-    /// late write on a dead session).
-    #[test]
-    fn shutdown_cancels_a_pending_deferred_stop() {
-        let writer = Arc::new(TestWriter(std::sync::Mutex::new(Vec::new())));
-        let e = engine(writer.clone(), 0.3);
-        e.on_stream_state("STREAMING");
-        e.on_stream_state("PAUSED"); // arms the deferred stop
-                                     // Let the worker pick the job up and enter its hold.
-        std::thread::sleep(Duration::from_millis(50));
-        e.shutdown();
-        // Well past the configured 0.3 s window.
-        std::thread::sleep(Duration::from_millis(800));
-        let writes = writer.0.lock().unwrap().clone();
-        assert!(
-            !writes.iter().any(|(_, p)| p.as_slice() == [2]),
-            "a shutdown session must never dispatch the deferred stop: {writes:?}"
-        );
-    }
-
-    ///: the no-stream invariants. A stop only answers a live
-    /// PAUSED report; a start only answers a live STREAMING report.
-    /// Directly dispatched jobs with the opposite observed state must
-    /// Produce zero writes.
-    #[test]
-    fn a_stop_without_a_paused_stream_is_never_written() {
-        let writer = Arc::new(TestWriter(std::sync::Mutex::new(Vec::new())));
-        let e = engine(writer.clone(), 0.0);
-        // Startup baseline + a resume: the sink reports STREAMING.
-        e.on_stream_state("STREAMING");
-        e.on_stream_state("STREAMING");
-        // A stop dispatched while the sink reports STREAMING (a stale
-        // Job, a manual injection — whatever the source) must not
-        // Reach the wire. (The generation is read into a binding
-        // FIRST: a `state.lock` temporary inside the call arguments
-        // Would live until the statement ends and self-deadlock the
-        // Engine's own locking.)
-        let generation = e.state.lock().unwrap().generation;
-        e.run_job(Job::StopAll { generation });
-        std::thread::sleep(Duration::from_millis(100));
-        let writes = writer.0.lock().unwrap().clone();
-        assert!(
-            writes.iter().all(|(_, p)| p.as_slice() != [2]),
-            "a stop without a paused stream must never be written: {writes:?}"
-        );
-    }
-
-    #[test]
-    fn a_start_without_a_streaming_session_is_never_written() {
-        let writer = Arc::new(TestWriter(std::sync::Mutex::new(Vec::new())));
-        let e = engine(writer.clone(), 0.0);
-        e.on_stream_state("STREAMING"); // the startup baseline
-        e.on_stream_state("PAUSED"); // the sink stays paused
-                                     // A start dispatched while the sink reports PAUSED must
-                                     // Not reach the wire. (Generation read into a binding
-                                     // First — a lock temporary in the call arguments would
-                                     // Self-deadlock.)
-        let generation = e.state.lock().unwrap().generation;
-        e.run_job(Job::StartAll { generation });
-        std::thread::sleep(Duration::from_millis(100));
-        let writes = writer.0.lock().unwrap().clone();
-        assert!(
-            !writes.iter().any(|(_, p)| p.first() == Some(&1)),
-            "a start outside a streaming session must never be written: {writes:?}"
-        );
-    }
-}
+mod tests;

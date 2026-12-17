@@ -753,6 +753,7 @@ fn kinds(events: &Arc<Mutex<Vec<MonitorEvent>>>) -> Vec<&'static str> {
             //: internal-only (the scanner wake); the test
             // Classifier never receives it from these paths.
             MonitorEvent::AdapterPropertiesChanged { .. } => "adapter_props",
+            MonitorEvent::AdapterPowerChanged { .. } => "adapter_power",
         })
         .collect()
 }

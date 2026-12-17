@@ -19,14 +19,18 @@
 
 pub mod channel;
 pub mod container;
+pub mod containment;
 pub mod event_bus;
 pub mod events;
 pub mod lock;
 pub mod pidfd;
+pub mod poison;
 pub mod redaction;
 pub mod requested_volume;
 pub mod roles;
 pub mod state;
+pub mod subprocess;
+pub mod worker;
 
 pub use container::ServiceContainer;
 pub use event_bus::{EventBus, Subscription};

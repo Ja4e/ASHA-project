@@ -20,6 +20,7 @@
 //! PipeWire streams destroyed and the loop thread joined — leaving no
 //! Orphan process and no leaked resource.
 
+use asha_core::poison::PoisonPolicy;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -33,6 +34,7 @@ use asha_sink::gate::ForwardingGate;
 use asha_sink::pw::PwRuntime;
 use asha_sink::stats::StatsReporter;
 
+mod panic_containment;
 mod tracing_bridge;
 
 /// The sink's direct stderr lines : the `eprintln!` shape,
@@ -50,6 +52,12 @@ macro_rules! elog {
 }
 
 fn main() {
+    // Panic containment FIRST, before any thread exists: the hook is
+    // process-wide, so it must be installed before the tokio runtime,
+    // the PipeWire loop and the Bluetooth manager spawn their worker
+    // threads (a panic on any of them is otherwise a dead audio
+    // worker inside a live process). See panic_containment.rs.
+    panic_containment::install();
     // The tracing bridge FIRST: the asha-sink crate's PipeWire and
     // Stream diagnostics flow through `tracing`; without a subscriber
     // They are silently discarded. Under the manager's PTY every line
@@ -139,6 +147,9 @@ fn main() {
         // ASHA.L2CAP_PENDING_BOUND_MS (--l2cap_pending_bound_ms):
         // 0 keeps the walk's state-aware defaults.
         l2cap_pending_bound_ms: config.l2cap_pending_bound_ms,
+        // BT.RPA_FRESHNESS_S (--rpa_freshness_s, r17): how long an
+        // object-path RPA stays preferred; 0 = never stale.
+        rpa_freshness_s: config.rpa_freshness_s,
     };
 
     elog!(
@@ -153,11 +164,17 @@ fn main() {
 
     // The control interface (the C++ keeps the sink running when the
     // Socket cannot be created). Its server drives a tokio task.
-    let rt = tokio::runtime::Builder::new_multi_thread()
+    let rt = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
         .build()
-        .expect("tokio runtime");
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            elog!("asha-sink: tokio runtime failed to start: {e}");
+            std::process::exit(1);
+        }
+    };
     // Hold the guard for the whole of `main`: dropping it immediately
     // (as `rt.enter;` did) enters and leaves the runtime context at
     // Once, i.e. does nothing.
@@ -211,7 +228,7 @@ fn main() {
             asha_core::redaction::register(&format!("asha_{hisync}"));
             asha_core::redaction::register(device.name());
             if let Some(buffer) = agg.buffer_of(hisync) {
-                let pw = pw_streams.lock().unwrap();
+                let pw = pw_streams.lock_recover();
                 // The C++ pw::Stream("asha_<hisync>", side->Name):
                 // Node.name is the stream key, node.description the
                 // Device's name.
@@ -229,7 +246,7 @@ fn main() {
         let attached = Arc::clone(&attached);
         aggregator.set_device_removed(move |hisync| {
             attached.fetch_sub(1, Ordering::Relaxed);
-            let pw = pw_streams.lock().unwrap();
+            let pw = pw_streams.lock_recover();
             let _ = pw.remove_stream(&format!("asha_{hisync}"));
         });
     }
@@ -283,7 +300,7 @@ fn main() {
     // Died / the pty closed) ends the thread.
     {
         let aggregator = Arc::clone(&aggregator);
-        let _ = std::thread::Builder::new()
+        match std::thread::Builder::new()
             .name("asha-sink-stdin".to_string())
             .spawn(move || {
                 use std::io::BufRead;
@@ -294,7 +311,11 @@ fn main() {
                         aggregator.note_volume_all(v);
                     }
                 }
-            });
+            }) {
+            Ok(_handle) => {}
+            // [T6] A failed spawn is an observable dead worker, never a silent drop.
+            Err(e) => tracing::error!("[WORKER-SPAWN-FAIL] asha-sink-stdin: {e}"),
+        }
     }
 
     // The once-a-second statistics line on stdout (the C++ `stat_timer`):
@@ -307,6 +328,16 @@ fn main() {
 
     elog!("asha-sink: started");
 
+    // Test-only fault injection (tests/panic_containment.rs drives the
+    // real binary through the real panic+containment path). Compiled
+    // only under the non-default fault-injection feature: production
+    // builds never read ASHA_SINK_TEST_PANIC at all.
+    #[cfg(all(not(test), feature = "fault-injection"))]
+    {
+        panic_containment::maybe_inject_worker_fault();
+        panic_containment::maybe_inject_fault();
+    }
+
     // Signal wait (the C++ g_unix_signal_add SIGINT/SIGTERM).
     wait_for_signal();
 
@@ -317,7 +348,7 @@ fn main() {
         rt.block_on(async move { server.shutdown().await });
     }
     drop(manager);
-    pw.lock().unwrap().shutdown();
+    pw.lock_recover().shutdown();
     elog!("asha-sink: stopped");
 }
 
@@ -336,7 +367,7 @@ static AUDIO_STATUS_SUBS: OnceLock<Mutex<Vec<(String, asha_bluetooth::gatt::Noti
 /// Rejects ROP reads with ATT 0x48 right after back-to-back sessions).
 fn drop_audio_status_subs(mac: &str) {
     if let Some(subs) = AUDIO_STATUS_SUBS.get() {
-        let mut guard = subs.lock().unwrap();
+        let mut guard = subs.lock_recover();
         let before = guard.len();
         guard.retain(|(m, _)| m != mac);
         let dropped = before - guard.len();
@@ -404,17 +435,16 @@ impl SinkState {
         match event {
             ManagerEvent::DeviceAdded { mac, alias, .. } => {
                 self.aliases
-                    .lock()
-                    .unwrap()
+                    .lock_recover()
                     .insert(mac.clone(), alias.clone());
             }
             ManagerEvent::DeviceReady { mac, path } => {
-                self.paths.lock().unwrap().insert(mac.clone(), path.clone());
+                self.paths.lock_recover().insert(mac.clone(), path.clone());
                 // A setup already in flight means this re-ready is the
                 // Link cycle's reconnect (or a ServicesResolved
                 // Toggle): the running setup owns the outcome, and a
                 // Second setup would double-attach the side.
-                if *self.setups.lock().unwrap().get(mac).unwrap_or(&false) {
+                if *self.setups.lock_recover().get(mac).unwrap_or(&false) {
                     elog!("asha-sink: side {mac}: setup already in flight; re-ready absorbed");
                     return;
                 }
@@ -427,8 +457,7 @@ impl SinkState {
                 };
                 let alias = self
                     .aliases
-                    .lock()
-                    .unwrap()
+                    .lock_recover()
                     .get(mac)
                     .cloned()
                     .unwrap_or_else(|| mac.clone());
@@ -438,7 +467,7 @@ impl SinkState {
                 // GattProfile's per-device async setup.
                 // Marked in flight only once the spawn is certain (the
                 // Early returns above must not leave a stuck flag).
-                self.setups.lock().unwrap().insert(mac.clone(), true);
+                self.setups.lock_recover().insert(mac.clone(), true);
                 let gatt = manager.gatt_handle();
                 let resolver = manager.resolver_handle();
                 let commands = Arc::new(Mutex::new(BluezGatt::new(manager.gatt_handle(), mac)));
@@ -448,7 +477,8 @@ impl SinkState {
                 let link = self.link;
                 let mac = mac.clone();
                 let path = path.clone();
-                std::thread::Builder::new()
+                let mac_log = mac.clone();
+                let setup_thread = std::thread::Builder::new()
                     .name(format!("asha-side-{mac}"))
                     .spawn(move || {
                         // Bounded retries: transient aid-side failures
@@ -509,7 +539,7 @@ impl SinkState {
                                 }
                             }
                         }
-                        setups.lock().unwrap().insert(mac.clone(), false);
+                        setups.lock_recover().insert(mac.clone(), false);
                         match side {
                             Some(side) => {
                                 let name = alias.clone();
@@ -591,8 +621,7 @@ impl SinkState {
                                     Ok(sub) => {
                                         AUDIO_STATUS_SUBS
                                             .get_or_init(|| Mutex::new(Vec::new()))
-                                            .lock()
-                                            .unwrap()
+                                            .lock_recover()
                                             .push((mac_cb_alias.clone(), sub));
                                     }
                                     Err(e) => {
@@ -623,6 +652,12 @@ impl SinkState {
                                          attached; exiting cleanly (the manager's sink lifecycle \
                                          takes over per its restart policy)"
                                     );
+                                    // SAFETY: self-termination: the
+                                    // PID is THIS process (getpid from
+                                    // std::process::id()) and SIGTERM is a
+                                    // fixed signal; kill to self is
+                                    // async-signal-safe, no memory passed.
+                                    // SAFETY: see the detailed invariants above; this block holds.
                                     unsafe {
                                         libc::kill(
                                             std::process::id() as libc::pid_t,
@@ -632,8 +667,11 @@ impl SinkState {
                                 }
                             }
                         }
-                    })
-                    .expect("spawn side setup");
+                    });
+                if let Err(e) = setup_thread {
+                    self.setups.lock_recover().insert(mac_log.clone(), false);
+                    elog!("asha-sink: side {mac_log}: could not spawn setup thread: {e}");
+                }
             }
             ManagerEvent::DeviceDisconnected { mac } | ManagerEvent::DeviceRemoved { mac } => {
                 // A disconnect while the setup thread is mid-flight:
@@ -641,7 +679,7 @@ impl SinkState {
                 // Bounded retries re-Connect and re-try), so the
                 // Pipeline and the path bookkeeping stay in place —
                 // But nothing here disconnects on purpose anymore.
-                if *self.setups.lock().unwrap().get(mac).unwrap_or(&false) {
+                if *self.setups.lock_recover().get(mac).unwrap_or(&false) {
                     elog!(
                         "asha-sink: side {mac}: disconnect during setup — the setup \
                          thread's retries own this device's outcome"
@@ -651,7 +689,7 @@ impl SinkState {
                 // `OnRemoveDevice`: drop the side by path; the
                 // Aggregator destroys the pipeline (and its stream)
                 // When the last side goes.
-                if let Some(path) = self.paths.lock().unwrap().remove(mac) {
+                if let Some(path) = self.paths.lock_recover().remove(mac) {
                     self.aggregator.on_remove_device(&path);
                     // 0x48 hygiene: unsubscribe the side's AudioStatus
                     // Notify (the aid's CCC) when the side goes away,
@@ -672,17 +710,19 @@ fn resolve_control_path(configured: &str) -> String {
         // The C++ sink's DefaultSocketPath (ControlServer.cxx:
         // "$XDG_RUNTIME_DIR/asha_pipewire_sink/control.sock") — also the
         // Documented default the manager's FORWARDING_HOLD client dials.
-        // The server creates the asha_pipewire_sink/ directory.
-        match std::env::var("XDG_RUNTIME_DIR") {
-            Ok(dir) => format!("{dir}/asha_pipewire_sink/control.sock"),
-            Err(_) => String::new(),
-        }
+        // Shared resolution: asha_protocol::default_socket_path().
+        asha_protocol::default_socket_path().unwrap_or_default()
     } else {
         configured.to_owned()
     }
 }
 
+// SAFETY: sigset_t is a fixed-size POD kernel struct (libc's
+// definition — no references, valid at all zero); sigemptyset/
+// sigaddset only WRITE it, with fixed SIGINT/SIGTERM constants;
+// the set is a live aligned local, exclusively borrowed.
 fn termination_signals() -> libc::sigset_t {
+    // SAFETY: see the detailed invariants above; this block holds.
     unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut set);
@@ -695,7 +735,12 @@ fn termination_signals() -> libc::sigset_t {
 /// Block SIGINT/SIGTERM in the calling (main) thread; threads spawned
 /// Afterwards inherit the mask.
 fn block_termination_signals() {
+    // SAFETY: `set` is the fully-initialized sigset built above
+    // (read-only borrow for the call); the null oldset is allowed by
+    // pthread_sigmask's contract; the call runs before any thread
+    // exists, so no concurrent signal-mask mutation can interleave.
     let set = termination_signals();
+    // SAFETY: see the detailed invariants above; this block holds.
     unsafe {
         libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
     }
@@ -705,7 +750,12 @@ fn block_termination_signals() {
 /// No async-signal-safety concerns, no handler races; the mask was
 /// Installed first thing in `main`).
 fn wait_for_signal() {
+    // SAFETY: `set` is the initialized sigset (read-only borrow);
+    // sigwait WRITES signum — a valid aligned local — and returns a
+    // fully-checked error code; the signal mask was installed before
+    // any thread spawned (block_termination_signals in main).
     let set = termination_signals();
+    // SAFETY: see the detailed invariants above; this block holds.
     unsafe {
         let mut signum: libc::c_int = 0;
         loop {

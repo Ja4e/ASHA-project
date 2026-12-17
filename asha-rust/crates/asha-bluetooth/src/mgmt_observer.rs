@@ -58,8 +58,9 @@ pub const MGMT_INDEX_NONE: u16 = 0xFFFF;
 const AF_BLUETOOTH: libc::c_int = 31;
 const BTPROTO_HCI: libc::c_int = 1;
 
-/// `struct sockaddr_hci` (packed): family, dev, channel.
-#[repr(C, packed)]
+/// `struct sockaddr_hci` (kernel ABI): family, dev, channel (6 bytes,
+/// three naturally aligned `u16`s, no padding).
+#[repr(C)]
 struct SockaddrHci {
     hci_family: u16,
     hci_dev: u16,
@@ -493,6 +494,10 @@ impl MgmtObserver {
             .map_err(|e| {
                 // The socket must not leak on a spawn failure.
                 if let Some(fd) = inner.sock.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    // SAFETY: fd was take()n from the socket slot
+                    // exactly once (the reader thread never started on
+                    // this spawn-failure path); close runs once; no
+                    // memory is passed.
                     unsafe { libc::close(fd) };
                 }
                 format!("mgmt observer thread spawn failed: {e}")
@@ -524,7 +529,7 @@ impl MgmtObserver {
             hci_dev: HCI_DEV_NONE,
             hci_channel: HCI_CHANNEL_CONTROL,
         };
-        // SAFETY: addr is a valid sockaddr of its own (packed) size.
+        // SAFETY: addr is a valid sockaddr_hci of its own 6-byte size.
         let rc = unsafe {
             libc::bind(
                 fd,

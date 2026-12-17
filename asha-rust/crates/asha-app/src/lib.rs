@@ -11,6 +11,7 @@ pub mod cli;
 pub mod config;
 pub mod coordinator;
 pub mod delays;
+pub mod diagnose;
 pub mod logging;
 pub mod pair_trust;
 pub mod persistence;

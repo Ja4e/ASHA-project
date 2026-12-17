@@ -30,20 +30,26 @@ fi
 if jq -e . "$REG" >/dev/null 2>&1; then ok "registry.json parses as JSON"
 else bad "registry.json does not parse"; exit 1; fi
 
-# 2. Pinned counts (project's own invariants; 683 = 681 + LOG.REDACT_SENSITIVE
-#    + LOG.REDACT_EXTRA, the phase55 log-redaction keys).
+# 2. DERIVED counts + the shrink sentinel. The three indexes must
+#    agree; the leaf count derives from options minus aliases; the
+#    ONLY hand-maintained number is SENTINEL_MIN_OPTIONS (lower it
+#    ONLY in the same commit as an intentional key removal).
+SENTINEL_MIN_OPTIONS=734
 n_opt=$(jq '.options | length' "$REG")
-[ "$n_opt" = 683 ] && ok "options count = 683" || bad "options count = $n_opt (expected 683)"
+[ "$n_opt" -ge "$SENTINEL_MIN_OPTIONS" ] \
+    && ok "options count = $n_opt (>= sentinel floor $SENTINEL_MIN_OPTIONS)" \
+    || bad "options count = $n_opt SHRANK below the sentinel floor $SENTINEL_MIN_OPTIONS"
 n_sch=$(jq '.schema | length' "$REG")
-[ "$n_sch" = 683 ] && ok "schema count = 683" || bad "schema count = $n_sch (expected 683)"
-n_sec=$(jq '.defaults | length' "$REG")
-[ "$n_sec" = 36 ] && ok "defaults sections = 36" || bad "defaults sections = $n_sec (expected 36)"
-n_leaf=$(jq '[.defaults[] | length] | add' "$REG")
-[ "$n_leaf" = 674 ] && ok "defaults leaves = 674" || bad "defaults leaves = $n_leaf (expected 674)"
+[ "$n_sch" = "$n_opt" ] && ok "schema count = $n_sch (== options)" \
+    || bad "schema count = $n_sch diverged from options = $n_opt"
+n_can=$(jq '.canonical | length' "$REG")
+[ "$n_can" = "$n_opt" ] && ok "canonical count = $n_can (== options)" \
+    || bad "canonical count = $n_can diverged from options = $n_opt"
 n_alias=$(jq '.alias_ids | length' "$REG")
-[ $((n_opt - n_alias)) = 676 ] \
-    && ok "canonical options = 676 (683 - $n_alias alias ids)" \
-    || bad "canonical options = $((n_opt - n_alias)) (expected 676)"
+n_leaf=$(jq '[.defaults[] | length] | add' "$REG")
+[ "$n_leaf" = $((n_opt - n_alias)) ] \
+    && ok "defaults leaves = $n_leaf (== options - $n_alias aliases)" \
+    || bad "defaults leaves = $n_leaf, expected $((n_opt - n_alias))"
 
 # 3. Keyset equalities against the options array.
 jq -e '([.options[].key] | sort) == (.schema | keys | sort)' "$REG" >/dev/null \
@@ -59,9 +65,10 @@ jq -e '([.options[].key] | sort) == (.pinned_change_class | keys | sort)' "$REG"
 #    .file_aliases targets live in the canonical-value namespace;
 #    .status marks the special entries (8 reserved / 7 compat-alias /
 #    2 accept-only-false / 1 deprecated).
-jq -e '([.canonical[]] | unique | length) == 676' "$REG" >/dev/null \
-    && ok "canonical maps 683 registered names onto 676 canonical names (aliases collapse)" \
-    || bad "canonical unique-target count is not 676"
+n_st=$(jq '.status | length' "$REG")
+jq -e --argjson st "$n_st" --argjson opt "$n_opt" '([.canonical[]] | unique | length) == ($opt - ([.alias_ids[]] | length))' "$REG" >/dev/null \
+    && ok "canonical unique targets = $((n_opt - n_alias)) (aliases collapse)" \
+    || bad "canonical unique-target count diverged from options - aliases"
 n_fa=$(jq '.file_aliases | length' "$REG")
 [ "$n_fa" = 8 ] && ok "file_aliases: 8 legacy file spellings, keys all registered" \
     || bad "file_aliases count = $n_fa (expected 8)"
@@ -84,8 +91,10 @@ n_af=$(jq '[.status[] | select(. == "accept-only-false")] | length' "$REG")
 [ "$n_af" = 2 ] && ok "status: accept-only-false = 2" || bad "status: accept-only-false = $n_af (expected 2)"
 n_dep=$(jq '[.status[] | select(. == "deprecated")] | length' "$REG")
 [ "$n_dep" = 1 ] && ok "status: deprecated = 1" || bad "status: deprecated = $n_dep (expected 1)"
-jq -e '([.options[].key] - (.status | keys) | length) == 683 - 18' "$REG" >/dev/null \
-    && ok "exactly 18 options carry a special status" || bad "special-status count is not 18"
+n_st=$(jq '.status | length' "$REG")
+jq -e --argjson st "$n_st" --argjson opt "$n_opt" '([.options[].key] - (.status | keys) | length) == ($opt - $st)' "$REG" >/dev/null \
+    && ok "$n_st options carry a special status (status map consistent)" \
+    || bad "special-status set diverged from the status map"
 
 # 6. Every option is CLI- and ENV-addressable (the data doc_check needs
 #    once it stops importing the Python CLI parser / DEFAULTS).

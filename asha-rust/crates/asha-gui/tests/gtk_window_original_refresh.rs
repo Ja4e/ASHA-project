@@ -67,6 +67,7 @@ fn host_with(cell: &ModelCell) -> OriginalHost {
         combiner: None,
         volume_throttle_ms: 500,
         session: None,
+        setup: None,
     })
 }
 

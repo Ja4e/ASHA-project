@@ -31,6 +31,7 @@
 //!   policies (the exit path stays available — it IS the shutdown
 //!   path); a failed removal is logged and the caller continues.
 
+use asha_core::poison::PoisonPolicy;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -114,14 +115,13 @@ impl RemovalPolicy {
     /// `is_intentionally_removed(mac)` (manager.py:893's guard).
     pub fn is_intentionally_removed(&self, mac: &str) -> bool {
         self.removed
-            .lock()
-            .unwrap()
+            .lock_recover()
             .contains_key(&mac.trim().to_ascii_lowercase())
     }
 
     /// `removed_devices()`: a register snapshot (diagnostics/tests).
     pub fn removed_devices(&self) -> HashMap<String, RemovedRecord> {
-        self.removed.lock().unwrap().clone()
+        self.removed.lock_recover().clone()
     }
 
     /// `remove_for_exit()`: every connected device at terminal
@@ -203,7 +203,7 @@ impl RemovalPolicy {
             return false;
         }
         {
-            let removed = self.removed.lock().unwrap();
+            let removed = self.removed.lock_recover();
             if self.shutdown.load(Ordering::SeqCst) && policy != "ON_EXIT" {
                 self.logger.debug(&format!(
                     "[REMOVAL] {policy} skipped for {mac}: shutdown barrier"
@@ -222,7 +222,7 @@ impl RemovalPolicy {
             ));
             return false;
         }
-        self.removed.lock().unwrap().insert(
+        self.removed.lock_recover().insert(
             mac.to_ascii_lowercase(),
             RemovedRecord {
                 policy,

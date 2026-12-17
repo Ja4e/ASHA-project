@@ -25,6 +25,27 @@ fn have_display() -> bool {
     std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some()
 }
 
+/// Task 10-B: skip-vs-run must be VISIBLE, never a silent pass.
+/// - Without a display the test SKIPS (headless dev flows keep
+///   working) and prints a machine-greppable marker.
+/// - With ASHA_REQUIRE_DISPLAY=1 (the GUI-capable CI steps) a missing
+///   display FAILS the test loudly: the CI job that promises a
+///   display can never report skipped-GUI coverage as green.
+fn require_display() {
+    if have_display() {
+        return;
+    }
+    if std::env::var_os("ASHA_REQUIRE_DISPLAY").is_some_and(|v| v == "1") {
+        panic!(
+            "GUI test requires a display (ASHA_REQUIRE_DISPLAY=1): \
+             this CI step promises a GUI-capable environment (xvfb-run); \
+             the display is missing, so the suite must fail RED here \
+             instead of skipping silently."
+        );
+    }
+    eprintln!("SKIPPED_GUI: no display (run under xvfb-run)");
+}
+
 fn wait_for(deadline_ms: u64, pred: impl Fn() -> bool) -> bool {
     let deadline = Instant::now() + Duration::from_millis(deadline_ms);
     while Instant::now() < deadline {
@@ -41,7 +62,7 @@ type Log = Arc<Mutex<Vec<String>>>;
 #[test]
 fn disabled_combiner_hides_the_latency_settings_and_the_status_in_place() {
     if !have_display() {
-        eprintln!("SKIPPED: no display (run under Xvfb for verification)");
+        require_display();
         return;
     }
     let enable_log: Log = Arc::new(Mutex::new(Vec::new()));
@@ -95,6 +116,7 @@ fn disabled_combiner_hides_the_latency_settings_and_the_status_in_place() {
         }),
         volume_throttle_ms: 500,
         session: None,
+        setup: None,
     });
 
     assert!(host.open(), "the window opened");

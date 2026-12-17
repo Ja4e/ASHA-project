@@ -130,6 +130,7 @@ impl PwRecord {
     /// safeguard).
     fn next_completion(&self) -> &'static str {
         self.rx
+            // [Task 10-C justification] 30 s bound for one in-band event (delivered in milliseconds on a healthy path); generous for CI stalls only.
             .recv_timeout(Duration::from_secs(30))
             .expect("a publish completion arrived")
     }
@@ -250,6 +251,7 @@ fn wait_writes(st: &Stack, sink: &str, count: usize) {
     // controller (the op no longer pending). Waiting only on the
     // write races the completion consumer under parallel load — the
     // write happens on the lane worker before the completion hop.
+    // [Task 10-C justification] 30 s outer bound for a condition that completes in well under a second on this hardware (see docs/TESTING.md); generous because CI runners stall, never to mask slowness — a real regression trips this at 30 s and the suite stays RED.
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     loop {
         let writes_done = st.pw.sink(sink).len() >= count;
@@ -377,6 +379,7 @@ fn a_vanished_node_is_a_transport_vanished() {
     // The publish's Err verdict still needs the lane's completion
     // hop to reach the controller: wait for the PENDING state to
     // clear (the failure verdict then stands, deterministically).
+    // [Task 10-C justification] 30 s outer bound for a condition that completes in well under a second on this hardware (see docs/TESTING.md); generous because CI runners stall, never to mask slowness — a real regression trips this at 30 s and the suite stays RED.
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while state_of(&st.controller, "bt_a2dp").pending_op.is_some()
         && std::time::Instant::now() < deadline
@@ -537,6 +540,7 @@ fn rapid_reapplies_serialize_and_the_newest_wins() {
     // completion hop for the newest op is what the assertions wait
     // for (wait_writes), and any second completion note is drained
     // after — not slept for.
+    // [Task 10-C justification] 30 s outer bound for a condition that completes in well under a second on this hardware (see docs/TESTING.md); generous because CI runners stall, never to mask slowness — a real regression trips this at 30 s and the suite stays RED.
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while st
         .controller
@@ -583,6 +587,7 @@ fn immediate_failure_fails_fast_and_is_observed() {
     ));
     st.controller.apply(50);
     assert_eq!(st.pw.next_completion(), "err");
+    // [Task 10-C justification] 30 s outer bound for a condition that completes in well under a second on this hardware (see docs/TESTING.md); generous because CI runners stall, never to mask slowness — a real regression trips this at 30 s and the suite stays RED.
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while state_of(&st.controller, "bt_a2dp").pending_op.is_some()
         && std::time::Instant::now() < deadline

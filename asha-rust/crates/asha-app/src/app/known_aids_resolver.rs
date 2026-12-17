@@ -66,6 +66,9 @@ pub struct KnownAidResolver {
     /// the RIGHT aid's (the pair-mate collision the rotation suites
     /// catch).
     claims: Mutex<HashMap<(u64, Side), (String, u64)>>,
+    /// The newest GATT-verified generation per identity: an advert
+    /// claim older than the verified generation is stale and refused.
+    verified_generation: Mutex<HashMap<(u64, Side), u64>>,
 }
 
 impl KnownAidResolver {
@@ -73,6 +76,7 @@ impl KnownAidResolver {
         Self {
             store,
             claims: Mutex::new(HashMap::new()),
+            verified_generation: Mutex::new(HashMap::new()),
         }
     }
 
@@ -106,12 +110,23 @@ impl KnownAidResolver {
     pub fn candidate_for(&self, mac: &str) -> Option<KnownAid> {
         let store = self.store.as_ref()?;
         let key = mac.trim().to_ascii_lowercase();
-        // Direct: the store's last-seen address.
+        // Direct: the aid's current last-seen address.
         if let Some(aid) = store
             .all()
             .into_iter()
             .find(|k| k.last_mac.to_ascii_lowercase() == key)
         {
+            return Some(aid);
+        }
+        // A historical transport address of a verified aid (rotation
+        // compatibility for a saved canonical MAC selection): still
+        // resolves to the same GATT-verified identity key.
+        if let Some(aid) = store.all().into_iter().find(|k| {
+            store
+                .macs_for_identity(k.hi_sync_id, k.side)
+                .iter()
+                .any(|m| m.eq_ignore_ascii_case(&key))
+        }) {
             return Some(aid);
         }
         // A live claim (a rotated address during active recovery):
@@ -136,21 +151,74 @@ impl KnownAidResolver {
         None
     }
 
-    /// Whether the MAC is known at all (store or live claim).
+    /// Whether the MAC is known at all (store/history or live claim).
     pub fn mac_is_known(&self, mac: &str) -> bool {
         let Some(store) = self.store.as_ref() else {
             return false;
         };
         let key = mac.trim().to_ascii_lowercase();
-        if store
-            .all()
-            .iter()
-            .any(|k| k.last_mac.to_ascii_lowercase() == key)
-        {
+        if store.mac_is_known(&key) {
             return true;
         }
         let claims = self.claims.lock().unwrap_or_else(|e| e.into_inner());
         claims.values().any(|(m, _)| m.eq_ignore_ascii_case(&key))
+    }
+
+    /// All transport addresses associated with a verified identity
+    /// (current + historical + a live claim): used by coordinator
+    /// classification to match a persisted canonical MAC selection
+    /// across address rotation WITHOUT treating a name fragment or a
+    /// partial advertisement prefix as identity.
+    pub fn macs_for_identity(&self, hi_sync_id: u64, side: Side) -> Vec<String> {
+        let mut out = self
+            .store
+            .as_ref()
+            .map(|s| s.macs_for_identity(hi_sync_id, side))
+            .unwrap_or_default();
+        let claims = self.claims.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((holder, _)) = claims.get(&(hi_sync_id, side)) {
+            let lower = holder.to_ascii_lowercase();
+            if !out.iter().any(|m| m.eq_ignore_ascii_case(&lower)) {
+                out.push(lower);
+            }
+        }
+        out
+    }
+
+    /// Whether `mac` is a historical (rotated-away) address of the
+    /// verified identity. A stale advert from an old BlueZ object at
+    /// such an address must never claim/override the current verified
+    /// last-seen address.
+    pub fn is_historical_address(&self, hi_sync_id: u64, side: Side, mac: &str) -> bool {
+        let Some(store) = self.store.as_ref() else {
+            return false;
+        };
+        store
+            .mac_history_for(hi_sync_id, side)
+            .iter()
+            .any(|m| m.eq_ignore_ascii_case(mac.trim()))
+    }
+
+    /// Record a GATT-verified identity read (DeviceReady / setup) for
+    /// `mac`. The store has ALREADY remembered the identity (its
+    /// last_mac is the verified address; the previous address moved to
+    /// the store's transport-address history). This clears any live
+    /// advert claim for the identity — a probable advertisement claim
+    /// must never override a freshly verified full identity — and
+    /// raises the minimum accepted claim generation, so a stale older
+    /// event cannot steal the identity back.
+    pub fn commit_verified(&self, hi_sync_id: u64, side: Side, _mac: &str, generation: u64) {
+        let key = (hi_sync_id, side);
+        let mut claims = self.claims.lock().unwrap_or_else(|e| e.into_inner());
+        claims.remove(&key);
+        let mut floors = self
+            .verified_generation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let floor = floors.entry(key).or_insert(0);
+        if generation > *floor {
+            *floor = generation;
+        }
     }
 
     /// Claim a known aid (its FULL identity key — hi_sync_id AND
@@ -166,6 +234,43 @@ impl KnownAidResolver {
     pub fn claim(&self, hi_sync_id: u64, side: Side, mac: &str, generation: u64) -> bool {
         let key = (hi_sync_id, side);
         let mut claims = self.claims.lock().unwrap_or_else(|e| e.into_inner());
+        let floor = self
+            .verified_generation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .copied()
+            .unwrap_or(0);
+        if generation < floor {
+            tracing::warn!(
+                "[KNOWN-AIDS] identity {hi_sync_id:x}/{} claim by {mac} (gen {generation}) \
+                 refused: older than the verified generation {floor}",
+                side.name()
+            );
+            return false;
+        }
+        if floor > 0 && generation == floor {
+            // Same generation as the GATT verification: only the
+            // verified identity's current address may refresh; a
+            // different (possibly stale) address needs a strictly
+            // newer observation generation.
+            let verified_mac = self
+                .store
+                .as_ref()
+                .and_then(|store| store.find(hi_sync_id, side))
+                .map(|aid| aid.last_mac);
+            if verified_mac
+                .as_deref()
+                .is_some_and(|verified| !verified.eq_ignore_ascii_case(mac.trim()))
+            {
+                tracing::warn!(
+                    "[KNOWN-AIDS] identity {hi_sync_id:x}/{} claim by {mac} (gen {generation}) \
+                     refused: same generation as verification at {verified_mac:?}",
+                    side.name()
+                );
+                return false;
+            }
+        }
         match claims.get(&key) {
             None => {
                 claims.insert(key, (mac.to_ascii_lowercase(), generation));
@@ -221,9 +326,11 @@ impl KnownAidResolver {
         let Some(aid) = self.candidate_for(mac) else {
             return (mac.to_owned(), false);
         };
-        // A live claim by a DIFFERENT MAC: the identity was observed
-        // at that address after the tracked one — connect there. The
-        // same MAC claiming (a refresh) changes nothing.
+        // A live claim is an observation:
+        // * held by a DIFFERENT MAC -> that rediscovered address is
+        //   the current target (not the stale tracked one);
+        // * held by THIS MAC -> this MAC is the current target (never
+        //   the older stored/re-verified address).
         {
             let claims = self.claims.lock().unwrap_or_else(|e| e.into_inner());
             if let Some((holder, _)) = claims.get(&(aid.hi_sync_id, aid.side)) {
@@ -236,8 +343,12 @@ impl KnownAidResolver {
                     );
                     return (holder.clone(), true); // an advert IS an observation
                 }
+                return (holder.clone(), true);
             }
         }
+        // No live advert claim: the store's GATT-verified last-seen
+        // address is the current address. A tracked historical address
+        // maps to it (observed=false: a hint, not a sighting).
         let same = aid.last_mac.eq_ignore_ascii_case(mac);
         if !same {
             tracing::info!(
@@ -354,12 +465,18 @@ mod tests {
             r.find_current_address(LEFT_MAC),
             (LEFT_MAC.to_ascii_lowercase(), true)
         );
-        // Claimed rotation: connect the STORE's last-seen (the
-        // verified address), observed=false (a hint, not a sighting).
+        // Claimed rotation: the OLD tracked address follows the live
+        // claimed address (an advert IS an observation).
         r.claim(0x1122334455667788, Side::Left, LEFT_ROTATED, 1);
         assert_eq!(
+            r.find_current_address(LEFT_MAC),
+            (LEFT_ROTATED.to_ascii_lowercase(), true)
+        );
+        // Asking for the claim holder itself targets THAT address,
+        // never the older stored address.
+        assert_eq!(
             r.find_current_address(LEFT_ROTATED),
-            (LEFT_MAC.to_ascii_lowercase(), false)
+            (LEFT_ROTATED.to_ascii_lowercase(), true)
         );
         // An unknown MAC: unchanged, not observed.
         assert_eq!(
@@ -417,5 +534,80 @@ mod tests {
             r.find_current_address(LEFT_MAC),
             (LEFT_MAC.to_owned(), false)
         );
+    }
+
+    #[test]
+    fn verified_identity_supersedes_a_probable_claim_and_history_maps_old_mac() {
+        let store = Arc::new(KnownAidsStore::in_memory());
+        let old = identity(LEFT_MAC, 0x1122334455667788, Side::Left);
+        store.remember(&old);
+        let r = KnownAidResolver::new(Some(Arc::clone(&store)));
+        // An advert claims a probable rotated address C.
+        assert!(r.claim(0x1122334455667788, Side::Left, LEFT_ROTATED, 2));
+        assert_eq!(
+            r.find_current_address(LEFT_MAC),
+            (LEFT_ROTATED.to_ascii_lowercase(), true)
+        );
+        // GATT verification then proves the identity at a DIFFERENT
+        // address D: remember updates last_mac + keeps old address in
+        // history, and commit_verified clears the probable claim.
+        let verified = identity("DD:DD:DD:DD:DD:04", 0x1122334455667788, Side::Left);
+        store.remember(&verified);
+        r.commit_verified(0x1122334455667788, Side::Left, &verified.mac, 3);
+        assert_eq!(
+            r.find_current_address(LEFT_MAC),
+            (verified.mac.to_ascii_lowercase(), false),
+            "the old configured/tracked MAC maps to the verified address"
+        );
+        assert_eq!(
+            r.find_current_address(&verified.mac),
+            (verified.mac.to_ascii_lowercase(), true)
+        );
+        assert!(
+            !r.find_current_address(LEFT_MAC)
+                .0
+                .eq_ignore_ascii_case(LEFT_ROTATED),
+            "a stale probable claim never overrides the verified identity"
+        );
+        // A stale generation claim cannot steal the identity back.
+        assert!(!r.claim(0x1122334455667788, Side::Left, "EE:EE:EE:EE:EE:05", 1));
+        assert_eq!(
+            r.find_current_address(LEFT_MAC),
+            (verified.mac.to_ascii_lowercase(), false)
+        );
+    }
+
+    #[test]
+    fn identity_mac_history_is_available_for_configured_selection_matching() {
+        let store = Arc::new(KnownAidsStore::in_memory());
+        store.remember(&identity(LEFT_MAC, 0x1122334455667788, Side::Left));
+        let r = KnownAidResolver::new(Some(Arc::clone(&store)));
+        store.remember(&identity(LEFT_ROTATED, 0x1122334455667788, Side::Left));
+        r.commit_verified(0x1122334455667788, Side::Left, LEFT_ROTATED, 2);
+        let macs = r.macs_for_identity(0x1122334455667788, Side::Left);
+        assert!(macs.iter().any(|m| m.eq_ignore_ascii_case(LEFT_MAC)));
+        assert!(macs.iter().any(|m| m.eq_ignore_ascii_case(LEFT_ROTATED)));
+        // The claim lookup for the historical MAC still finds the aid.
+        assert_eq!(
+            r.candidate_for(LEFT_MAC).unwrap().hi_sync_id,
+            0x1122334455667788
+        );
+    }
+
+    #[test]
+    fn same_generation_stale_claim_at_an_old_address_is_refused_after_verification() {
+        let store = Arc::new(KnownAidsStore::in_memory());
+        store.remember(&identity(LEFT_MAC, 0x1122334455667788, Side::Left));
+        let r = KnownAidResolver::new(Some(Arc::clone(&store)));
+        let verified = identity(LEFT_ROTATED, 0x1122334455667788, Side::Left);
+        store.remember(&verified);
+        r.commit_verified(0x1122334455667788, Side::Left, &verified.mac, 1);
+        assert!(r.is_historical_address(0x1122334455667788, Side::Left, LEFT_MAC));
+        // Same generation as verification, different (historical)
+        // address: refused.
+        assert!(!r.claim(0x1122334455667788, Side::Left, LEFT_MAC, 1));
+        // A strictly newer observation generation can claim the next
+        // legitimate rotated address.
+        assert!(r.claim(0x1122334455667788, Side::Left, "EE:EE:EE:EE:EE:05", 2));
     }
 }

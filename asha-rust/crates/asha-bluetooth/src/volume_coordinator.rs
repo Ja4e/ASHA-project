@@ -50,6 +50,7 @@
 //! The strategy is computed PER OUTPUT from the capability registry —
 //! never one blanket gain across mixed outputs.
 
+use asha_core::poison::PoisonPolicy;
 use std::collections::BTreeMap;
 
 use crate::hw_volume::{VolumeOpResult, VolumeProtocol, VolumeScale};
@@ -314,10 +315,10 @@ impl VolumeCoordinator {
         // (stale-but-true, never fabricated). Interior mutability:
         // shared_state is a &self read-model accessor.
         if agreed_logical.is_some() {
-            *self.last_agreed_slot().lock().unwrap() = agreed_logical;
+            *self.last_agreed_slot().lock_recover() = agreed_logical;
         }
         SharedVolumeState {
-            agreed_logical: agreed_logical.or(*self.last_agreed_slot().lock().unwrap()),
+            agreed_logical: agreed_logical.or(*self.last_agreed_slot().lock_recover()),
             devices: self.devices.values().cloned().collect(),
             requested_logical: self.requested_logical,
         }

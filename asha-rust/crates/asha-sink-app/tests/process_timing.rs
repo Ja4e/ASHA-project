@@ -10,15 +10,15 @@
 mod live_graph;
 
 use std::io::{BufRead, BufReader};
-use std::process::{Child, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
-use live_graph::LiveGraph;
+use live_graph::{ChildGuard, LiveGraph};
 
 const SINK: &str = env!("CARGO_BIN_EXE_asha-sink-app");
 
-fn spawn(graph: &LiveGraph, sock: &str) -> (Child, Receiver<String>) {
+fn spawn(graph: &LiveGraph, sock: &str) -> (ChildGuard, Receiver<String>) {
     let bus = format!("unix:path={}", graph.runtime_dir.join("bus").display());
     let mut child = graph
         .command(SINK)
@@ -47,10 +47,11 @@ fn spawn(graph: &LiveGraph, sock: &str) -> (Child, Receiver<String>) {
             }
         }
     });
-    (child, rx)
+    (ChildGuard::new(child), rx)
 }
 
 fn wait_started(rx: &Receiver<String>) {
+    // [Task 10-C justification] 30 s outer bound for a condition that completes in well under a second on this hardware (see docs/TESTING.md); generous because CI runners stall, never to mask slowness — a real regression trips this at 30 s and the suite stays RED.
     let end = Instant::now() + Duration::from_secs(30);
     loop {
         let l = rx

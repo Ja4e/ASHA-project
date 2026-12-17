@@ -27,12 +27,18 @@
 //!   newer generation's bookkeeping alone;
 //! * a device that is removed while backing off stops the worker.
 
+use asha_core::poison::PoisonPolicy;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::adapter_power::{AdapterPower, AdapterPowerSnapshot};
+use crate::connect_failure::{retry_wait, ConnectFailureKind, RetryWait};
 use crate::pairing::PairBeforeConnectGate;
+use crate::recovery_timeline::{TimelineEvent, TimelineSource};
+
+mod worker;
 
 /// The per-worker event waiter: one condvar pair carries BOTH the
 /// cancellation flag and the wake-up notification, so a returning
@@ -56,6 +62,7 @@ pub struct Waiter {
 struct WaiterState {
     stopped: bool,
     poked: bool,
+    woken: bool,
 }
 
 /// What a wait returned.
@@ -65,6 +72,9 @@ pub enum WaitOutcome {
     Elapsed,
     /// A poke interrupted the wait: retry at once, at the reset delay.
     Poked,
+    /// Adapter power transition or an explicit wake: re-evaluate state
+    /// without consuming/resetting the retry history.
+    Woken,
     /// Cancellation (always wins over a concurrent poke).
     Stopped,
 }
@@ -98,6 +108,16 @@ impl Waiter {
         cv.notify_all();
     }
 
+    /// Interrupt the wait for re-evaluation (adapter power transition)
+    /// WITHOUT consuming/resetting the retry history. One-shot latch
+    /// like poke; cancellation still wins.
+    pub fn wake(&self) {
+        let (lock, cv) = &*self.inner;
+        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+        st.woken = true;
+        cv.notify_all();
+    }
+
     /// Wait up to `seconds`. Bounded slices (250 ms) keep the stop
     /// latch observable even if a notify were ever lost — that is a
     /// safety net, NOT polling: the normal path is one condvar wakeup.
@@ -113,6 +133,10 @@ impl Waiter {
                 st.poked = false;
                 return WaitOutcome::Poked;
             }
+            if st.woken {
+                st.woken = false;
+                return WaitOutcome::Woken;
+            }
             let now = Instant::now();
             if now >= deadline {
                 return WaitOutcome::Elapsed;
@@ -124,6 +148,28 @@ impl Waiter {
                 .wait_timeout(st, bound)
                 .unwrap_or_else(|e| e.into_inner());
             st = guard;
+        }
+    }
+
+    /// Block until stop/poke/adapter-change wake (no timeout). Used
+    /// while suspended on an OFF adapter so the backoff timer does not
+    /// elapse and the retry history is preserved untouched.
+    pub fn wait_event(&self) -> WaitOutcome {
+        let (lock, cv) = &*self.inner;
+        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if st.stopped {
+                return WaitOutcome::Stopped;
+            }
+            if st.poked {
+                st.poked = false;
+                return WaitOutcome::Poked;
+            }
+            if st.woken {
+                st.woken = false;
+                return WaitOutcome::Woken;
+            }
+            st = cv.wait(st).unwrap_or_else(|e| e.into_inner());
         }
     }
 }
@@ -149,6 +195,19 @@ pub struct ReconnectBackoff {
     /// still falls back to the normal backoff; `false` restores the
     /// always-wait-first behavior.
     pub immediate_first: bool,
+    /// r17: total free-wait budget for an adapter that stays off
+    /// (`RECONN.ADAPTER_OFF_BUDGET_S`, default 600.0; `<= 0` is the
+    /// UNBOUNDED sentinel — the worker waits as long as the adapter
+    /// takes, still ended by cancellation at once).
+    pub adapter_off_budget_s: f64,
+    /// r17: consecutive in-flight answers retried for free
+    /// (`RECONN.IN_PROGRESS_FREE_RETRIES`, default 3; `0` unbounded).
+    pub in_progress_free_retries: u32,
+    /// r17: the missed-signal safety slice of the adapter wait
+    /// (`RECONN.WAIT_SAFETY_SLICE_S`, default 30.0 — the r16 slice
+    /// per `wait_adapter_powered` call; `0` = pure event-driven: no
+    /// slice at all, every wake comes from the adapter latch).
+    pub wait_safety_slice_s: f64,
 }
 
 impl Default for ReconnectBackoff {
@@ -162,11 +221,34 @@ impl Default for ReconnectBackoff {
             retry_attempts: 2,
             retry_delay_s: 1.0,
             immediate_first: true,
+            adapter_off_budget_s: ADAPTER_OFF_BUDGET_S,
+            in_progress_free_retries: IN_PROGRESS_FREE_RETRIES,
+            wait_safety_slice_s: ADAPTER_WAIT_SLICE_S,
         }
     }
 }
 
 impl ReconnectBackoff {
+    /// Normalize the r17 sentinels for the worker loop's
+    /// comparisons: budget `<= 0` → +inf (never exceeded), free
+    /// retries `0` → u32::MAX (never spent). The slice keeps its raw
+    /// value (0 genuinely means "no slice").
+    fn normalized(&self) -> Self {
+        Self {
+            adapter_off_budget_s: if self.adapter_off_budget_s <= 0.0 {
+                f64::INFINITY
+            } else {
+                self.adapter_off_budget_s
+            },
+            in_progress_free_retries: if self.in_progress_free_retries == 0 {
+                u32::MAX
+            } else {
+                self.in_progress_free_retries
+            },
+            wait_safety_slice_s: self.wait_safety_slice_s.max(0.0),
+            ..self.clone()
+        }
+    }
     /// `next_delay(previous, attempts)` — attempts is the positive
     /// failed-cycle count.
     pub fn next_delay(&self, previous: f64, attempts: u32) -> f64 {
@@ -192,7 +274,33 @@ pub enum AttemptOutcome {
     Connected,
     Refused,
     Failed,
+    /// The adapter is off / not ready: no attempt can succeed until it
+    /// is powered. NOT a failure of the device — waited out without
+    /// spending an attempt (bounded by [`ADAPTER_OFF_BUDGET_S`]).
+    AdapterNotReady,
+    /// An earlier Connect is still resolving (already waited the
+    /// monitor's longer window): a short free retry, bounded by
+    /// [`IN_PROGRESS_FREE_RETRIES`], before it counts as a failure.
+    InProgress,
 }
+
+/// The result of one connect call as the worker needs it: connected, or
+/// failed for a TYPED reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectAttempt {
+    Connected,
+    Failed(crate::connect_failure::ConnectFailureKind),
+}
+
+/// How long one adapter wait slice lasts (the wait is event-driven; this
+/// only bounds one call so cancellation is observed).
+pub const ADAPTER_WAIT_SLICE_S: f64 = 30.0;
+/// Total time a worker waits for an adapter that stays off before the
+/// attempts start counting again (so an adapter left off for good ends
+/// in `dormant`, never an endless wait).
+pub const ADAPTER_OFF_BUDGET_S: f64 = 600.0;
+/// Consecutive "earlier attempt still in flight" answers retried for free.
+pub const IN_PROGRESS_FREE_RETRIES: u32 = 3;
 
 /// The connection attempts (injected: Connect + is_connected over the
 /// authoritative backend, plus device-removal checks).
@@ -200,6 +308,36 @@ pub trait ReconnectTransport: Send + Sync {
     /// One inner attempt: Connect then verify Connected. Returns false
     /// when the connect did not take.
     fn try_connect(&self, mac: &str) -> bool;
+
+    /// `try_connect` with the failure's typed reason. The default keeps
+    /// every existing transport working (any failure is a plain
+    /// refusal); the manager overrides it with the real classification.
+    fn try_connect_outcome(&self, mac: &str) -> ConnectAttempt {
+        if self.try_connect(mac) {
+            ConnectAttempt::Connected
+        } else {
+            ConnectAttempt::Failed(crate::connect_failure::ConnectFailureKind::Refused)
+        }
+    }
+
+    /// Cancellable form of [`Self::try_connect_outcome`]: workers pass
+    /// their stop latch so cancellation wakes a parked connect wait
+    /// promptly without discarding the single-flight guard. Default
+    /// delegates for transports with non-blocking/fake connects.
+    fn try_connect_outcome_cancellable(
+        &self,
+        mac: &str,
+        _stop: &dyn Fn() -> bool,
+    ) -> ConnectAttempt {
+        self.try_connect_outcome(mac)
+    }
+
+    /// Wait (read-only: never powers the adapter on) until the adapter is
+    /// powered, up to `timeout_s`; `stop` is polled. The default says
+    /// "ready" (a transport without adapter knowledge never blocks).
+    fn wait_adapter_powered(&self, _timeout_s: f64, _stop: &dyn Fn() -> bool) -> bool {
+        true
+    }
     /// The device was removed: stop trying.
     fn device_present(&self, mac: &str) -> bool;
     /// R5: re-find the device's CURRENT address before connecting.
@@ -218,6 +356,13 @@ pub trait ReconnectTransport: Send + Sync {
     /// behavior).
     fn last_failure_not_available(&self) -> bool {
         false
+    }
+
+    /// The shared authoritative adapter power state, when the
+    /// transport knows it. Transports without adapter knowledge return
+    /// `None` (existing fake transports keep their old behavior).
+    fn adapter_power(&self) -> Option<Arc<AdapterPower>> {
+        None
     }
 }
 
@@ -306,9 +451,29 @@ pub struct SecondaryReconnectionManager {
     /// The presence-policy knobs (rate limit + persistent recovery),
     /// configured once at wiring time.
     presence: Mutex<PresencePolicy>,
+    /// Authoritative adapter power state (when the transport exposes
+    /// one). Workers suspend/resume on its transitions without losing
+    /// retry history.
+    adapter_power: Option<Arc<AdapterPower>>,
     /// Published on a successful, non-stale reconnect (mac).
     #[allow(clippy::type_complexity)]
     on_reconnected: Mutex<Option<Arc<dyn Fn(&str) + Send + Sync>>>,
+    /// Published recovery-timeline events (attempt started/failed,
+    /// dormancy, presence poke, dormant restart). A callback keeps the
+    /// engine free of any storage or I/O: the app routes it to its
+    /// `RecoveryTimeline`, and the timeline's own writer coalesces the
+    /// diagnostic mirror off this thread. Never invoked under a manager
+    /// lock.
+    #[allow(clippy::type_complexity)]
+    on_timeline: Mutex<
+        Option<
+            Arc<
+                dyn Fn(TimelineEvent, &str, Option<u32>, Option<f64>, TimelineSource, &str)
+                    + Send
+                    + Sync,
+            >,
+        >,
+    >,
 }
 
 impl SecondaryReconnectionManager {
@@ -317,7 +482,8 @@ impl SecondaryReconnectionManager {
         pair_gate: Arc<PairBeforeConnectGate>,
         backoff: ReconnectBackoff,
     ) -> Arc<Self> {
-        Arc::new(Self {
+        let adapter_power = transport.adapter_power();
+        let manager = Arc::new(Self {
             transport,
             pair_gate,
             backoff,
@@ -325,20 +491,93 @@ impl SecondaryReconnectionManager {
             next_generation: std::sync::atomic::AtomicU64::new(1),
             poke_last: Mutex::new(HashMap::new()),
             presence: Mutex::new(PresencePolicy::default()),
+            adapter_power: adapter_power.clone(),
             on_reconnected: Mutex::new(None),
-        })
+            on_timeline: Mutex::new(None),
+        });
+        if let Some(power) = adapter_power {
+            let weak = Arc::downgrade(&manager);
+            power.subscribe(move |snapshot| {
+                if let Some(manager) = weak.upgrade() {
+                    manager.on_adapter_power_changed(snapshot);
+                }
+            });
+        }
+        manager
+    }
+
+    /// The shared adapter power coordinator, when wired.
+    pub fn adapter_power(&self) -> Option<Arc<AdapterPower>> {
+        self.adapter_power.clone()
+    }
+
+    fn on_adapter_power_changed(&self, snapshot: &AdapterPowerSnapshot) {
+        let waiters: Vec<Arc<Waiter>> = self
+            .workers
+            .lock_recover()
+            .values()
+            .filter(|w| w.state == WorkerState::Active)
+            .map(|w| Arc::clone(&w.waiter))
+            .collect();
+        if waiters.is_empty() {
+            return;
+        }
+        tracing::info!(
+            "[RECONN] adapter power state={} generation={}: waking {} reconnect worker(s) \
+             for suspension/resumption",
+            snapshot.state,
+            snapshot.generation,
+            waiters.len()
+        );
+        for waiter in waiters {
+            waiter.wake();
+        }
+    }
+
+    fn notify_adapter_waiters(&self) {
+        if let Some(power) = &self.adapter_power {
+            power.notify_all();
+        }
     }
 
     /// Configure the presence-driven behaviors. Defaults:
     /// 3 s per-MAC poke rate limit, persistent recovery ON.
     pub fn configure_presence(&self, poke_min_interval_s: f64, persistent_recovery: bool) {
-        let mut pc = self.presence.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pc = self.presence.lock_recover();
         pc.poke_min_interval_s = poke_min_interval_s.max(0.0);
         pc.persistent_recovery = persistent_recovery;
     }
 
     pub fn set_reconnected_callback(&self, f: impl Fn(&str) + Send + Sync + 'static) {
-        *self.on_reconnected.lock().unwrap() = Some(Arc::new(f));
+        *self.on_reconnected.lock_recover() = Some(Arc::new(f));
+    }
+
+    /// Publish recovery-timeline events to the application's shared
+    /// timeline. The callback is cloned out of the mutex before it runs,
+    /// so the engine never holds a lock across tracing or I/O.
+    pub fn set_timeline_callback(
+        &self,
+        f: impl Fn(TimelineEvent, &str, Option<u32>, Option<f64>, TimelineSource, &str)
+            + Send
+            + Sync
+            + 'static,
+    ) {
+        *self.on_timeline.lock_recover() = Some(Arc::new(f));
+    }
+
+    fn emit_timeline(
+        &self,
+        event: TimelineEvent,
+        mac: &str,
+        attempt: Option<u32>,
+        delay_s: Option<f64>,
+        source: TimelineSource,
+        note: &str,
+    ) {
+        let cb = { self.on_timeline.lock_recover().clone() };
+        if let Some(cb) = cb {
+            cb(event, mac, attempt, delay_s, source, note);
+        }
     }
 
     /// `start(mac, name)`: dispatch a reconnect worker. A new start
@@ -359,7 +598,7 @@ impl SecondaryReconnectionManager {
     /// reconnect engine.
     fn spawn_worker(self: &Arc<Self>, mac: &str, name: &str) -> bool {
         let (generation, stop, waiter) = {
-            let workers = self.workers.lock().unwrap();
+            let workers = self.workers.lock_recover();
             // Supersede any still-running worker for this MAC (also
             // wakes its current backoff wait at once).
             if let Some(old) = workers.get(mac) {
@@ -375,12 +614,13 @@ impl SecondaryReconnectionManager {
                 Arc::new(Waiter::new()),
             )
         };
+        self.notify_adapter_waiters();
         let this = Arc::clone(self);
         let mac_owned = mac.to_owned();
         let name_owned = name.to_owned();
         let stop_for_thread = Arc::clone(&stop);
         let waiter_for_thread = Arc::clone(&waiter);
-        let handle = std::thread::Builder::new()
+        let handle = match std::thread::Builder::new()
             .name(format!("reconnect-{mac_owned}"))
             .spawn(move || {
                 this.run_worker(
@@ -390,9 +630,14 @@ impl SecondaryReconnectionManager {
                     stop_for_thread,
                     waiter_for_thread,
                 )
-            })
-            .expect("reconnect worker thread");
-        self.workers.lock().unwrap().insert(
+            }) {
+            Ok(handle) => handle,
+            Err(e) => {
+                tracing::error!("[RECONNECT] could not spawn worker for {mac}: {e}");
+                return false;
+            }
+        };
+        self.workers.lock_recover().insert(
             mac.to_owned(),
             Worker {
                 generation,
@@ -434,7 +679,7 @@ impl SecondaryReconnectionManager {
         }
         // Cancellation priority: a stopping worker is never revived.
         let restart = {
-            let workers = self.workers.lock().unwrap();
+            let workers = self.workers.lock_recover();
             match workers.get(mac) {
                 None => {
                     // Untracked device: its poke timestamp is dead
@@ -461,18 +706,46 @@ impl SecondaryReconnectionManager {
             if !policy.persistent_recovery {
                 return PokeVerdict::NotTracked;
             }
+            self.emit_timeline(
+                TimelineEvent::ReconnectPoked,
+                mac,
+                None,
+                None,
+                TimelineSource::ReconnectWorker,
+                "presence poke (restarting dormant worker)",
+            );
             tracing::info!(
                 "[RECONN] presence restarts the dormant recovery for {mac} \
                  (a fresh generation, the backoff reset)"
+            );
+            self.emit_timeline(
+                TimelineEvent::ReconnectWorkerRestarted,
+                mac,
+                None,
+                None,
+                TimelineSource::ReconnectWorker,
+                "presence restarted the dormant recovery worker",
             );
             // The dormant entry has no live thread: a plain start
             // supersedes it cleanly (its waiter is already stopped).
             self.spawn_worker(mac, mac);
             return PokeVerdict::Woken;
         }
-        let workers = self.workers.lock().unwrap();
-        if let Some(w) = workers.get(mac) {
-            w.waiter.poke();
+        let waiter = {
+            let workers = self.workers.lock_recover();
+            workers.get(mac).map(|w| Arc::clone(&w.waiter))
+        };
+        if let Some(waiter) = waiter {
+            waiter.poke();
+            self.notify_adapter_waiters();
+            self.emit_timeline(
+                TimelineEvent::ReconnectPoked,
+                mac,
+                None,
+                None,
+                TimelineSource::ReconnectWorker,
+                "presence poke woke the reconnect backoff",
+            );
             PokeVerdict::Woken
         } else {
             PokeVerdict::NotTracked
@@ -482,14 +755,14 @@ impl SecondaryReconnectionManager {
     /// The recovery state of a device's worker (tests + the app's
     /// diagnostics): `None` when the device is not tracked.
     pub fn worker_state(&self, mac: &str) -> Option<WorkerState> {
-        self.workers.lock().unwrap().get(mac).map(|w| w.state)
+        self.workers.lock_recover().get(mac).map(|w| w.state)
     }
 
     /// Whether the device is tracked by recovery at all (Active or
     /// Dormant) — the presence path's "already tracked but
     /// disconnected" test.
     pub fn tracked(&self, mac: &str) -> bool {
-        self.workers.lock().unwrap().contains_key(mac)
+        self.workers.lock_recover().contains_key(mac)
     }
 
     /// The poke-rate-limit map's size (the lifecycle tests' bounded-
@@ -506,10 +779,11 @@ impl SecondaryReconnectionManager {
     /// wait included — the waiter is stopped, the wait returns at
     /// once).
     pub fn cancel(&self, mac: &str) {
-        if let Some(w) = self.workers.lock().unwrap().get(mac) {
+        if let Some(w) = self.workers.lock_recover().get(mac) {
             w.stop.store(true, Ordering::Relaxed);
             w.waiter.stop();
         }
+        self.notify_adapter_waiters();
     }
 
     /// `stop_all()`: shutdown — every worker ends; joins so no worker
@@ -517,7 +791,7 @@ impl SecondaryReconnectionManager {
     /// waits because every sleep in a worker is stop-flagged).
     /// Dormant entries have no thread; their bookkeeping is dropped.
     pub fn stop_all(&self) {
-        let mut workers = self.workers.lock().unwrap();
+        let mut workers = self.workers.lock_recover();
         for w in workers.values_mut() {
             w.stop.store(true, Ordering::Relaxed);
             w.waiter.stop();
@@ -531,6 +805,7 @@ impl SecondaryReconnectionManager {
         // the tracking (no unbounded residue across manager restarts).
         workers.clear();
         drop(workers);
+        self.notify_adapter_waiters();
         self.poke_last
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -544,770 +819,14 @@ impl SecondaryReconnectionManager {
 
     /// Whether a worker is currently running for the MAC.
     pub fn worker_active(&self, mac: &str) -> bool {
-        let workers = self.workers.lock().unwrap();
+        let workers = self.workers.lock_recover();
         workers.get(mac).is_some_and(|w| {
             w.state == WorkerState::Active && w.handle.as_ref().is_some_and(|h| !h.is_finished())
         })
     }
-
-    /// The worker body (`_run_worker`), the generation-guarded loop.
-    /// Stage A: the inter-attempt wait is EVENT-DRIVEN — a poke (a
-    /// returning aid) interrupts it at once and resets the delay; a
-    /// cancel/stop wins over a poke.
-    fn run_worker(
-        &self,
-        mac: &str,
-        name: &str,
-        generation: u64,
-        stop: Arc<AtomicBool>,
-        waiter: Arc<Waiter>,
-    ) {
-        let policy = &self.backoff;
-        let mut delay = policy.initial_delay_s;
-        let mut attempts: u32 = 0;
-
-        loop {
-            if stop.load(Ordering::Relaxed) {
-                break;
-            }
-            if attempts >= policy.max_attempts {
-                // A device REMOVED from the manager has nothing to
-                // recover: clean up (do not linger dormant).
-                if !self.transport.device_present(mac) {
-                    break;
-                }
-                // Exhausted: transition to DORMANT (the device stays
-                // registered; presence can restart it — Stage A's
-                // persistent recovery). Only the CURRENT generation's
-                // worker may set the dormant state.
-                let mut workers = self.workers.lock().unwrap();
-                if let Some(w) = workers.get_mut(mac) {
-                    if w.generation == generation {
-                        w.state = WorkerState::Dormant;
-                        w.handle = None; // this thread is ending
-                        tracing::info!(
-                            "[RECONN] recovery for {mac} dormant after {attempts} attempt(s) \
-                             (presence can restart it)"
-                        );
-                        return;
-                    }
-                }
-                // Superseded: the newer worker owns the entry; leave
-                // everything to it.
-                return;
-            }
-            // The inter-attempt wait: event-driven. A poke interrupts
-            // the backoff AND resets the next delay to the initial
-            // one (the aid came back — the failure history that grew
-            // the backoff is obsolete). Cancellation always wins.
-            //
-            // RECONN.IMMEDIATE_FIRST (the default): the worker's
-            // FIRST attempt skips this wait entirely — a 0x48-class
-            // disconnect (the link dropped; the aid is still in
-            // range, still bonded) reconnects the moment the
-            // disconnect event lands, not one initial-delay later.
-            // Every subsequent attempt waits normally.
-            let first_immediate = policy.immediate_first && attempts == 0;
-            if !first_immediate {
-                match waiter.wait(delay) {
-                    WaitOutcome::Stopped => break,
-                    WaitOutcome::Poked => {
-                        tracing::debug!(
-                            "[RECONN] {mac} presence poke: retrying at once \
-                             (delay reset {}s -> {}s)",
-                            delay,
-                            policy.initial_delay_s
-                        );
-                        delay = policy.initial_delay_s;
-                        // Do NOT count a poke as an attempt: the next
-                        // loop pass re-checks the stop flag, then waits
-                        // the (reset) delay before attempting. The aid is
-                        // back — attempt immediately instead of sleeping:
-                        // fall through to the attempt below.
-                    }
-                    WaitOutcome::Elapsed => {}
-                }
-            } else {
-                tracing::debug!("[RECONN] {mac} immediate first attempt (RECONN.IMMEDIATE_FIRST)");
-            }
-            // The device may have been removed during the backoff.
-            if !self.transport.device_present(mac) {
-                tracing::debug!("[RECONN] {mac} removed during backoff; worker ends");
-                break;
-            }
-            match self.reconnect_attempt(mac, &stop, &waiter) {
-                AttemptOutcome::Connected => {
-                    // A newer start() supersedes this worker the moment
-                    // it bumps the generation. A stale success must not
-                    // publish events or mutate state: the newer worker
-                    // owns the outcome now. The check runs under the
-                    // workers lock (the same lock the generation
-                    // bookkeeping lives under), so the read cannot
-                    // straddle a supersession.
-                    let still_current = {
-                        let workers = self.workers.lock().unwrap();
-                        workers.get(mac).is_some_and(|w| w.generation == generation)
-                    };
-                    if !still_current {
-                        tracing::debug!(
-                            "[RECONN] suppressing stale reconnect success for {mac}: \
-                             superseded by a newer generation"
-                        );
-                        return;
-                    }
-                    tracing::info!("[RECONN] reconnected {mac} ({name})");
-                    let cb = self.on_reconnected.lock().unwrap().clone();
-                    if let Some(cb) = cb {
-                        cb(mac);
-                    }
-                    self.cleanup_owned(mac, generation);
-                    return;
-                }
-                AttemptOutcome::Refused => {
-                    // The pair gate refused (fail-closed): the attempt
-                    // ends with no Connect issued.
-                }
-                AttemptOutcome::Failed => {}
-            }
-            attempts += 1;
-            // R5: an attempt that failed against a device that was
-            // not observed advertising is UNAVAILABLE, not a refusal:
-            // widen the wait (x2, still capped by the policy max) so
-            // the LE connection slot is not burned against a device
-            // that is not there. A device that IS around (or was
-            // refused) keeps the configured pace.
-            let unavailable = self.transport.last_failure_not_available();
-            delay = if unavailable {
-                (policy.next_delay(delay, attempts) * 2.0).min(policy.max_delay_s)
-            } else {
-                policy.next_delay(delay, attempts)
-            };
-            if unavailable {
-                tracing::debug!(
-                    "[RECONN] {mac} not observed advertising; next attempt in {delay:.1}s"
-                );
-            }
-        }
-        tracing::debug!("[RECONN] worker for {mac} ending (cancelled or device removed)");
-        self.cleanup_owned(mac, generation);
-    }
-
-    /// One attempt (`_reconnect_attempt`): the pair gate once, then
-    /// the inner Connect retries.
-    fn reconnect_attempt(
-        &self,
-        mac: &str,
-        stop: &Arc<AtomicBool>,
-        waiter: &Arc<Waiter>,
-    ) -> AttemptOutcome {
-        // R5: re-find the device's CURRENT address before connecting
-        // (an aid whose RPA rotated during the outage is not at the
-        // stored address; connecting it would only burn the LE
-        // slot). The transport decides what "re-find" means (the
-        // manager's monitor: a scan observation, the R2 advert, or
-        // the BlueZ object path); the default keeps the pre-R5
-        // stored-address behavior.
-        let (current, observed) = self.transport.find_current_address(mac);
-        if current != mac {
-            tracing::info!("[RECONN] {mac} was re-found at its current address {current}");
-        }
-        if !observed {
-            tracing::debug!(
-                "[RECONN] {mac} was not observed nearby; attempting the known address anyway"
-            );
-        }
-        // The secondary reconnection worker is a normal connection
-        // path and cannot bypass the pair-before-connect prerequisite.
-        if !self.pair_gate.gate(&current) {
-            tracing::info!(
-                "[RECONN] reconnect to {mac} withheld: pair-before-connect did not \
-                 establish a paired/bonded state"
-            );
-            return AttemptOutcome::Refused;
-        }
-        for retry in 0..self.backoff.retry_attempts.max(1) {
-            if stop.load(Ordering::Relaxed) {
-                return AttemptOutcome::Failed; // cancelled: no further connect attempts
-            }
-            if self.transport.try_connect(&current) {
-                return AttemptOutcome::Connected;
-            }
-            if retry + 1 < self.backoff.retry_attempts.max(1)
-                && waiter.wait(self.backoff.retry_delay_s) == WaitOutcome::Stopped
-            {
-                return AttemptOutcome::Failed;
-            }
-        }
-        AttemptOutcome::Failed
-    }
-
-    /// The ownership-gated finally (`finally` in the Python): only the
-    /// current generation's worker removes its own bookkeeping.
-    fn cleanup_owned(&self, mac: &str, generation: u64) {
-        let mut workers = self.workers.lock().unwrap();
-        if workers.get(mac).is_some_and(|w| w.generation == generation) {
-            workers.remove(mac);
-            // The device's poke timestamp follows its worker out: the
-            // rate-limit bookkeeping must not outlive the tracking it
-            // throttles (repeated discovery cycles would otherwise
-            // grow the map without bound).
-            self.poke_last
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(mac);
-        }
-    }
 }
 
 #[cfg(test)]
-mod stage_a_tests {
-    use super::*;
-    use std::sync::atomic::AtomicUsize;
-
-    /// A fully scripted transport: fails N attempts then connects;
-    /// presence configurable; counts every call.
-    struct FakeTransport {
-        fail_first: AtomicUsize,
-        connect_calls: AtomicUsize,
-        present: AtomicBool,
-        reconnected: AtomicUsize,
-    }
-    impl FakeTransport {
-        fn new(fail_first: usize) -> Arc<Self> {
-            Arc::new(Self {
-                fail_first: AtomicUsize::new(fail_first),
-                connect_calls: AtomicUsize::new(0),
-                present: AtomicBool::new(true),
-                reconnected: AtomicUsize::new(0),
-            })
-        }
-    }
-    impl ReconnectTransport for FakeTransport {
-        fn try_connect(&self, _mac: &str) -> bool {
-            let n = self.connect_calls.fetch_add(1, Ordering::SeqCst);
-            n >= self.fail_first.load(Ordering::SeqCst)
-        }
-        fn device_present(&self, _mac: &str) -> bool {
-            self.present.load(Ordering::SeqCst)
-        }
-    }
-
-    /// The poke-interruption backoff: 10 s initial delay — only a
-    /// POKE can cut the wait, so an early success proves interruption.
-    fn slow_backoff() -> ReconnectBackoff {
-        ReconnectBackoff {
-            mode: "constant".into(),
-            initial_delay_s: 10.0,
-            max_delay_s: 10.0,
-            max_attempts: 2,
-            backoff_multiplier: 1.0,
-            retry_attempts: 1,
-            retry_delay_s: 0.01,
-            immediate_first: false,
-        }
-    }
-
-    /// The exhaustion backoff: fast waits so dormancy/removal are
-    /// reached deterministically without arbitrary sleeps (the waits
-    /// are the worker's own, not the test's).
-    fn quick_backoff() -> ReconnectBackoff {
-        ReconnectBackoff {
-            mode: "constant".into(),
-            initial_delay_s: 0.02,
-            max_delay_s: 0.02,
-            max_attempts: 2,
-            backoff_multiplier: 1.0,
-            retry_attempts: 1,
-            retry_delay_s: 0.01,
-            immediate_first: false,
-        }
-    }
-
-    fn engine_with(
-        t: &Arc<FakeTransport>,
-        backoff: ReconnectBackoff,
-    ) -> Arc<SecondaryReconnectionManager> {
-        // The REAL gate over the in-repo mock bus, disabled:
-        // `gate()` returns Disabled (allowed) without Bluetooth
-        // traffic — the same construction the bus tests use.
-        let bus = asha_mock_bluez::MockBus::start();
-        let async_conn = bus.client_async();
-        let blocking = zbus::blocking::Connection::from(async_conn.clone());
-        let resolver = crate::resolver::Resolver::new(
-            blocking.clone(),
-            async_conn.clone(),
-            crate::settings::DbusSettings::default(),
-        );
-        let gate = crate::pairing::PairBeforeConnectGate::new(
-            crate::settings::PairGateSettings { enabled: false },
-            &crate::settings::DbusSettings::default(),
-            blocking,
-            resolver,
-        );
-        let transport: Arc<dyn ReconnectTransport> = Arc::clone(t) as Arc<dyn ReconnectTransport>;
-        let m = SecondaryReconnectionManager::new(transport, gate, backoff);
-        let t2 = Arc::clone(t);
-        m.set_reconnected_callback(move |_mac| {
-            t2.reconnected.fetch_add(1, Ordering::SeqCst);
-        });
-        m
-    }
-
-    const A: &str = "AA:AA:AA:AA:AA:01";
-    const B: &str = "BB:BB:BB:BB:BB:02";
-
-    fn wait_until(pred: impl Fn() -> bool) {
-        for _ in 0..500 {
-            if pred() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        panic!("condition not reached in time");
-    }
-
-    // 1. Poke interrupts a backoff wait immediately.
-    #[test]
-    fn poke_interrupts_backoff_immediately() {
-        let t = FakeTransport::new(0); // connects on first attempt
-        let m = engine_with(&t, slow_backoff());
-        m.start(A, "left");
-        // The worker is inside its 10 s pre-attempt wait.
-        std::thread::sleep(Duration::from_millis(50));
-        let t0 = Instant::now();
-        assert_eq!(m.poke(A), PokeVerdict::Woken);
-        wait_until(|| t.reconnected.load(Ordering::SeqCst) == 1);
-        assert!(
-            t0.elapsed() < Duration::from_secs(2),
-            "poke must not wait out the 10 s backoff"
-        );
-        m.stop_all();
-    }
-
-    // 2. Poke resets the next retry delay (the failure history is
-    //    obsolete once the aid is back): a poke during the SECOND
-    //    backoff leaves the next wait at the initial delay, not the
-    //    grown one. With constant mode this is the same value; the
-    //    reset semantics are exercised by the delay-reset path in the
-    //    worker (Poked => delay = initial). Here: grow-then-poke still
-    //    reconnects on the next attempt.
-    #[test]
-    fn poke_resets_delay_and_connects() {
-        let t = FakeTransport::new(1); // first attempt fails
-        let m = engine_with(&t, slow_backoff());
-        m.configure_presence(0.0, true); // no rate limit for this test
-        m.start(A, "left");
-        // Poke 1 cuts the FIRST pre-attempt wait: attempt 1 (fails).
-        m.poke(A);
-        wait_until(|| t.connect_calls.load(Ordering::SeqCst) >= 1);
-        // Attempt 1 failed; the worker now waits 10 s again. Poke 2:
-        // retry at once at the reset (initial) delay — attempt 2
-        // connects.
-        let t0 = Instant::now();
-        m.poke(A);
-        wait_until(|| t.reconnected.load(Ordering::SeqCst) == 1);
-        assert!(t0.elapsed() < Duration::from_secs(2));
-        m.stop_all();
-    }
-
-    // 3. RSSI-like pokes respect the per-MAC rate limit.
-    #[test]
-    fn pokes_are_rate_limited_per_mac() {
-        let t = FakeTransport::new(usize::MAX); // never connects
-        let m = engine_with(&t, slow_backoff());
-        m.start(A, "left");
-        std::thread::sleep(Duration::from_millis(50));
-        assert_eq!(m.poke(A), PokeVerdict::Woken);
-        // The RSSI storm: many pokes within the window.
-        for _ in 0..10 {
-            assert_eq!(m.poke(A), PokeVerdict::RateLimited);
-        }
-        m.stop_all();
-    }
-
-    // 4. Different MACs have independent rate limits.
-    #[test]
-    fn rate_limits_are_independent_per_mac() {
-        let t = FakeTransport::new(usize::MAX);
-        let m = engine_with(&t, slow_backoff());
-        m.start(A, "left");
-        m.start(B, "right");
-        std::thread::sleep(Duration::from_millis(50));
-        assert_eq!(m.poke(A), PokeVerdict::Woken);
-        assert_eq!(m.poke(B), PokeVerdict::Woken); // B not limited by A
-        assert_eq!(m.poke(A), PokeVerdict::RateLimited);
-        assert_eq!(m.poke(B), PokeVerdict::RateLimited);
-        m.stop_all();
-    }
-
-    // 5. Exhausted workers enter Dormant (and stay registered).
-    #[test]
-    fn exhausted_worker_goes_dormant() {
-        let t = FakeTransport::new(usize::MAX);
-        let m = engine_with(&t, quick_backoff());
-        m.configure_presence(0.0, true);
-        m.start(A, "left");
-        wait_until(|| m.worker_state(A) == Some(WorkerState::Dormant));
-        assert!(!m.worker_active(A));
-        assert!(m.tracked(A), "a dormant device stays registered");
-        m.stop_all();
-    }
-
-    // 6. Presence restarts a dormant worker.
-    #[test]
-    fn presence_restarts_dormant_worker() {
-        let t = FakeTransport::new(usize::MAX);
-        let m = engine_with(&t, quick_backoff());
-        m.configure_presence(0.0, true);
-        m.start(A, "left");
-        wait_until(|| m.worker_state(A) == Some(WorkerState::Dormant));
-        // The aid returns: the transport now succeeds.
-        t.fail_first.store(0, Ordering::SeqCst);
-        let t0 = Instant::now();
-        assert_eq!(m.poke(A), PokeVerdict::Woken);
-        wait_until(|| t.reconnected.load(Ordering::SeqCst) == 1);
-        assert!(
-            t0.elapsed() < Duration::from_secs(2),
-            "restart is immediate"
-        );
-        m.stop_all();
-    }
-
-    // 7. Duplicate presence events do not create duplicate workers.
-    #[test]
-    fn duplicate_presence_one_worker() {
-        let t = FakeTransport::new(usize::MAX);
-        let m = engine_with(&t, quick_backoff());
-        m.configure_presence(0.0, true);
-        m.start(A, "left");
-        wait_until(|| m.worker_state(A) == Some(WorkerState::Dormant));
-        // A burst of pokes: each restart supersedes the previous, but
-        // there is never more than ONE entry for the MAC.
-        for _ in 0..5 {
-            m.poke(A);
-            std::thread::sleep(Duration::from_millis(5));
-            assert_eq!(
-                m.workers.lock().unwrap().len(),
-                1,
-                "exactly one worker entry per MAC"
-            );
-        }
-        m.stop_all();
-    }
-
-    // 8. Cancellation wins over poke.
-    #[test]
-    fn cancellation_wins_over_poke() {
-        let t = FakeTransport::new(usize::MAX);
-        let m = engine_with(&t, slow_backoff());
-        m.start(A, "left");
-        std::thread::sleep(Duration::from_millis(50));
-        m.cancel(A);
-        // A poke racing the cancellation must not revive it.
-        let v = m.poke(A);
-        assert_ne!(v, PokeVerdict::Woken, "a cancelled worker is never revived");
-        wait_until(|| !m.tracked(A));
-        assert_eq!(t.reconnected.load(Ordering::SeqCst), 0);
-        m.stop_all();
-    }
-
-    // 9. Stale generations cannot update the new worker's state.
-    #[test]
-    fn stale_generation_cannot_mutate_new_worker() {
-        let t = FakeTransport::new(usize::MAX);
-        let m = engine_with(&t, quick_backoff());
-        m.configure_presence(0.0, true);
-        m.start(A, "left");
-        // Worker 1 alive (mid-wait): a start now genuinely SUPERSEDES.
-        std::thread::sleep(Duration::from_millis(5));
-        m.start(A, "left");
-        // Worker 1 (quick backoff, 2 attempts) exhausts and reaches
-        // its dormant-transition check: its generation no longer
-        // matches, so it must leave the entry alone — worker 2 (slow
-        // backoff? no: same quick policy) still owns generation 2.
-        // Wait for worker 1 to be gone, then verify worker 2 was not
-        // corrupted into worker 1's state: the entry's generation is
-        // 2 (worker 1 may have driven it to Dormant only if IT was
-        // current — it was not).
-        wait_until(|| {
-            let ws = m.workers.lock().unwrap();
-            ws.get(A).is_some_and(|w| w.generation == 2)
-        });
-        // Give any stale mutation a chance to land, then re-verify.
-        std::thread::sleep(Duration::from_millis(200));
-        let (gen, _state) = {
-            let ws = m.workers.lock().unwrap();
-            let w = ws.get(A).unwrap();
-            (w.generation, w.state)
-        };
-        assert_eq!(gen, 2, "worker 1 must never own the entry again");
-        m.stop_all();
-    }
-
-    // 10. Device removal cleans up recovery state.
-    #[test]
-    fn device_removal_cleans_up() {
-        let t = FakeTransport::new(usize::MAX);
-        let m = engine_with(&t, quick_backoff());
-        m.start(A, "left");
-        std::thread::sleep(Duration::from_millis(10));
-        // The device is removed from the manager mid-recovery: the
-        // worker's next presence check ends it and the entry is gone
-        // (whether it was mid-backoff or at the dormant transition).
-        t.present.store(false, Ordering::SeqCst);
-        wait_until(|| !m.tracked(A));
-        // A poke for a removed device: not tracked, no worker.
-        assert_eq!(m.poke(A), PokeVerdict::NotTracked);
-        m.stop_all();
-    }
-
-    // 11. Shutdown terminates active and dormant workers.
-    #[test]
-    fn shutdown_terminates_active_and_dormant() {
-        let t = FakeTransport::new(usize::MAX);
-        let m = engine_with(&t, quick_backoff());
-        m.configure_presence(0.0, true);
-        m.start(A, "left");
-        m.start(B, "right");
-        wait_until(|| m.worker_state(A) == Some(WorkerState::Dormant));
-        // A dormant + an active worker; stop_all clears both.
-        m.stop_all();
-        assert!(!m.tracked(A));
-        assert!(!m.tracked(B));
-        assert_eq!(m.poke(A), PokeVerdict::NotTracked);
-        assert_eq!(m.poke(B), PokeVerdict::NotTracked);
-    }
-
-    // 12. Spurious notifications do not trigger incorrect retries.
-    #[test]
-    fn spurious_wakeups_do_not_retry_early() {
-        let t = FakeTransport::new(usize::MAX);
-        let m = engine_with(&t, slow_backoff());
-        m.start(A, "left");
-        std::thread::sleep(Duration::from_millis(80));
-        // No poke happened. A condvar spurious wakeup (if any) must
-        // re-check the deadline: with a 10 s backoff and only 80 ms
-        // elapsed, ZERO connect attempts may have been made (the
-        // first attempt happens only after the initial wait).
-        assert_eq!(
-            t.connect_calls.load(Ordering::SeqCst),
-            0,
-            "no connect attempt before the first backoff elapses"
-        );
-        m.stop_all();
-    }
-
-    /// A poke for an untracked MAC is NotTracked (no worker created —
-    /// unbounded worker creation is impossible: poke never spawns for
-    /// unknown devices).
-    #[test]
-    fn poke_never_creates_workers() {
-        let t = FakeTransport::new(0);
-        let m = engine_with(&t, slow_backoff());
-        assert_eq!(m.poke("CC:CC:CC:CC:CC:03"), PokeVerdict::NotTracked);
-        assert!(!m.tracked("CC:CC:CC:CC:CC:03"));
-        m.stop_all();
-    }
-
-    // ---- The poke_last lifecycle (finding 6) ----
-    // The per-MAC rate-limit timestamps must die with the tracking
-    // they throttle: repeated discovery/reconnect cycles over the
-    // process lifetime can never grow the map without bound.
-
-    /// 1. Repeated pokes of one tracked device leave exactly ONE
-    ///    entry (the map is keyed by MAC; re-pokes refresh it).
-    #[test]
-    fn repeated_pokes_of_one_device_leave_one_entry() {
-        // A device that NEVER connects: its worker stays tracked, so
-        // the stamp survives (a connectable device would clean up on
-        // success — the next test covers that removal path).
-        let t = FakeTransport::new(usize::MAX);
-        let m = engine_with(&t, slow_backoff());
-        // A real (large) rate window: the first poke RECORDS its
-        // stamp; every later poke within the window is rate-limited
-        // (keeping the existing stamp) — one MAC, one entry.
-        m.configure_presence(60.0, true);
-        m.start(A, "left");
-        std::thread::sleep(Duration::from_millis(50));
-        m.poke(A); // accepted: records the stamp
-        for _ in 0..5 {
-            let _ = m.poke(A); // rate-limited within the window
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(m.tracked(A), "the never-connecting worker stays tracked");
-        assert_eq!(m.poke_last_len(), 1, "one MAC, one timestamp");
-        m.stop_all();
-    }
-
-    /// 2. Device removal cleanup: when the worker's bookkeeping goes
-    ///    (the device vanished from the transport), its poke
-    ///    timestamp goes with it.
-    #[test]
-    fn device_removal_cleans_the_poke_timestamp() {
-        // Never connects: the worker stays tracked (and its poke
-        // stamp alive) until the DEVICE REMOVAL path cleans up.
-        let t = FakeTransport::new(usize::MAX);
-        let m = engine_with(&t, quick_backoff());
-        // A SHORT window (not 60 s): the first poke lands its stamp,
-        // and a SECOND poke — after the window expires — is the
-        // deterministic CLEANUP DRIVER. Under load the worker can
-        // exhaust its attempts (and go DORMANT, ending its present
-        // polling) BEFORE the test flips `present`: no later loop
-        // pass would ever observe the removal, the dormant entry
-        // never cleans up, and the old 2.5 s wait_until timed out.
-        // The second poke either wakes the sleeping backoff (the
-        // next pass sees present == false and breaks) or RESTARTS
-        // the dormant worker (whose first pass sees the removal and
-        // cleans up) — both paths reach the same state, no timing
-        // assumption.
-        m.configure_presence(0.05, true);
-        m.start(A, "left");
-        std::thread::sleep(Duration::from_millis(20));
-        assert_ne!(m.poke(A), PokeVerdict::RateLimited);
-        assert_eq!(m.poke_last_len(), 1);
-        assert!(m.tracked(A), "the never-connecting worker stays tracked");
-        // The device leaves the transport: the worker's exhaustion
-        // path cleans up (device_present == false breaks the loop and
-        // removes the bookkeeping — the poke timestamp follows).
-        t.present.store(false, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(60)); // the poke window expires
-        m.poke(A); // wake-or-restart: either way the removal is observed
-        wait_until(|| !m.tracked(A));
-        assert_eq!(
-            m.poke_last_len(),
-            0,
-            "the poke timestamp died with the tracking"
-        );
-        m.stop_all();
-    }
-
-    /// 3. Reconnect after cleanup: a fresh cycle starts with a CLEAN
-    ///    rate-limit slate (a stale timestamp from the dead cycle
-    ///    must not throttle the new cycle's first poke).
-    ///
-    /// RECONN.IMMEDIATE_FIRST (the default): a fresh worker's first
-    /// attempt runs the moment `start` lands (no initial delay). The
-    /// probe uses a transport whose first connect succeeds, with a
-    /// slow initial delay: with `immediate_first` the reconnected
-    /// callback fires in well under that delay.
-    #[test]
-    fn immediate_first_attempts_at_once() {
-        let t = FakeTransport::new(0); // every connect succeeds
-        let mut backoff = slow_backoff();
-        backoff.immediate_first = true;
-        let m = engine_with(&t, backoff);
-        let reconnected = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let flag = Arc::clone(&reconnected);
-        m.set_reconnected_callback(move |_mac| {
-            flag.store(true, std::sync::atomic::Ordering::SeqCst);
-        });
-        let start = std::time::Instant::now();
-        assert!(m.start(A, "immediate"), "the worker starts");
-        // The FIRST attempt succeeds immediately: the callback lands
-        // without ever waiting the 10 s initial delay.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while std::time::Instant::now() < deadline
-            && !reconnected.load(std::sync::atomic::Ordering::SeqCst)
-        {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        assert!(
-            reconnected.load(std::sync::atomic::Ordering::SeqCst),
-            "the immediate first attempt reconnected"
-        );
-        assert!(
-            start.elapsed() < std::time::Duration::from_secs(2),
-            "no initial delay elapsed before the first attempt"
-        );
-    }
-
-    #[test]
-    fn reconnect_after_cleanup_is_not_throttled() {
-        let t = FakeTransport::new(0);
-        let m = engine_with(&t, quick_backoff());
-        m.configure_presence(3.0, true); // the real default window
-        m.start(A, "left");
-        std::thread::sleep(Duration::from_millis(20));
-        m.poke(A); // records a timestamp
-        t.present.store(false, Ordering::SeqCst);
-        wait_until(|| !m.tracked(A));
-        assert_eq!(m.poke_last_len(), 0);
-        // The device returns; a new cycle starts; its FIRST poke must
-        // land (Woken), not be rate-limited by the dead cycle's stamp.
-        // The transport is switched to never-connect BEFORE the new
-        // start: an immediately-successful reconnect would clean up
-        // the new entry (Connected -> cleanup_owned) and the poke
-        // would race that removal (NotTracked, not Woken) — the
-        // assertion targets the RATE-LIMIT slate, which a worker
-        // sitting in its backoff exercises identically.
-        t.fail_first.store(usize::MAX, Ordering::SeqCst);
-        t.present.store(true, Ordering::SeqCst);
-        m.start(A, "left");
-        std::thread::sleep(Duration::from_millis(20));
-        assert_eq!(
-            m.poke(A),
-            PokeVerdict::Woken,
-            "a fresh cycle's first poke is not throttled by the old timestamp"
-        );
-        m.stop_all();
-    }
-
-    /// 4. An untracked device can never accumulate a timestamp: poke
-    ///    of an untracked MAC is NotTracked and drops any entry.
-    #[test]
-    fn untracked_poke_drops_its_timestamp() {
-        let t = FakeTransport::new(0);
-        let m = engine_with(&t, slow_backoff());
-        m.configure_presence(60.0, true); // a real window: the stamp lands
-        m.start(A, "left");
-        std::thread::sleep(Duration::from_millis(50));
-        m.poke(A);
-        assert_eq!(m.poke_last_len(), 1);
-        // An untracked MAC pokes: NotTracked, and no entry appears.
-        let _ = m.poke(B);
-        assert!(!m.tracked(B));
-        assert_eq!(
-            m.poke_last_len(),
-            1,
-            "the untracked B never gained an entry"
-        );
-        m.stop_all();
-    }
-
-    /// 5. Concurrent pokes and cleanup: hammer poke() while a worker
-    ///    cycles out — no deadlock, no panic, bounded map (the
-    ///    workers->poke_last lock order is one-directional).
-    #[test]
-    fn concurrent_pokes_and_cleanup_stay_bounded() {
-        let t = FakeTransport::new(0);
-        let m = engine_with(&t, quick_backoff());
-        m.configure_presence(0.0, true);
-        m.start(A, "left");
-        std::thread::sleep(Duration::from_millis(20));
-        let stop = std::sync::Arc::new(AtomicBool::new(false));
-        let mut pokers = Vec::new();
-        for _ in 0..4 {
-            let m2 = Arc::clone(&m);
-            let s2 = Arc::clone(&stop);
-            pokers.push(std::thread::spawn(move || {
-                while !s2.load(Ordering::SeqCst) {
-                    let _ = m2.poke(A);
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-            }));
-        }
-        // Cycle the device out while poking.
-        t.present.store(false, Ordering::SeqCst);
-        wait_until(|| !m.tracked(A));
-        stop.store(true, Ordering::SeqCst);
-        for h in pokers {
-            h.join().expect("poker thread must not panic");
-        }
-        assert!(
-            m.poke_last_len() <= 1,
-            "bounded map after concurrent pokes + cleanup: {}",
-            m.poke_last_len()
-        );
-        m.stop_all();
-    }
-}
+mod connect_kind_tests;
+#[cfg(test)]
+mod stage_a_tests;

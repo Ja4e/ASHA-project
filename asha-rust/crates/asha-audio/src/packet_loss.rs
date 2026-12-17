@@ -42,6 +42,7 @@
 //! the lock, releases it, then the trigger-2 check takes it again —
 //! the same two-phase structure as the Python).
 
+use asha_core::poison::PoisonPolicy;
 use std::collections::VecDeque;
 
 /// One statistics sample from the sink (the Python's `stats` dict;
@@ -171,13 +172,13 @@ pub struct TestClock(std::sync::Arc<std::sync::Mutex<f64>>);
 
 impl Clock for TestClock {
     fn now(&self) -> f64 {
-        *self.0.lock().unwrap()
+        *self.0.lock_recover()
     }
 }
 
 impl TestClock {
     pub fn advance(&self, seconds: f64) {
-        *self.0.lock().unwrap() += seconds;
+        *self.0.lock_recover() += seconds;
     }
 }
 
@@ -298,7 +299,7 @@ impl PacketLossAdjuster {
     /// Whether every sink PL.AFFECT_SINK selects is at the latency
     /// ceiling.
     pub fn is_maxed_out(&self) -> bool {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock_recover();
         inner.maxed_out_asha || inner.maxed_out_bt
     }
 
@@ -388,7 +389,7 @@ impl PacketLossAdjuster {
             return false;
         }
         let now = self.clock.now();
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_recover();
         Self::track_sustained_loss(&mut inner, stats, now);
         let Some(last) = inner.last_stats.replace(stats.clone()) else {
             Self::push_history(&mut inner, self.settings.history_size, stats);
@@ -445,7 +446,7 @@ impl PacketLossAdjuster {
     /// Apply the step to both sinks' current latencies and update the
     /// maxed-out tracking. Returns the new `(asha, bt)` latencies.
     pub fn compute_new(&self, cur_lat1: i64, cur_lat2: i64) -> (i64, i64) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_recover();
         let (mut n1, mut n2) = (cur_lat1, cur_lat2);
         let mut changed = false;
         if self.settings.affect_sink.selects_asha() {
@@ -481,7 +482,7 @@ impl PacketLossAdjuster {
     /// Full reset (reconnect, manual decrease, or the external
     /// policy).
     pub fn reset(&self) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_recover();
         *inner = Inner {
             hist_x: inner.hist_x.clone(),
             hist_y: inner.hist_y.clone(),
@@ -500,7 +501,7 @@ impl PacketLossAdjuster {
     /// RECONNECT_WHEN_MAXED_OUT).
     pub fn should_reconnect_on_loss(&self) -> bool {
         {
-            let inner = self.inner.lock().unwrap();
+            let inner = self.inner.lock_recover();
             let limit = self.settings.sustained_loss_seconds;
             if limit > 0.0 {
                 if let Some(start) = inner.loss_run_start {
@@ -520,7 +521,7 @@ impl PacketLossAdjuster {
         if !self.settings.reconnect_on_loss {
             return false;
         }
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock_recover();
         inner.adjustment_count >= self.settings.reconnect_loss_count
             || (self.settings.reconnect_when_maxed_out
                 && (inner.maxed_out_asha || inner.maxed_out_bt))
@@ -528,7 +529,7 @@ impl PacketLossAdjuster {
 
     /// Whether a reconnect should also reset the adjuster.
     pub fn should_reset_on_reconnect(&self) -> bool {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock_recover();
         self.settings.reset_on_reconnect && inner.adjusted
     }
 }

@@ -17,8 +17,24 @@ use serde_json::Value;
 
 static REGISTRY_JSON: &str = include_str!("registry.json");
 
+// INVARIANT: registry.json is embedded at compile time (include_str!) and
+// validated by scripts/registry_check.sh / the registry tests; a parse failure
+// means the embedded data itself is corrupt and the binary cannot run.
+#[allow(clippy::expect_used)]
 pub static REGISTRY: LazyLock<Registry> =
     LazyLock::new(|| Registry::from_json(REGISTRY_JSON).expect("embedded registry.json is valid"));
+
+/// The REGISTRY-SHRINK SENTINEL (the deliberate maintenance policy):
+/// every structural count assertion elsewhere is DERIVED from the
+/// registry itself, so a registry that silently LOST keys would pass
+/// all of them — this floor makes shrinkage loud.
+/// Maintenance policy:
+/// * ADD keys: do nothing (the floor is a MINIMUM, not a pin).
+/// * INTENTIONALLY REMOVE keys: lower this in the same commit, with
+///   the removal rationale beside it.
+/// * Never raise it to "the current count" mechanically — that is
+///   the stale-pin churn (715 -> 721 -> 734) this sentinel replaces.
+pub const SENTINEL_MIN_OPTIONS: usize = 734;
 
 /// Coercion type hints (`ConfigResolver.get(key, type_hint,...)`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -290,8 +306,35 @@ mod tests {
         // the 2026-12-02 recovery phase).
         // 721 = 720 + ASHA.L2CAP_PENDING_BOUND_MS (the L2CAP
         // candidate-walk fix's configurable pending bound).
-        assert_eq!(REGISTRY.options.len(), 721);
-        assert_eq!(REGISTRY.schema.len(), 721);
+        // 732 = 721 + the eleven r17 configurable-wait keys
+        // (APP.CONNECT_ADAPTER_WAIT_BUDGET_S,
+        // APP.CONNECT_IN_PROGRESS_FREE_RETRIES,
+        // APP.CONNECT_REFUSED_BACKOFF_MULTIPLIER,
+        // APP.CONNECT_REFUSED_BACKOFF_CAP_X,
+        // RECONN.ADAPTER_OFF_BUDGET_S,
+        // RECONN.IN_PROGRESS_FREE_RETRIES,
+        // RECONN.WAIT_SAFETY_SLICE_S,
+        // BTP.CONNECT_FAILURE_RECHECK_S,
+        // BTP.CONNECT_IN_PROGRESS_RECHECK_S,
+        // DBUS.WAIT_SAFETY_SLICE_S, BT.RPA_FRESHNESS_S —
+        // the 2026-12-11 r17 unbounded-wait phase), plus the two
+        // audio waits (AUDIO.PULSE_BACKOFF_CAP_S,
+        // AUDIO.PIPEWIRE_CALL_TIMEOUT_S).
+        // DERIVED, not pinned: the indexes must agree with one
+        // another; the shrinkage guard is the SENTINEL floor.
+        let n = REGISTRY.options.len();
+        assert_eq!(REGISTRY.schema.len(), n, "schema diverged from options");
+        assert_eq!(
+            REGISTRY.canonical.len(),
+            n,
+            "canonical diverged from options"
+        );
+        assert!(
+            n >= SENTINEL_MIN_OPTIONS,
+            "registry SHRANK below the sentinel floor {SENTINEL_MIN_OPTIONS}: \
+             {n} options — if this removal is intentional, lower \
+             SENTINEL_MIN_OPTIONS in the same commit with the rationale"
+        );
         assert!(!REGISTRY.canonical.is_empty());
     }
 

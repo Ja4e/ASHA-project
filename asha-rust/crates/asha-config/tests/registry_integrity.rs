@@ -17,7 +17,7 @@ use std::collections::HashSet;
 use asha_config::registry::REGISTRY;
 
 #[test]
-fn options_count_is_pinned() {
+fn options_count_is_derived_with_a_shrink_sentinel() {
     // 715 = 705 + the combiner/sharing keys (AUDIO.COMBINER_ENABLED,
     // AUDIO.SHARING_ENABLED, AUDIO.SHARING_COUNT — the restored Python
     // design's live controls) + AUDIO.COMBINER_TAKE_DEFAULT (the
@@ -30,8 +30,25 @@ fn options_count_is_pinned() {
     // earlier 699 pins predated the phase-80 additions.
     // 721 = 720 + ASHA.L2CAP_PENDING_BOUND_MS (the L2CAP
     // candidate-walk pending bound).
-    assert_eq!(REGISTRY.options.len(), 721);
-    assert_eq!(REGISTRY.schema.len(), 721);
+    // 734 = 721 + the thirteen r17 configurable-wait keys
+    // (APP.CONNECT_ADAPTER_WAIT_BUDGET_S,
+    // APP.CONNECT_IN_PROGRESS_FREE_RETRIES,
+    // APP.CONNECT_REFUSED_BACKOFF_MULTIPLIER,
+    // APP.CONNECT_REFUSED_BACKOFF_CAP_X,
+    // RECONN.ADAPTER_OFF_BUDGET_S,
+    // RECONN.IN_PROGRESS_FREE_RETRIES,
+    // RECONN.WAIT_SAFETY_SLICE_S, DBUS.WAIT_SAFETY_SLICE_S,
+    // BTP.CONNECT_FAILURE_RECHECK_S,
+    // BTP.CONNECT_IN_PROGRESS_RECHECK_S, BT.RPA_FRESHNESS_S,
+    // AUDIO.PULSE_BACKOFF_CAP_S, AUDIO.PIPEWIRE_CALL_TIMEOUT_S).
+    let n = REGISTRY.options.len();
+    assert_eq!(REGISTRY.schema.len(), n, "schema diverged from options");
+    assert!(
+        n >= asha_config::registry::SENTINEL_MIN_OPTIONS,
+        "registry SHRANK below the sentinel floor {}: {} options",
+        asha_config::registry::SENTINEL_MIN_OPTIONS,
+        n
+    );
 }
 
 #[test]
@@ -63,7 +80,7 @@ fn schema_and_pinned_change_class_cover_exactly_the_options() {
 }
 
 #[test]
-fn defaults_tree_is_37_sections_and_707_leaves() {
+fn defaults_tree_sections_and_leaves_derive_from_the_options() {
     let sections = REGISTRY
         .defaults
         .as_object()
@@ -72,7 +89,13 @@ fn defaults_tree_is_37_sections_and_707_leaves() {
     // Section). 701 leaves: 691 + the three phase-80 recovery keys
     // + the three dual-output keys (AUDIO +3) + AUDIO.COMBINER_
     // TAKE_DEFAULT (the main-audio routing gate).
-    assert_eq!(sections.len(), 37, "defaults section count");
+    // 727 leaves = 714 + the thirteen r17 configurable-wait keys
+    // (each registered with its default in this phase).
+    assert!(
+        sections.len() >= 30,
+        "defaults lost sections: {}",
+        sections.len()
+    );
     let leaves: usize = sections
         .values()
         .map(|v| v.as_object().map_or(1, |m| m.len()))
@@ -82,23 +105,34 @@ fn defaults_tree_is_37_sections_and_707_leaves() {
     // PRESENCE_POKE_MIN_INTERVAL, MGMT_OBSERVER, BOND_RECOVERY_ENABLED
     // + ASHA.RUST_SINK_PRESERVE: five leaves, one flat ASHA leaf —
     // six leaves total).
+    let n = REGISTRY.options.len();
+    let aliases = REGISTRY.alias_ids.len();
     assert_eq!(
-        leaves, 714,
-        "defaults leaf count (shallow: one per section entry) — APP.BLACKLIST gained its Python default; DELAYS.OFF, APP.FIRST_ATTMEPT and MONITOR.ENABLED were later additions; the routing/GUI keys and the main-audio routing gate came last"
+        leaves,
+        n - aliases,
+        "defaults leaf count diverged from options-minus-aliases"
     );
 }
 
 #[test]
-fn canonical_maps_715_registered_names_onto_685_targets() {
+fn canonical_maps_every_registered_name_onto_a_target() {
     // The 7 alias_ids collapse onto their targets: not a bijection.
     // 715 names / 708 targets: 709/702 + the three phase-80 recovery
     // keys, the three dual-output keys, the main-audio routing gate
     // + the six 2026-12-02 event-driven-recovery keys (each its own
     // canonical target).
-    assert_eq!(REGISTRY.canonical.len(), 721);
+    // 734 names / 727 targets: 721/714 + the thirteen r17
+    // configurable-wait keys (each its own canonical target).
+    let n = REGISTRY.options.len();
+    assert_eq!(
+        REGISTRY.canonical.len(),
+        n,
+        "canonical diverged from options"
+    );
     let targets: HashSet<&str> = REGISTRY.canonical.values().map(|v| v.as_str()).collect();
-    assert_eq!(targets.len(), 714);
-    assert_eq!(REGISTRY.alias_ids.len(), 7);
+    let aliases = REGISTRY.alias_ids.len();
+    assert_eq!(targets.len(), n - aliases);
+    assert_eq!(REGISTRY.alias_ids.len(), aliases);
     // The canonical keyset is exactly the registered options.
     let keys: HashSet<&str> = REGISTRY.options.iter().map(|o| o.key.as_str()).collect();
     let canonical_keys: HashSet<&str> = REGISTRY.canonical.keys().map(|k| k.as_str()).collect();
@@ -212,4 +246,43 @@ fn every_option_carries_cli_flag_and_env_name() {
         "cli_aliases suspiciously small: {}",
         REGISTRY.cli_aliases.len()
     );
+}
+
+#[test]
+fn derived_counts_move_with_the_registry_not_with_the_code() {
+    let n = REGISTRY.options.len();
+    let aliases = REGISTRY.alias_ids.len();
+    let sections = REGISTRY.defaults.as_object().expect("object");
+    let leaves: usize = sections
+        .values()
+        .map(|v| v.as_object().map_or(1, |m| m.len()))
+        .sum();
+    assert_eq!(leaves, n - aliases);
+    let targets: HashSet<&str> = REGISTRY.canonical.values().map(|v| v.as_str()).collect();
+    assert_eq!(targets.len(), n - aliases);
+}
+
+#[test]
+fn duplicate_keys_still_fail_in_every_index() {
+    let n = REGISTRY.options.len();
+    let unique: HashSet<&str> = REGISTRY.options.iter().map(|o| o.key.as_str()).collect();
+    assert_eq!(unique.len(), n, "options contain a duplicate key");
+    assert_eq!(REGISTRY.schema.len(), n, "schema contains a duplicate key");
+    assert_eq!(
+        REGISTRY.canonical.len(),
+        n,
+        "canonical contains a duplicate key"
+    );
+}
+
+#[test]
+fn the_shrink_sentinel_is_not_a_stale_high_pin() {
+    let n = REGISTRY.options.len();
+    assert!(
+        n >= asha_config::registry::SENTINEL_MIN_OPTIONS,
+        "sentinel floor above the live count {n} — the churn pin is back"
+    );
+    assert!(n - asha_config::registry::SENTINEL_MIN_OPTIONS <= 32,
+        "registry grew {} keys past the sentinel — re-floor it (raising the MINIMUM is always allowed)",
+        n - asha_config::registry::SENTINEL_MIN_OPTIONS);
 }

@@ -604,7 +604,7 @@ false
 
 Captured as a tuple in frozen `DeviceNameSettings` and scanner-owned inputs; session reconstruction required. Source/settings/context-list mutation does not refresh a running connector. Case-sensitive substring rules and role precedence remain unchanged.
 
-List of configured primary device-name match strings, not characteristic UUIDs. Name matching is discovery policy, not proof of a stable Bluetooth identity. Copied into frozen DeviceNameSettings for manager/connector; scanner and controller recovery guard hold independent immutable tuples. Session reconstruction.
+List of configured primary device match entries, not characteristic UUIDs. The canonical nested JSON location is `APP.SESSION.DEVICES.PRIMARY_DEVICES`. Each entry is either an advertised-name fragment (case-sensitive substring match) or an exact Bluetooth MAC address (case-insensitive; first-run GUI setup saves selected identities as MAC addresses). Name/MAC matching is discovery policy, not proof of a stable Bluetooth identity. Legacy `APP.PRIMARY_DEVICES` JSON spelling remains accepted as a compatibility alias. Copied into frozen DeviceNameSettings for manager/connector; scanner and controller recovery guard hold independent immutable tuples. Session reconstruction.
 
 **Default:**
 
@@ -612,7 +612,7 @@ List of configured primary device-name match strings, not characteristic UUIDs. 
 []
 ```
 
-**Values / validation:** list of strings; matching remains case-sensitive substring matching.
+**Values / validation:** list of strings; name entries remain case-sensitive substring matches; exact MAC entries match case-insensitively.
 
 - **Canonical name:** `APP.SESSION.DEVICES.PRIMARY_DEVICES` (CLI `--app-session-devices-primary-devices`, ENV `ASHA_APP_SESSION_DEVICES_PRIMARY_DEVICES`); the registered name above and its own CLI/ENV names stay accepted
 - **CLI:** `--app-primary-devices`
@@ -622,7 +622,7 @@ List of configured primary device-name match strings, not characteristic UUIDs. 
 
 Captured as a tuple in frozen `DeviceNameSettings` and scanner-owned inputs; session reconstruction required. Source/settings/context-list mutation does not refresh a running connector. Case-sensitive substring rules and role precedence remain unchanged.
 
-List of configured secondary device-name match strings; global/secondary caps and role filters still apply. Copied into frozen DeviceNameSettings; scanner owns a tuple. Session reconstruction; empty list is authoritative.
+List of configured secondary device match entries at the canonical nested JSON location `APP.SESSION.DEVICES.SECONDARY_DEVICES`; global/secondary caps and role filters still apply. Name-fragment entries use the same case-sensitive substring semantics as primary; exact MAC entries match case-insensitively. Legacy `APP.SECONDARY_DEVICES` JSON spelling remains accepted. Copied into frozen DeviceNameSettings; scanner owns a tuple. Session reconstruction; empty list is authoritative.
 
 **Default:**
 
@@ -630,7 +630,7 @@ List of configured secondary device-name match strings; global/secondary caps an
 []
 ```
 
-**Values / validation:** list of strings; matching remains case-sensitive substring matching.
+**Values / validation:** list of strings; name entries remain case-sensitive substring matches; exact MAC entries match case-insensitively.
 
 - **Canonical name:** `APP.SESSION.DEVICES.SECONDARY_DEVICES` (CLI `--app-session-devices-secondary-devices`, ENV `ASHA_APP_SESSION_DEVICES_SECONDARY_DEVICES`); the registered name above and its own CLI/ENV names stay accepted
 - **CLI:** `--app-secondary-devices`
@@ -755,9 +755,9 @@ Exit status when single-instance lock acquisition fails; not proof the other ins
 
 ### `APP.EXIT_CODE_NO_DEVICES`
 
-Exit status when GTK is disabled and BOTH configured primary and secondary name lists are empty. Startup-only, after validation but before OS/radio, worker or service setup. Never triggered by an empty discovery result; GTK/manual mode remains available. Frozen NoDeviceStartupSettings; new session required.
+Retained registered compatibility exit code (default 3). Recoverable first-run/empty-config startup no longer exits with this code: a missing default config is generated and headless/GTK startup continues with `[FIRST-RUN]` diagnostics (or GTK setup). Malformed existing configs still fail with `APP.EXIT_CODE_CONFIG_ERROR`; an empty discovery result never triggers an exit. Exact integer 0..255.
 
-Startup exit status when GTK is disabled and both configured name lists are empty, before native/resources setup. Exact integer 0..255, default 3. Never triggered by an empty discovery result; GTK/manual startup is exempt.
+Registered exit-status compatibility setting from the historical no-device startup guard. The Rust runtime removed that recoverable exit path so first-run users reach setup or CLI-only startup; the option remains accepted/validated with default 3.
 
 **Default:**
 
@@ -891,9 +891,9 @@ false
 
 ### `APP.MANUAL_PAIRING`
 
-True turns on the manual pairing workflow, the same as the --manual-pairing switch: before each connect it waits MANUAL_PAIR.INITIAL_DELAY, then submits at most one Pair (unbonded device allowed by APP.PAIR_TRUST_ALL and APP.PAIR_TRUST_MACS) or Connect per address per session; existing bonds are kept. Requires the native D-Bus backend (BT.USE_DBUS true): startup stops with an error otherwise. False (default) uses the ordinary connect path. --manual-pairing sets True from the command line. Session restart.
+True wires the shared manual pairing workflow into the connection dispatch, the same as the `--manual-pairing` switch: before an attempt it waits `MANUAL_PAIR.INITIAL_DELAY`, then submits at most one Pair (for an unbonded device allowed by `APP.PAIR_TRUST_ALL` and `APP.PAIR_TRUST_MACS`) or Connect per address per session; existing bonds are kept, success requires the actual connected state, and an unresolved outcome fails closed for later attempts. The Rust runtime uses the native D-Bus manager only (the `BT.USE_DBUS=false` warning notes the bluetoothctl text backend is unavailable). False (default) uses the ordinary connect path. `--manual-pairing` sets True from the command line. The first-run GUI confirmation uses this same workflow. Session restart.
 
-Setting this to true in your config file replaces typing `--manual-pairing` every time. The historical `--manual-pairing` switch still works and is an alias for `--app-manual-pairing`; `--no-app-manual-pairing` or `ASHA_APP_MANUAL_PAIRING=false` turns a file value of true off for one run. With `BT.USE_DBUS` false (or python-dbus missing) startup stops with `--manual-pairing requires an available --use-dbus backend`. Delay and budgets are the `MANUAL_PAIR.*` settings.
+Setting this to true in your config file replaces typing `--manual-pairing` every time. The historical `--manual-pairing` switch still works and is an alias for `--app-manual-pairing`; `--no-app-manual-pairing` or `ASHA_APP_MANUAL_PAIRING=false` turns a file value of true off for one run. Delay, wire budget and known-outcome error lists are the `MANUAL_PAIR.*` / `DBUS.MANUAL_PAIR_*` settings.
 
 **Default:**
 

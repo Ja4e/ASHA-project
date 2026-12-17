@@ -62,6 +62,38 @@ impl ConnectionProto {
         if req == "UNSUBSCRIBE" {
             return self.unsubscribe(streams);
         }
+        if req == "STATUS DETAIL" {
+            // Task 5: the read-only per-device detail query — a
+            // MULTI-LINE answer (one line per device), which is why
+            // it lives here, in the per-connection handler, not in the
+            // single-line `handle_request`. Split on the aggregator's
+            // ' || ' device separator; the trait default
+            // ("ERR NO_DETAIL", e.g. a sink built without stream
+            // detail) is passed through — unavailable, never invented.
+            let Some(streams) = streams else {
+                return vec![err("ERR NO_STREAM_CONTROL")];
+            };
+            let detail = streams.view_detail();
+            if detail == "no devices" {
+                return vec![ok("OK DETAIL 0")];
+            }
+            if let Some(rest) = detail.strip_prefix("devices=") {
+                let body = rest.split_once("; ").map(|(_, b)| b).unwrap_or("");
+                let devices: Vec<&str> = body.split(" || ").filter(|d| !d.is_empty()).collect();
+                let mut out = vec![ok(format!("OK DETAIL {}", devices.len()))];
+                for d in devices {
+                    out.push(OutputLine {
+                        line: format!("DETAIL {}", d.trim()),
+                        close: false,
+                    });
+                }
+                return out;
+            }
+            return vec![OutputLine {
+                line: detail,
+                close: false,
+            }];
+        }
         vec![handle_request(&req, gate, streams)]
     }
 
@@ -299,11 +331,15 @@ mod tests {
     struct MockStreams {
         view: Mutex<StreamView>,
         restart_calls: AtomicU64,
+        detail: Mutex<String>,
     }
 
     impl StreamControl for MockStreams {
         fn view_stream(&self) -> StreamView {
             *self.view.lock().unwrap()
+        }
+        fn view_detail(&self) -> String {
+            self.detail.lock().unwrap().clone()
         }
         fn restart_stream(&self) -> RestartResult {
             self.restart_calls.fetch_add(1, Ordering::SeqCst);
@@ -374,6 +410,48 @@ mod tests {
             handle_request("FLY", &gate, None).line,
             "ERR UNKNOWN_COMMAND"
         );
+    }
+
+    #[test]
+    fn status_detail_is_multiline_read_only() {
+        // Task 5: STATUS DETAIL — the read-only per-device query.
+        // One OK header + one line per device; NO_DETAIL (the trait
+        // default) passes through verbatim; zero devices answer OK
+        // DETAIL 0. It must never appear to write (the mock asserts
+        // restart_calls stays 0 across the query).
+        let gate = MockGate::default();
+        let streams = MockStreams::default();
+        *streams.detail.lock().unwrap() = "no devices".into();
+        let mut c = ConnectionProto::default();
+        assert_eq!(
+            lines(c.handle_line("STATUS DETAIL", &gate, Some(&streams))),
+            vec!["OK DETAIL 0"]
+        );
+        *streams.detail.lock().unwrap() =
+            "devices=1; device=asha-L state=Streaming stream_generation=3 \
+ sides=side=Left path=/org/bluez/hci0/dev_XX_L state=Streaming pending=None start_epoch=0 \
+ verified_socket_generation=2 coc=gen=5,connected=true,snd_mtu=167,frame_bytes=167 || "
+                .into();
+        let out = lines(c.handle_line("STATUS DETAIL", &gate, Some(&streams)));
+        assert_eq!(out.first().map(String::as_str), Some("OK DETAIL 1"));
+        assert!(out.len() == 2, "one device line: {out:?}");
+        assert!(out[1].starts_with("DETAIL device=asha-L"), "{out:?}");
+        assert!(out[1].contains("coc=gen=5,connected=true"), "{out:?}");
+        // [T2 closing] The UNAMBIGUOUS side identity: the ASHA
+        // capability-bit declaration (side=Left/Right), not the
+        // RPA-bearing object path — a diagnose reader can never
+        // misattribute a side from a rotated path.
+        assert!(out[1].contains("side=Left"), "{out:?}");
+        // The default (trait) detail is ERR NO_DETAIL — passed through,
+        // never invented:
+        *streams.detail.lock().unwrap() = "ERR NO_DETAIL".into();
+        let out = lines(c.handle_line("STATUS DETAIL", &gate, Some(&streams)));
+        assert_eq!(out, vec!["ERR NO_DETAIL"]);
+        // Strictly read-only: no restart was initiated by any query.
+        assert_eq!(streams.restart_calls.load(Ordering::SeqCst), 0);
+        // Without stream control the query refuses:
+        let out = c.handle_line("STATUS DETAIL", &gate, None);
+        assert_eq!(out[0].line, "ERR NO_STREAM_CONTROL");
     }
 
     #[test]

@@ -21,6 +21,16 @@ after a hard kill, or `$XDG_RUNTIME_DIR` not existing on your system):
 pass `--lock-dir` pointing at a writable directory, or remove the
 stale state in `/run/user/<uid>/asha_manager`.
 
+**First run: no config / no hearing aids configured**
+Confirmed. A missing default `~/.config/asha_manager/config.json` is
+created as a minimal valid canonical file and startup diagnostics
+(`[FIRST-RUN]`) state the checked path, whether a default was
+generated, the next action, and `asha-manager --gtk-ui`. Run with
+`--gtk-ui` to open the setup view, or pass `--primary-device` /
+`--secondary-device`. The old exit-3 behavior for this recoverable
+state no longer applies. An existing malformed config is never
+replaced and still exits with `Config error: …`.
+
 **`Startup failed: Bluetooth manager startup failed: Failed to connect
 to address unix:path=/var/run/dbus/system_bus_socket`**
 Confirmed. There is no D-Bus system bus (typical in containers or
@@ -39,16 +49,23 @@ running without the sink; audio will not start.
 **No devices are discovered**
 *Diagnostic suggestion:* check the adapter is present and powered
 (`bluetoothctl list` / `show`); check `bluetoothd` runs with GATT
-support; check your device names match `APP.PRIMARY_DEVICES` /
-`APP.SECONDARY_DEVICES` (substring match against the advertised
-name). Devices already connected to another host will not appear as
-connectable.
+support. The first-run GTK setup view only lists ASHA hearing aids
+(ASHA service-data advertisement or five GATT characteristics) and
+ignores unrelated Bluetooth devices; use Start/Stop/Retry Discovery
+and Diagnostics there. For configured runs, check the canonical
+`APP.SESSION.DEVICES.PRIMARY_DEVICES` / `SECONDARY_DEVICES` lists
+(substring against the advertised name, or exact MAC address; the
+legacy `APP.PRIMARY_DEVICES` / `APP.SECONDARY_DEVICES` JSON aliases
+still resolve). Devices already connected to another host will not
+appear as connectable.
 
 **Pairing problems / the device never connects**
-Confirmed behaviour: with `BT.PAIR_BEFORE_CONNECT` (default on), an
-unknown pairing state is **fail-closed** — the manager refuses to
-connect rather than risk an undefined state. Pair once (manually, or
-via `--manual-pairing`), or verify with the pairing gate's log lines.
+Confirmed behaviour: with `BT.PAIR_BEFORE_CONNECT`, an unknown pairing
+state is **fail-closed** — the manager refuses to connect rather than
+risk an undefined state. Pair once manually (or via
+`--manual-pairing`, which uses the same bounded one-attempt-per-MAC
+workflow as GUI setup confirmation and fails closed on unknown
+outcomes), or verify with the pairing gate's log lines.
 `APP.PAIR_TRUST_ALL` (default on) auto-pairs anything whose name
 matches your lists — see the security note in the README.
 
@@ -91,8 +108,11 @@ interruptions persist, capture the sink's stdout protocol lines (see
 **The window does not appear**
 *Diagnostic suggestion:* is `GTK.ENABLED` on and `--no-gtk-ui` absent?
 On minimal systems set `GSK_RENDERER=cairo` and `GDK_BACKEND=x11`.
-The window can always be reopened with `SIGUSR2` or a second
-invocation while the backend keeps running.
+The window can always be reopened with the configured reopen signal
+(`SIGUSR1` by default) or a second invocation while the backend keeps
+running. Closing the window keeps the background session alive; use
+the window's **Quit ASHA Manager** action or `SIGTERM` for orderly
+full shutdown (discovery/BlueZ registrations/sink/lock released).
 
 ## Lock and process ownership
 

@@ -233,8 +233,7 @@ impl ConfigResolver {
     /// Resolve and wrap in a [`ConfigValue`] (the numeric-wrapper accessor).
     pub fn get_cv(&self, key: &str, hint: TypeHint, default: Option<Value>) -> ConfigValue {
         let v = self.get(key, hint, default, None, None);
-        ConfigValue::new(&v)
-            .unwrap_or_else(|_| ConfigValue::new(&Value::Null).expect("null parses"))
+        ConfigValue::new(&v).unwrap_or_else(|_| ConfigValue::null())
     }
 
     /// The schema's type hint for `key` (validators drive off this).

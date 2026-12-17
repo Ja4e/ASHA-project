@@ -33,6 +33,7 @@
 //! written around BlueZ, and MICP (the mic path) is recorded as
 //! upstream-TODO, not faked.
 
+use asha_core::poison::PoisonPolicy;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
@@ -116,7 +117,7 @@ where
     fn read(&self, mac: &str) -> VolumeOpResult {
         // No protocol readback; the honest answer is the last
         // acknowledged value, clearly marked.
-        match self.last.lock().unwrap().get(mac) {
+        match self.last.lock_recover().get(mac) {
             Some(raw) => VolumeOpResult::Unverified { raw: *raw },
             None => VolumeOpResult::Failed {
                 reason: "ASHA has no volume readback and no value was written yet".into(),
@@ -130,8 +131,7 @@ where
             Ok(ack) => {
                 let acknowledged = Self::raw_to_byte(ack);
                 self.last
-                    .lock()
-                    .unwrap()
+                    .lock_recover()
                     .insert(mac.to_owned(), i32::from(acknowledged));
                 // The write-with-response ACK is the ASHA protocol's
                 // own confirmation: the aid acknowledged the byte.
@@ -230,7 +230,7 @@ impl MediaTransportBackend {
     /// from the transport's State: "active" = acquired by someone;
     /// the wiring layer tracks whose acquire it is).
     pub fn set_write_available(&self, available: bool) {
-        *self.write_available.lock().unwrap() = available;
+        *self.write_available.lock_recover() = available;
     }
 
     fn protocol_and_scale(&self) -> (VolumeProtocol, VolumeScale) {
@@ -304,7 +304,7 @@ impl HardwareVolumeBackend for MediaTransportBackend {
     fn set(&self, mac: &str, raw: i32) -> VolumeOpResult {
         let (_, scale) = self.protocol_and_scale();
         let raw = scale.clamp_raw(raw);
-        if !*self.write_available.lock().unwrap() {
+        if !*self.write_available.lock_recover() {
             return VolumeOpResult::Unavailable {
                 reason: "the transport is not acquired by this application (BlueZ permits \
                          Volume writes only for the acquirer — the audio server usually \
@@ -396,15 +396,13 @@ impl CapabilityRegistry {
             capability: capability.clone(),
             refreshes: self
                 .entries
-                .lock()
-                .unwrap()
+                .lock_recover()
                 .get(mac)
                 .map(|e| e.refreshes + 1)
                 .unwrap_or(1),
         };
         self.entries
-            .lock()
-            .unwrap()
+            .lock_recover()
             .insert(mac.to_owned(), entry.clone());
         entry
     }
@@ -412,20 +410,19 @@ impl CapabilityRegistry {
     /// A device left: its entry goes with it (a returning device
     /// starts from a fresh discover).
     pub fn remove(&self, mac: &str) -> Option<DeviceCaps> {
-        self.entries.lock().unwrap().remove(mac)
+        self.entries.lock_recover().remove(mac)
     }
 
     /// The latest snapshot (None when the device was never seen).
     pub fn get(&self, mac: &str) -> Option<DeviceCaps> {
-        self.entries.lock().unwrap().get(mac).cloned()
+        self.entries.lock_recover().get(mac).cloned()
     }
 
     /// All entries, MAC-sorted (the deterministic participant order —
     /// the same discipline as the arbitration bridge).
     pub fn participants(&self) -> Vec<(String, DeviceCaps)> {
         self.entries
-            .lock()
-            .unwrap()
+            .lock_recover()
             .iter()
             .map(|(mac, caps)| (mac.clone(), caps.clone()))
             .collect()
@@ -438,8 +435,7 @@ impl CapabilityRegistry {
     /// and retries the refresh on the next hook.
     pub fn hardware_usable(&self, mac: &str) -> bool {
         self.entries
-            .lock()
-            .unwrap()
+            .lock_recover()
             .get(mac)
             .is_some_and(|e| e.capability.state == CapabilityState::Supported)
     }

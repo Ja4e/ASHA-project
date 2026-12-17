@@ -32,6 +32,7 @@
 //! * `OFF_ON_EXIT` requests the Bluetooth-wide block on terminal
 //!   application exit.
 
+use asha_core::poison::PoisonPolicy;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -67,6 +68,7 @@ pub trait ControlBackend: Send {
 /// `try_wait` slices until the deadline. `false` = still running at
 /// The deadline or unwritable-to. Also the wake-up baseline the
 /// -followup regression test asserts against.
+#[allow(dead_code)]
 pub(crate) fn wait_exit_polling(child: &mut std::process::Child, deadline: Instant) -> bool {
     loop {
         match child.try_wait() {
@@ -125,32 +127,21 @@ impl SystemBackend {
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         let timeout = Duration::from_secs_f64(self.command_timeout_s.max(0.001));
-        let mut child = cmd.spawn().ok()?;
-        // Follow-up: process-exit readiness is ONE bounded
-        // Poll(2) on a pidfd — zero intermediate wake-ups while the
-        // Helper runs (the 20 ms try_wait spin is history). The spin
-        // Stays as the retained fallback for kernels without pidfds
-        // And for pidfd-open failures. The timeout kill+reap, the
-        // Success-only stdout capture and every other semantic are
-        // Unchanged.
-        let pid = child.id();
-        let exited = match asha_core::pidfd::Pidfd::open(pid) {
-            Some(fd) => fd.wait_exited(timeout),
-            None => wait_exit_polling(&mut child, Instant::now() + timeout),
-        };
-        if !exited {
-            let _ = child.kill();
-            let _ = child.wait();
-            return None;
-        }
-        match child.wait() {
-            Ok(status) if status.success() => {
-                use std::io::Read;
-                let mut out = String::new();
-                if let Some(mut s) = child.stdout.take() {
-                    let _ = s.read_to_string(&mut out);
-                }
-                Some(out)
+        // The shared runner folds the pidfd into the pipe poll set so
+        // stdout is drained concurrently under the same monotonic
+        // deadline (or the 20 ms try_wait fallback without a pidfd).
+        // Success-only capture and the timeout kill+reap contract are
+        // unchanged; truncation or an incomplete stream fails the
+        // helper rather than returning a shortened answer.
+        match asha_core::subprocess::run_command_bounded(
+            &mut cmd,
+            timeout,
+            asha_core::subprocess::DEFAULT_CAPTURE_LIMIT,
+        ) {
+            Ok(out) if out.status.success() && !out.stdout.truncated && !out.stdout.incomplete => {
+                // Preserve read_to_string's old invalid-UTF-8 result:
+                // an invalid stream yielded an empty string.
+                Some(String::from_utf8(out.stdout.bytes).unwrap_or_default())
             }
             Ok(_) | Err(_) => None,
         }
@@ -608,7 +599,7 @@ impl ControllerRecovery {
     /// Connected). When the threshold fires, the cycle runs on a
     /// Worker thread (it can sleep for STATE_TIMEOUTs).
     pub fn note_primary_failure(self: &Arc<Self>, primary_connected: bool) -> FailureDecision {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_recover();
         inner.failure_run += 1;
         let go = self.settings.restart_enabled
             && !inner.disabled
@@ -625,15 +616,20 @@ impl ControllerRecovery {
         inner.compensation_done = false;
         drop(inner);
         let this = Arc::clone(self);
-        let _ = std::thread::Builder::new()
+        match std::thread::Builder::new()
             .name("asha-controller-recovery".to_string())
-            .spawn(move || this.finish_cycle());
+            .spawn(move || this.finish_cycle())
+        {
+            Ok(_handle) => {}
+            // [T6] A failed spawn is an observable dead worker, never a silent drop.
+            Err(e) => tracing::error!("[WORKER-SPAWN-FAIL] asha-controller-recovery: {e}"),
+        }
         FailureDecision::RecoveryStarted
     }
 
     /// A primary connected: the failure run clears.
     pub fn note_primary_connected(&self) {
-        self.inner.lock().unwrap().failure_run = 0;
+        self.inner.lock_recover().failure_run = 0;
     }
 
     /// The synchronous cycle (the tests' entry; the thread body is
@@ -642,7 +638,7 @@ impl ControllerRecovery {
     /// Compensating unblock runs when configured.
     pub fn recover_once(&self) -> CycleOutcome {
         {
-            let inner = self.inner.lock().unwrap();
+            let inner = self.inner.lock_recover();
             if inner.disabled {
                 return CycleOutcome::FailedBlock;
             }
@@ -653,9 +649,9 @@ impl ControllerRecovery {
     /// The thread body / the cycle proper: run, then finalize the
     /// Counters, the disable-on-failure and the compensating unblock.
     fn finish_cycle(&self) -> CycleOutcome {
-        self.inner.lock().unwrap().recovering = true;
+        self.inner.lock_recover().recovering = true;
         let outcome = self.run_cycle();
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_recover();
         match outcome {
             CycleOutcome::Recovered => {
                 inner.restarts_used += 1;
@@ -670,7 +666,7 @@ impl ControllerRecovery {
                     inner.compensation_done = true;
                     drop(inner);
                     self.compensating_unblock();
-                    inner = self.inner.lock().unwrap();
+                    inner = self.inner.lock_recover();
                 }
             }
         }
@@ -680,7 +676,7 @@ impl ControllerRecovery {
     }
 
     fn run_cycle(&self) -> CycleOutcome {
-        let mut backend = self.backend.lock().unwrap();
+        let mut backend = self.backend.lock_recover();
         // The authoritative pre-observation: a hard block can never
         // Be lifted here, and blocking an already-hard-blocked radio
         // Is meaningless.
@@ -697,7 +693,7 @@ impl ControllerRecovery {
         if !blocked_ok {
             return CycleOutcome::FailedBlock;
         }
-        self.inner.lock().unwrap().block_requested = true;
+        self.inner.lock_recover().block_requested = true;
         // Confirm the block within STATE_TIMEOUT.
         if !self.wait_state(&mut backend, true) {
             return CycleOutcome::FailedConfirmBlock;
@@ -763,7 +759,7 @@ impl ControllerRecovery {
     /// First, only a still-soft-blocked radio is unblocked, a hard
     /// Block is never overridden, and it is never repeated.
     fn compensating_unblock(&self) {
-        let mut backend = self.backend.lock().unwrap();
+        let mut backend = self.backend.lock_recover();
         if !matches!(backend.bluetooth_blocked(), BlockState::SoftBlocked) {
             return;
         }
@@ -787,7 +783,7 @@ impl ControllerRecovery {
     /// Block confirmed but the unblock not yet out,
     /// UNBLOCK_ON_LATE_CANCEL runs the same single compensation.
     pub fn cancel(&self) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_recover();
         if inner.recovering
             && inner.block_requested
             && !inner.compensation_done
@@ -806,7 +802,7 @@ impl ControllerRecovery {
         if !self.settings.off_on_exit {
             return false;
         }
-        let mut backend = self.backend.lock().unwrap();
+        let mut backend = self.backend.lock_recover();
         if matches!(backend.bluetooth_blocked(), BlockState::HardBlocked) {
             tracing::info!("[CONTROLLER] OFF_ON_EXIT: a hardware hard block is already in place");
             return true;
@@ -825,7 +821,7 @@ impl ControllerRecovery {
 
     /// Diagnostics: the current counters.
     pub fn counters(&self) -> (u32, u32, bool) {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock_recover();
         (inner.failure_run, inner.restarts_used, inner.disabled)
     }
 }
@@ -850,515 +846,13 @@ pub fn system_backend(settings: &ControllerSettings, sysfs_dir: &Path) -> System
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn settings() -> ControllerSettings {
-        ControllerSettings {
-            off_on_exit: false,
-            restart_enabled: true,
-            unblock_on_failure: true,
-            unblock_on_late_cancel: true,
-            failure_threshold: 3,
-            max_restarts: 0,
-            command_timeout_s: 1.0,
-            state_timeout_s: 0.05,
-            poll_interval_s: 0.005,
-            gdbus_command: vec!["gdbus".into()],
-            busctl_command: vec!["busctl".into()],
-            rfkill_device: PathBuf::from("/dev/null"),
-            gnome_rfkill_service: String::new(),
-            gnome_rfkill_path: String::new(),
-            gnome_rfkill_iface: String::new(),
-            gnome_airplane_property: String::new(),
-            gnome_properties_iface: String::new(),
-        }
-    }
-
-    /// A programmable backend: `initial` is what the kernel shows
-    /// Before anything runs; every SUCCESSFUL mutation advances the
-    /// Observed state to the next entry of `after_mutation` (the
-    /// Mutation changes the world). An empty `after_mutation` means
-    /// The state never changes (a stuck radio).
-    struct FakeBackend {
-        gnome: bool,
-        airplane_ok: bool,
-        rfkill_ok: bool,
-        current: Mutex<BlockState>,
-        after_mutation: Mutex<std::collections::VecDeque<BlockState>>,
-        calls: Mutex<Vec<&'static str>>,
-    }
-    impl FakeBackend {
-        fn new(initial: BlockState, after_mutation: Vec<BlockState>) -> Self {
-            Self {
-                gnome: false,
-                airplane_ok: true,
-                rfkill_ok: true,
-                current: Mutex::new(initial),
-                after_mutation: Mutex::new(after_mutation.into()),
-                calls: Mutex::new(Vec::new()),
-            }
-        }
-        fn advance(&self) {
-            if let Some(next) = self.after_mutation.lock().unwrap().pop_front() {
-                *self.current.lock().unwrap() = next;
-            }
-        }
-    }
-    impl ControlBackend for FakeBackend {
-        fn gnome_available(&mut self) -> bool {
-            self.calls.lock().unwrap().push("probe");
-            self.gnome
-        }
-        fn set_airplane(&mut self, on: bool) -> bool {
-            self.calls
-                .lock()
-                .unwrap()
-                .push(if on { "airplane_on" } else { "airplane_off" });
-            if self.airplane_ok {
-                self.advance();
-            }
-            self.airplane_ok
-        }
-        fn soft_block_all(&mut self, block: bool) -> bool {
-            self.calls.lock().unwrap().push(if block {
-                "rfkill_block"
-            } else {
-                "rfkill_unblock"
-            });
-            if self.rfkill_ok {
-                self.advance();
-            }
-            self.rfkill_ok
-        }
-        fn bluetooth_blocked(&self) -> BlockState {
-            *self.current.lock().unwrap()
-        }
-    }
-
-    fn recovery(backend: FakeBackend) -> Arc<ControllerRecovery> {
-        Arc::new(ControllerRecovery::new(settings(), Box::new(backend)))
-    }
-
-    #[test]
-    fn below_threshold_or_connected_primaries_never_recover() {
-        let r = recovery(FakeBackend::new(BlockState::Unblocked, vec![]));
-        assert_eq!(
-            r.note_primary_failure(false),
-            FailureDecision::Recorded,
-            "failure 1 of 3"
-        );
-        assert_eq!(r.note_primary_failure(true), FailureDecision::Recorded);
-        // A connected primary clears the run.
-        r.note_primary_connected();
-        assert_eq!(r.note_primary_failure(false), FailureDecision::Recorded);
-        assert_eq!(r.note_primary_failure(false), FailureDecision::Recorded);
-        assert_eq!(
-            r.note_primary_failure(false),
-            FailureDecision::RecoveryStarted
-        );
-    }
-
-    #[test]
-    fn a_successful_cycle_runs_block_confirm_unblock_confirm() {
-        // The world: unblocked initially; the block request lands it
-        // Soft; the unblock request clears it again.
-        let r = recovery(FakeBackend::new(
-            BlockState::Unblocked,
-            vec![BlockState::SoftBlocked, BlockState::Unblocked],
-        ));
-        let outcome = r.recover_once();
-        assert_eq!(outcome, CycleOutcome::Recovered);
-        let (failures, restarts, disabled) = r.counters();
-        assert_eq!((failures, restarts, disabled), (0, 1, false));
-    }
-
-    #[test]
-    fn a_confirm_timeout_disables_recovery_and_refuses_to_rerun() {
-        // The block request "succeeds" but the world never changes:
-        // The confirm times out.
-        let r = recovery(FakeBackend::new(BlockState::Unblocked, vec![]));
-        let outcome = r.recover_once();
-        assert_eq!(outcome, CycleOutcome::FailedConfirmBlock);
-        assert!(r.counters().2, "recovery must be disabled after a failure");
-        // The compensating unblock re-observed the kernel first: the
-        // Radio is NOT blocked here, so nothing was sent. A second
-        // Cycle is refused either way.
-        assert_eq!(
-            r.note_primary_failure(false),
-            FailureDecision::Recorded,
-            "a disabled recovery never restarts"
-        );
-    }
-
-    #[test]
-    fn unblock_on_failure_false_leaves_the_block() {
-        let mut s = settings();
-        s.unblock_on_failure = false;
-        // The block lands (Soft), the unblock request goes out, but
-        // The world never confirms unblocked.
-        let r = Arc::new(ControllerRecovery::new(
-            s,
-            Box::new(FakeBackend::new(
-                BlockState::Unblocked,
-                vec![BlockState::SoftBlocked],
-            )),
-        ));
-        let outcome = r.recover_once();
-        assert_eq!(outcome, CycleOutcome::FailedConfirmUnblock);
-        assert!(r.counters().2);
-    }
-
-    #[test]
-    fn a_hard_block_fails_the_cycle_without_any_mutation() {
-        let r = recovery(FakeBackend::new(BlockState::HardBlocked, vec![]));
-        assert_eq!(r.recover_once(), CycleOutcome::FailedHardBlock);
-    }
-
-    #[test]
-    fn max_restarts_bounds_the_cycles() {
-        let mut s = settings();
-        s.max_restarts = 1;
-        let r = Arc::new(ControllerRecovery::new(
-            s,
-            Box::new(FakeBackend::new(
-                BlockState::Unblocked,
-                vec![BlockState::SoftBlocked, BlockState::Unblocked],
-            )),
-        ));
-        assert_eq!(r.recover_once(), CycleOutcome::Recovered);
-        r.note_primary_failure(false);
-        r.note_primary_failure(false);
-        r.note_primary_failure(false);
-        assert_eq!(
-            r.note_primary_failure(false),
-            FailureDecision::Recorded,
-            "the budget is exhausted"
-        );
-    }
-
-    #[test]
-    fn off_on_exit_blocks_but_never_past_a_hard_block() {
-        let mut s = settings();
-        s.off_on_exit = true;
-        let r = Arc::new(ControllerRecovery::new(
-            s,
-            Box::new(FakeBackend::new(BlockState::Unblocked, vec![])),
-        ));
-        assert!(r.off_on_exit());
-
-        let mut s2 = settings();
-        s2.off_on_exit = true;
-        let r2 = Arc::new(ControllerRecovery::new(
-            s2,
-            Box::new(FakeBackend::new(BlockState::HardBlocked, vec![])),
-        ));
-        // Hard-blocked: nothing was sent, reported as done.
-        assert!(r2.off_on_exit());
-
-        let mut s3 = settings();
-        s3.off_on_exit = false;
-        let r3 = Arc::new(ControllerRecovery::new(
-            s3,
-            Box::new(FakeBackend::new(BlockState::Unblocked, vec![])),
-        ));
-        assert!(!r3.off_on_exit(), "OFF_ON_EXIT=false never blocks");
-    }
-
-    #[test]
-    fn the_late_cancel_window_compensates() {
-        // Simulate mid-cycle: recovering with the block requested.
-        let r = recovery(FakeBackend::new(BlockState::SoftBlocked, vec![]));
-        {
-            let mut inner = r.inner.lock().unwrap();
-            inner.recovering = true;
-            inner.block_requested = true;
-        }
-        r.cancel();
-        // The compensation ran once (the radio still shows Soft, so
-        // The unblock request went out through the rfkill path).
-        let inner = r.inner.lock().unwrap();
-        assert!(inner.compensation_done);
-    }
-}
-
 // --------------------------------------- follow-up: pidfd waits
-
-#[cfg(test)]
-mod pidfd_tests {
-    use super::*;
-
-    fn backend(timeout_s: f64) -> SystemBackend {
-        SystemBackend {
-            command_timeout_s: timeout_s,
-            gdbus: Vec::new(),
-            busctl: Vec::new(),
-            rfkill_device: std::path::PathBuf::from("/dev/null"),
-            sysfs_dir: std::path::PathBuf::from("/tmp"),
-            gnome_service: String::new(),
-            gnome_path: String::new(),
-            gnome_iface: String::new(),
-            gnome_airplane_property: String::new(),
-            gnome_properties_iface: String::new(),
-            tool: None,
-            gnome_bus: GnomeBusState::NotTried,
-            session_bus_address: None,
-        }
-    }
-
-    fn sh(script: &str) -> Vec<String> {
-        vec!["sh".into(), "-c".into(), script.into()]
-    }
-
-    ///: the controller's `soft_block_all` delegates to the
-    /// ONE shared CHANGE_ALL implementation (crate::rfkill) —
-    /// `Written` maps to the contract's `true`.
-    #[test]
-    fn soft_block_all_delegates_to_the_shared_native_write() {
-        let mut b = backend(5.0);
-        assert!(ControlBackend::soft_block_all(&mut b, false));
-        assert!(ControlBackend::soft_block_all(&mut b, true));
-        // A transport-stage miss maps to false, exactly as before.
-        b.rfkill_device = std::path::PathBuf::from("/nonexistent/rfkill");
-        assert!(!ControlBackend::soft_block_all(&mut b, false));
-    }
-
-    #[test]
-    fn a_successful_helper_exit_captures_stdout() {
-        let b = backend(5.0);
-        assert_eq!(b.run(&sh("echo -n hello")), Some("hello".to_string()));
-    }
-
-    #[test]
-    fn an_unsuccessful_helper_exit_reports_no_output() {
-        let b = backend(5.0);
-        assert_eq!(b.run(&sh("exit 3")), None);
-    }
-
-    #[test]
-    fn a_live_helper_past_the_deadline_is_killed_and_reaped() {
-        let b = backend(0.5);
-        let t0 = std::time::Instant::now();
-        assert_eq!(b.run(&sh("sleep 5")), None);
-        // Returned at the deadline (not after the child's own 5 s):
-        // The timeout path killed + reaped the child.
-        assert!(t0.elapsed() < std::time::Duration::from_secs(2));
-    }
-
-    #[test]
-    fn the_fallback_wait_matches_the_pidfd_wait_semantics() {
-        // The retained 20 ms-slice fallback (kernels without pidfd /
-        // Open failure — the "pidfd unavailable / creation failure"
-        // Scenarios): same observable results as the pidfd path.
-        let mut child = std::process::Command::new("sh")
-            .arg("-c")
-            .arg("exit 0")
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        assert!(wait_exit_polling(
-            &mut child,
-            std::time::Instant::now() + std::time::Duration::from_secs(5)
-        ));
-        let _ = child.wait();
-
-        let mut child = std::process::Command::new("sh")
-            .arg("-c")
-            .arg("sleep 3")
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        assert!(!wait_exit_polling(
-            &mut child,
-            std::time::Instant::now() + std::time::Duration::from_millis(300)
-        ));
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-
-    fn thread_voluntary_switches() -> u64 {
-        // /proc/thread-self: this thread's own status (no libc, no
-        // Gettid syscall needed).
-        let status = std::fs::read_to_string("/proc/thread-self/status").unwrap();
-        for line in status.lines() {
-            if let Some(v) = line.strip_prefix("voluntary_ctxt_switches:") {
-                return v.trim().parse().unwrap();
-            }
-        }
-        0
-    }
-
-    /// -followup measurement, reproducible: waiting on a
-    /// LIVE child for ~1 s costs ~50 thread wake-ups through the
-    /// Retained 20 ms fallback and ~1-2 through the pidfd poll.
-    #[test]
-    fn waiting_on_a_live_child_costs_no_intermediate_wake_ups() {
-        let mut child = std::process::Command::new("sh")
-            .arg("-c")
-            .arg("sleep 1")
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        let before = thread_voluntary_switches();
-        let exited = wait_exit_polling(
-            &mut child,
-            std::time::Instant::now() + std::time::Duration::from_secs(5),
-        );
-        let legacy = thread_voluntary_switches() - before;
-        assert!(exited);
-        let _ = child.wait();
-
-        let mut child = std::process::Command::new("sh")
-            .arg("-c")
-            .arg("sleep 1")
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        let fd = asha_core::pidfd::Pidfd::open(child.id()).expect("pidfd");
-        let before = thread_voluntary_switches();
-        let exited = fd.wait_exited(std::time::Duration::from_secs(5));
-        let pidfd = thread_voluntary_switches() - before;
-        assert!(exited);
-        let _ = child.wait();
-        println!("legacy fallback wake-ups: {legacy}, pidfd wake-ups: {pidfd}");
-        assert!(legacy > 20, "the legacy slice-loop shape: {legacy}");
-        assert!(pidfd < 10, "the pidfd poll shape: {pidfd}");
-    }
-}
 
 // ------------------------------: the native GNOME session-bus path
 
 #[cfg(test)]
-mod gnome_native_tests {
-    use super::*;
-    use crate::session_bus::mock_support::{GnomeState, MockGnomeBus};
-
-    /// A backend whose native path points at the mock session bus.
-    fn gnome_backend(bus: &MockGnomeBus, timeout_s: f64) -> SystemBackend {
-        SystemBackend {
-            command_timeout_s: timeout_s,
-            gdbus: Vec::new(),
-            busctl: Vec::new(),
-            rfkill_device: std::path::PathBuf::from("/dev/null"),
-            sysfs_dir: std::path::PathBuf::from("/tmp"),
-            gnome_service: "org.gnome.SettingsDaemon.Rfkill".into(),
-            gnome_path: "/org/gnome/SettingsDaemon/Rfkill".into(),
-            gnome_iface: "org.gnome.SettingsDaemon.Rfkill".into(),
-            gnome_airplane_property: "BluetoothAirplaneMode".into(),
-            gnome_properties_iface: "org.freedesktop.DBus.Properties".into(),
-            tool: None,
-            gnome_bus: GnomeBusState::NotTried,
-            session_bus_address: Some(bus.address.clone()),
-        }
-    }
-
-    #[test]
-    fn the_probe_and_the_airplane_write_run_natively() {
-        let bus = MockGnomeBus::start(GnomeState::default());
-        let mut backend = gnome_backend(&bus, 5.0);
-        // Gdbus/busctl do not exist in this sandbox: a TRUE result
-        // Can only come from the native session-bus path.
-        assert!(ControlBackend::gnome_available(&mut backend));
-        assert!(ControlBackend::set_airplane(&mut backend, true));
-        let guard = bus.state.lock().unwrap();
-        assert!(guard.airplane, "the property write landed");
-        assert_eq!(guard.sets, vec![true]);
-        drop(guard);
-        assert!(ControlBackend::set_airplane(&mut backend, false));
-        let guard = bus.state.lock().unwrap();
-        assert!(!guard.airplane);
-        drop(guard);
-        // The fallback tools were never selected.
-        assert!(backend.tool.is_none());
-    }
-
-    #[test]
-    fn a_negative_probe_is_a_valid_answer_without_fallback() {
-        // No GNOME owner on the bus: the native probe answers false
-        // (the command path would too — but here the native negative
-        // Is proven by the mock's absence).
-        let (address, mut daemon, _dir) = MockGnomeBus::start_plain();
-        let mut backend = SystemBackend {
-            command_timeout_s: 5.0,
-            gdbus: Vec::new(),
-            busctl: Vec::new(),
-            rfkill_device: std::path::PathBuf::from("/dev/null"),
-            sysfs_dir: std::path::PathBuf::from("/tmp"),
-            gnome_service: "org.gnome.SettingsDaemon.Rfkill".into(),
-            gnome_path: "/org/gnome/SettingsDaemon/Rfkill".into(),
-            gnome_iface: "org.gnome.SettingsDaemon.Rfkill".into(),
-            gnome_airplane_property: "BluetoothAirplaneMode".into(),
-            gnome_properties_iface: "org.freedesktop.DBus.Properties".into(),
-            tool: None,
-            gnome_bus: GnomeBusState::NotTried,
-            session_bus_address: Some(address),
-        };
-        assert!(!ControlBackend::gnome_available(&mut backend));
-        // A failed probe means no write happens either.
-        assert!(!ControlBackend::set_airplane(&mut backend, true));
-        let _ = daemon.kill();
-        let _ = daemon.wait();
-    }
-
-    #[test]
-    fn a_definite_write_failure_is_never_rerun_through_the_commands() {
-        let bus = MockGnomeBus::start(GnomeState {
-            set_error: Some("AccessDenied: polkit".into()),
-            ..Default::default()
-        });
-        let mut backend = gnome_backend(&bus, 5.0);
-        assert!(ControlBackend::gnome_available(&mut backend));
-        // AccessDenied on the write: false, and (the mock proves it)
-        // The write was attempted exactly once — no command rerun
-        // Could add a second attempt, since gdbus/busctl are absent
-        // Here anyway.
-        assert!(!ControlBackend::set_airplane(&mut backend, true));
-        let guard = bus.state.lock().unwrap();
-        assert_eq!(guard.sets.len(), 1, "exactly one dispatched write");
-    }
-
-    #[test]
-    fn an_uncertain_write_after_dispatch_is_returned_not_masked() {
-        let bus = MockGnomeBus::start(GnomeState {
-            set_delay_ms: 3000,
-            ..Default::default()
-        });
-        let mut backend = gnome_backend(&bus, 0.3);
-        assert!(ControlBackend::gnome_available(&mut backend));
-        let t0 = Instant::now();
-        assert!(!ControlBackend::set_airplane(&mut backend, true));
-        assert!(t0.elapsed() < Duration::from_secs(3), "bounded");
-        let guard = bus.state.lock().unwrap();
-        assert_eq!(guard.sets.len(), 1, "dispatched once — never duplicated");
-    }
-
-    #[test]
-    fn an_unreachable_session_bus_falls_back_to_the_command_tools() {
-        // A dead address: the connect fails -> the gdbus/busctl loop
-        // (absent in this sandbox) -> false, preserving the
-        // Legacy outcome shape.
-        let mut backend = SystemBackend {
-            command_timeout_s: 0.5,
-            // Use deliberately nonexistent executables. An actual GNOME
-            // desktop has gdbus/busctl and a live session bus, so relying
-            // on those tools being absent makes this test host-dependent.
-            gdbus: vec!["/nonexistent/asha-test-gdbus".into()],
-            busctl: vec!["/nonexistent/asha-test-busctl".into()],
-            rfkill_device: std::path::PathBuf::from("/dev/null"),
-            sysfs_dir: std::path::PathBuf::from("/tmp"),
-            gnome_service: "org.gnome.SettingsDaemon.Rfkill".into(),
-            gnome_path: "/org/gnome/SettingsDaemon/Rfkill".into(),
-            gnome_iface: "org.gnome.SettingsDaemon.Rfkill".into(),
-            gnome_airplane_property: "BluetoothAirplaneMode".into(),
-            gnome_properties_iface: "org.freedesktop.DBus.Properties".into(),
-            tool: None,
-            gnome_bus: GnomeBusState::NotTried,
-            session_bus_address: Some("unix:path=/nonexistent/asha-session".into()),
-        };
-        assert!(!ControlBackend::gnome_available(&mut backend));
-        // The failed connect is terminal: no reconnect attempts.
-        assert!(matches!(backend.gnome_bus, GnomeBusState::Unavailable));
-        assert!(!ControlBackend::set_airplane(&mut backend, true));
-    }
-}
+mod gnome_native_tests;
+#[cfg(test)]
+mod pidfd_tests;
+#[cfg(test)]
+mod tests;

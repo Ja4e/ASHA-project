@@ -9,6 +9,7 @@
 use std::sync::{Arc, Mutex};
 
 use asha_core::events::Event;
+use asha_core::poison::PoisonPolicy;
 use asha_core::EventBus;
 
 use crate::services::GuiServices;
@@ -141,22 +142,22 @@ impl GuiModel {
     /// A refreshed readiness label is shown only while no request of
     /// this window is displayed.
     pub fn readiness_label_applies(&self) -> bool {
-        !self.state.lock().unwrap().gatt_has_request
+        !self.state.lock_recover().gatt_has_request
     }
 
     /// The request-status label starts out showing readiness again.
     pub fn reset_request_state(&self) {
-        self.state.lock().unwrap().gatt_has_request = false;
+        self.state.lock_recover().gatt_has_request = false;
     }
 
     pub fn current_request_seq(&self) -> i64 {
-        self.state.lock().unwrap().gatt_request_seq
+        self.state.lock_recover().gatt_request_seq
     }
 
     /// `_on_trigger_gatt`.
     pub fn trigger_gatt(&self, entry_text: &str) -> TriggerResult {
         let volume = entry_text.trim();
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock_recover();
         state.gatt_has_request = true;
         if volume.is_empty() {
             return TriggerResult {

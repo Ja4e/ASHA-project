@@ -73,6 +73,7 @@ dependencies = [
  "libc",
  "regex",
  "serde",
+ "serde_json",
  "tempfile",
  "tokio",
  "tracing",
@@ -128,6 +129,7 @@ name = "asha-hardware"
 version = "0.0.1"
 dependencies = [
  "asha-config",
+ "asha-core",
  "libc",
  "serde",
  "serde_json",
@@ -139,6 +141,7 @@ name = "asha-mock-bluez"
 version = "0.0.1"
 dependencies = [
  "asha-bluetooth",
+ "asha-core",
  "tempfile",
  "tokio",
  "zbus",

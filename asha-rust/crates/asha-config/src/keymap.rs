@@ -153,7 +153,10 @@ pub fn set_path(document: &mut Map<String, Value>, dotted: &str, value: Value) {
         if !node.get(*part).map(Value::is_object).unwrap_or(false) {
             node.insert(part.to_string(), Value::Object(Map::new()));
         }
-        node = node.get_mut(*part).unwrap().as_object_mut().unwrap();
+        let Some(next) = node.get_mut(*part).and_then(Value::as_object_mut) else {
+            return;
+        };
+        node = next;
     }
     node.insert(parts[parts.len() - 1].to_string(), value);
 }

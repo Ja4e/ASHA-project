@@ -35,6 +35,7 @@
 //! is the manager-side writer of the AudioControlPoint (the same
 //! contract the Python engine had).
 
+use asha_core::poison::PoisonPolicy;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -142,7 +143,7 @@ impl AshaControlEngine {
         if self.shutdown.load(Ordering::Relaxed) {
             return None;
         }
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_recover();
         if inner.observed == Some(observed) {
             // Coalesced: the same state never issues a duplicate
             // command.
@@ -164,7 +165,7 @@ impl AshaControlEngine {
     /// such loop ends cancelled); never touches the desired action or
     /// the observed state.
     pub fn on_device_connected(&self, device: ConnectedDevice) -> u64 {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_recover();
         let reappeared = inner.devices.insert(device.mac.clone(), device).is_none();
         drop(inner);
         // A new ASHA connection invalidates reattempts decided for the
@@ -175,12 +176,12 @@ impl AshaControlEngine {
     }
 
     pub fn on_device_disconnected(&self, mac: &str) -> u64 {
-        self.inner.lock().unwrap().devices.remove(mac);
+        self.inner.lock_recover().devices.remove(mac);
         self.bump_generation()
     }
 
     pub fn set_volume(&self, volume: i8) {
-        self.inner.lock().unwrap().last_outcomes.clear();
+        self.inner.lock_recover().last_outcomes.clear();
         // The volume itself rides the ACP start payload.
         let _ = volume;
     }
@@ -190,7 +191,7 @@ impl AshaControlEngine {
     /// dispatch is dropped entirely.
     fn dispatch(&self, action: Action, generation: u64) -> DispatchResult {
         let devices: Vec<ConnectedDevice> = {
-            let inner = self.inner.lock().unwrap();
+            let inner = self.inner.lock_recover();
             inner.devices.values().cloned().collect()
         };
         let mut outcomes = HashMap::new();
@@ -209,7 +210,7 @@ impl AshaControlEngine {
             let outcome = self.execute_for_device(&device, action, &policy, generation, uuid);
             outcomes.insert(device.mac, outcome);
         }
-        self.inner.lock().unwrap().last_outcomes = outcomes.clone();
+        self.inner.lock_recover().last_outcomes = outcomes.clone();
         DispatchResult {
             action,
             generation,
@@ -244,7 +245,7 @@ impl AshaControlEngine {
             move || {
                 self.shutdown.load(Ordering::Relaxed)
                     || self.generation.load(Ordering::Relaxed) != gen
-                    || !self.inner.lock().unwrap().devices.contains_key(&mac)
+                    || !self.inner.lock_recover().devices.contains_key(&mac)
             }
         };
         if stale_check() {
@@ -278,10 +279,10 @@ impl AshaControlEngine {
 
     /// The engine's view (tests/inspection).
     pub fn observed(&self) -> Option<ObservedState> {
-        self.inner.lock().unwrap().observed
+        self.inner.lock_recover().observed
     }
 
     pub fn connected_macs(&self) -> Vec<String> {
-        self.inner.lock().unwrap().devices.keys().cloned().collect()
+        self.inner.lock_recover().devices.keys().cloned().collect()
     }
 }

@@ -59,31 +59,35 @@ const LE_META_CONN_UPDATE: u8 = 0x03;
 /// LE PHY Update Complete.
 const LE_META_PHY_UPDATE: u8 = 0x0C;
 
-/// `struct l2cap_conninfo` (bluez l2cap.h, packed).
-#[repr(C, packed)]
+/// `struct l2cap_conninfo` (bluez l2cap.h): handle, class, trailing pad.
+#[repr(C)]
 struct L2capConnInfo {
     hci_handle: u16,
     dev_class: [u8; 3],
+    _padding: u8,
 }
 
-/// `struct hci_dev_req` (packed).
-#[repr(C, packed)]
+/// `struct hci_dev_req` (bluez hci.h): id, natural alignment pad, options.
+#[repr(C)]
 #[derive(Clone, Copy)]
 struct HciDevReq {
     dev_id: u16,
+    _padding: u16,
     dev_opt: u32,
 }
 
-/// `struct hci_dev_list_req { dev_num, dev_req[] }` (packed), sized for
-/// `HCI_MAX_DEV` entries.
-#[repr(C, packed)]
+/// `struct hci_dev_list_req { dev_num, dev_req[] }`, sized for
+/// `HCI_MAX_DEV` entries (the flexible array follows a 2-byte
+/// alignment pad so `dev_req` sits at offset 4, matching the C ABI).
+#[repr(C)]
 struct HciDevListReq {
     dev_num: u16,
+    _padding: u16,
     dev_req: [HciDevReq; HCI_MAX_DEV],
 }
 
-/// `struct hci_conn_info` (packed).
-#[repr(C, packed)]
+/// `struct hci_conn_info` (bluez hci.h; no padding in the C layout).
+#[repr(C)]
 #[derive(Clone, Copy)]
 struct HciConnInfo {
     handle: u16,
@@ -94,25 +98,28 @@ struct HciConnInfo {
     _link_mode: u32,
 }
 
-/// `struct hci_conn_list_req { dev_id, conn_num, conn_info[] }`
-/// (packed), sized for the C++'s MAX_CONN = 10.
-#[repr(C, packed)]
+/// `struct hci_conn_list_req { dev_id, conn_num, conn_info[] }`,
+/// sized for the C++'s MAX_CONN = 10.
+#[repr(C)]
 struct HciConnListReq {
     dev_id: u16,
     conn_num: u16,
     conn_info: [HciConnInfo; 10],
 }
 
-/// `struct hci_filter` (packed): type_mask, event_mask[2], opcode.
-#[repr(C, packed)]
+/// `struct hci_filter` (bluez hci.h): type_mask, event_mask[2],
+/// opcode, trailing alignment pad (16 bytes, the kernel's
+/// `hci_ufilter` size that `copy_safe_from_sockptr` requires).
+#[repr(C)]
 struct HciFilter {
     type_mask: u32,
     event_mask: [u32; 2],
     opcode: u16,
+    _padding: u16,
 }
 
-/// `struct sockaddr_hci` (packed): family, dev, channel.
-#[repr(C, packed)]
+/// `struct sockaddr_hci`: family, dev, channel (6 bytes, no padding).
+#[repr(C)]
 struct SockaddrHci {
     hci_family: u16,
     hci_dev: u16,
@@ -137,6 +144,7 @@ impl RawHci {
         let mut ci = L2capConnInfo {
             hci_handle: 0,
             dev_class: [0; 3],
+            _padding: 0,
         };
         let mut len = std::mem::size_of::<L2capConnInfo>() as libc::socklen_t;
         // SAFETY: ci/len are valid option out-params.
@@ -168,6 +176,10 @@ impl RawHci {
         if sock < 0 {
             return None;
         }
+        // SAFETY: the closure runs only with fds THIS function
+        // created and owns (the raw HCI socket, fd >= 0 checked);
+        // close is called at most once per fd on the error paths
+        // before the early return; no memory is passed.
         let close_sock = |fd: RawFd| unsafe { libc::close(fd) };
 
         // Find the adapter that owns an outgoing LE connection with
@@ -175,8 +187,10 @@ impl RawHci {
         // Code says 0x03, but gdb says 0x80").
         let mut dev_list = HciDevListReq {
             dev_num: HCI_MAX_DEV as u16,
+            _padding: 0,
             dev_req: [HciDevReq {
                 dev_id: 0,
+                _padding: 0,
                 dev_opt: 0,
             }; HCI_MAX_DEV],
         };
@@ -251,6 +265,7 @@ impl RawHci {
                 1 << ((EVT_LE_META_EVENT as u32 - 1) & 31),
             ],
             opcode: 0,
+            _padding: 0,
         };
         // SAFETY: filter is a valid HCI_FILTER option value.
         if unsafe {
@@ -567,6 +582,9 @@ pub fn read_system_config() -> Option<SystemConfig> {
     if sock < 0 {
         return None;
     }
+    // SAFETY: cleanup closes the fd this function opened and still
+    // owns (fd >= 0 checked above); it runs exactly once on every
+    // exit path that did not return the fd; no memory is passed.
     let cleanup = |fd: RawFd| unsafe { libc::close(fd) };
 
     let addr = SockaddrHci {
@@ -870,14 +888,24 @@ mod tests {
     }
 
     #[test]
-    fn packed_struct_sizes() {
-        assert_eq!(std::mem::size_of::<L2capConnInfo>(), 5);
-        assert_eq!(std::mem::size_of::<HciDevReq>(), 6);
+    fn kernel_abi_struct_sizes_and_offsets() {
+        // BlueZ/kernel UAPI (bluetooth/{l2cap,hci}.h), natural C
+        // alignment: bdaddr_t is packed, the surrounding structs are
+        // not.
+        assert_eq!(std::mem::size_of::<L2capConnInfo>(), 6);
+        assert_eq!(std::mem::offset_of!(L2capConnInfo, dev_class), 2);
+        assert_eq!(std::mem::size_of::<HciDevReq>(), 8);
+        assert_eq!(std::mem::offset_of!(HciDevReq, dev_opt), 4);
+        assert_eq!(std::mem::size_of::<HciDevListReq>(), 4 + HCI_MAX_DEV * 8);
+        assert_eq!(std::mem::offset_of!(HciDevListReq, dev_req), 4);
         assert_eq!(std::mem::size_of::<HciConnInfo>(), 16);
+        assert_eq!(std::mem::offset_of!(HciConnInfo, _link_mode), 12);
         assert_eq!(std::mem::size_of::<HciConnListReq>(), 4 + 10 * 16);
-        // Type_mask(4) + event_mask[2](8) + opcode(2), packed — the
-        // Kernel's hci_sock.c HCI_FILTER check expects exactly this.
-        assert_eq!(std::mem::size_of::<HciFilter>(), 14);
+        assert_eq!(std::mem::offset_of!(HciConnListReq, conn_info), 4);
+        // Type_mask(4) + event_mask[2](8) + opcode(2) + trailing
+        // padding(2) = sizeof(struct hci_ufilter) the kernel copies.
+        assert_eq!(std::mem::size_of::<HciFilter>(), 16);
+        assert_eq!(std::mem::offset_of!(HciFilter, opcode), 12);
         assert_eq!(std::mem::size_of::<SockaddrHci>(), 6);
     }
 

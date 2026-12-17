@@ -16,11 +16,16 @@ use std::sync::{Arc, Mutex};
 
 use asha_audio::combiner::{Combiner, PactlProtocol, SubprocessRunner};
 use asha_audio::device_registry::{ResolutionChange, ResolvedTarget, TargetSelector};
-use asha_audio::pulse_subscribe::{EventSourceFactory, PulseEventSource, PulseSubscriber};
+use asha_audio::pulse_subscribe::{
+    EventSourceFactory, PulseEvent, PulseEventSource, PulseSubscriber,
+};
 use asha_audio::routing::{
     select_backend, BackendMode, FallbackPolicy, PactlBackend, RoutingBackend, RoutingMode,
     SelectionNote,
 };
+// [T1] PoisonPolicy brings lock_recover() into scope for the
+// native-backend paths.
+use asha_core::poison::PoisonPolicy;
 
 /// The resolved session wiring (constructed once, at bootstrap).
 pub struct RoutingWiring {
@@ -48,6 +53,28 @@ pub struct RoutingWiring {
     /// (`native-only`/`fail` policy): audio routing stays disabled for
     /// The session — never retried in a loop.
     pub disabled: bool,
+}
+
+/// Build one legacy-backend factory closure over the shared branch
+/// table and configured channel maps. Used for the selected legacy
+/// backend and for the defensive degradation path when a native
+/// backend violates the shared-handle/event-source contract.
+fn legacy_backend_factory(
+    cmd: String,
+    protocol: PactlProtocol,
+    map_left: String,
+    map_right: String,
+    branch_table: Arc<Mutex<asha_audio::routing::LegacyBranchTable>>,
+) -> Box<dyn Fn() -> Box<dyn RoutingBackend> + Send + Sync> {
+    Box::new(move || {
+        Box::new(PactlBackend::with_branches(
+            SubprocessRunner::new(cmd.clone()),
+            protocol.clone(),
+            &map_left,
+            &map_right,
+            Arc::clone(&branch_table),
+        )) as Box<dyn RoutingBackend>
+    })
 }
 
 impl RoutingWiring {
@@ -156,8 +183,24 @@ impl RoutingWiring {
             Arc::new(Mutex::new(None));
         #[cfg(feature = "pipewire")]
         let attempt_native = || {
-            asha_audio::pw::NativeBackend::connect().map(|backend| {
-                *native_stash.lock().unwrap() = Some(backend.clone());
+            // r17 (AUDIO.PIPEWIRE_CALL_TIMEOUT_S, r16: 30 s): the
+            // per-call answer deadline; 0 = unbounded.
+            let call_timeout_s = resolver
+                .get(
+                    "AUDIO.PIPEWIRE_CALL_TIMEOUT_S",
+                    asha_config::TypeHint::Float,
+                    None,
+                    None,
+                    None,
+                )
+                .as_f64()
+                .unwrap_or(30.0)
+                .max(0.0);
+            asha_audio::pw::NativeBackend::connect_with_call_timeout(
+                std::time::Duration::from_secs_f64(call_timeout_s),
+            )
+            .map(|backend| {
+                *native_stash.lock_recover() = Some(backend.clone());
                 Box::new(backend) as Box<dyn RoutingBackend>
             })
         };
@@ -170,21 +213,6 @@ impl RoutingWiring {
         };
 
         type Factory = Box<dyn Fn() -> Box<dyn RoutingBackend> + Send + Sync>;
-        let legacy_factory = {
-            let cmd = pactl_cmd.clone();
-            let protocol = protocol.clone();
-            let map_left = channel_map_left;
-            let map_right = channel_map_right;
-            Box::new(move || {
-                Box::new(PactlBackend::with_branches(
-                    SubprocessRunner::new(cmd.clone()),
-                    protocol.clone(),
-                    &map_left,
-                    &map_right,
-                    Arc::clone(&branch_table),
-                )) as Box<dyn RoutingBackend>
-            }) as Factory
-        };
         // One intermediate struct (NOT a tuple): the pipewire-gated
         // native_handle field shifts no positions when the feature is
         // off.
@@ -196,46 +224,70 @@ impl RoutingWiring {
             native_handle: Option<asha_audio::pw::NativeBackend>,
             disabled: bool,
         }
-        let chosen = match select_backend(mode, policy, make_legacy, attempt_native) {
-            Ok((backend, note)) => {
+        let chosen = match select_backend(mode, policy, make_legacy, attempt_native).and_then(
+            |(backend, note)| -> Result<Chosen, String> {
                 if note.chosen == "legacy-pactl" {
-                    Chosen {
+                    Ok(Chosen {
                         note,
-                        make_backend: legacy_factory,
+                        make_backend: legacy_backend_factory(
+                            pactl_cmd.clone(),
+                            protocol.clone(),
+                            channel_map_left.clone(),
+                            channel_map_right.clone(),
+                            Arc::clone(&branch_table),
+                        ),
                         native_events: false,
                         #[cfg(feature = "pipewire")]
                         native_handle: None,
                         disabled: false,
-                    }
+                    })
                 } else {
                     // The native backend: one context, shared by
                     // every per-side instance the factory hands out.
                     let handle = backend
                         .shared_handle()
-                        .expect("the native backend provides shared handles");
+                        .ok_or_else(|| "the native backend provided no shared handle".to_owned())?;
                     // The concrete clone stashed by the attempt
                     // closure above (None only when the feature is
                     // off — this arm exists only when it is on).
                     #[cfg(feature = "pipewire")]
-                    let native_handle = native_stash.lock().unwrap().take();
+                    let native_handle = native_stash.lock_recover().take();
                     let shared = Arc::new(Mutex::new(handle));
+                    let fallback_cmd = pactl_cmd.clone();
+                    let fallback_protocol = protocol.clone();
+                    let fallback_map_left = channel_map_left.clone();
+                    let fallback_map_right = channel_map_right.clone();
+                    let fallback_table = Arc::clone(&branch_table);
                     let make = Box::new(move || {
-                        shared
-                            .lock()
-                            .unwrap()
-                            .shared_handle()
-                            .expect("the native backend provides shared handles")
+                        if let Some(handle) = shared.lock_recover().shared_handle() {
+                            handle
+                        } else {
+                            tracing::error!(
+                                "[WIRING] native backend could not provide a shared handle; \
+                                 using a legacy pactl backend for this instance"
+                            );
+                            let legacy = legacy_backend_factory(
+                                fallback_cmd.clone(),
+                                fallback_protocol.clone(),
+                                fallback_map_left.clone(),
+                                fallback_map_right.clone(),
+                                Arc::clone(&fallback_table),
+                            );
+                            legacy()
+                        }
                     }) as Factory;
-                    Chosen {
+                    Ok(Chosen {
                         note,
                         make_backend: make,
                         native_events: true,
                         #[cfg(feature = "pipewire")]
                         native_handle,
                         disabled: false,
-                    }
+                    })
                 }
-            }
+            },
+        ) {
+            Ok(chosen) => chosen,
             Err(reason) => {
                 logger.error(&format!("Audio routing backend refused: {reason}"));
                 logger.error(
@@ -247,7 +299,13 @@ impl RoutingWiring {
                         fell_back_from: Some("native-pipewire"),
                         reason: Some(reason),
                     },
-                    make_backend: legacy_factory,
+                    make_backend: legacy_backend_factory(
+                        pactl_cmd.clone(),
+                        protocol.clone(),
+                        channel_map_left.clone(),
+                        channel_map_right.clone(),
+                        Arc::clone(&branch_table),
+                    ),
                     native_events: false,
                     #[cfg(feature = "pipewire")]
                     native_handle: None,
@@ -306,11 +364,33 @@ pub struct BackendEvents {
     pub make_backend: Arc<dyn Fn() -> Box<dyn RoutingBackend> + Send + Sync>,
 }
 
+/// The no-event source used only when a backend fails to hand out an
+/// event source: the combiner then falls back to its slow safety
+/// re-verification instead of panicking.
+struct NoEvents;
+
+impl PulseEventSource for NoEvents {
+    fn recv_timeout(&self, bound: std::time::Duration) -> Option<PulseEvent> {
+        std::thread::sleep(bound);
+        None
+    }
+    fn try_recv(&self) -> Option<PulseEvent> {
+        None
+    }
+}
+
 impl EventSourceFactory for BackendEvents {
     fn source(&self) -> Box<dyn PulseEventSource> {
-        (self.make_backend)()
-            .event_source()
-            .expect("the native backend provides event sources")
+        match (self.make_backend)().event_source() {
+            Some(source) => source,
+            None => {
+                tracing::error!(
+                    "[WIRING] native backend provided no event source; \
+                     falling back to the slow re-verify path"
+                );
+                Box::new(NoEvents)
+            }
+        }
     }
 }
 

@@ -74,12 +74,32 @@ pub struct KnownAid {
     pub last_mac: String,
 }
 
+/// One historical transport address of a verified aid. The known-aid
+/// key remains the GATT-verified `(hi_sync_id, side)` identity; the
+/// address history exists ONLY so a saved canonical config entry that
+/// still names the aid's previous (rotated) MAC remains recognisable
+/// across restarts. It is a compatibility hint, never an identity
+/// proof: the identity key is still the GATT-verified pair.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnownAidMacHistory {
+    pub mac: String,
+    pub hi_sync_id: u64,
+    pub side: Side,
+}
+
+/// How many old addresses are retained per verified identity.
+const MAC_HISTORY_PER_AID: usize = 8;
+
 /// The serialized file: a versioned object so a future format change
 /// can migrate rather than discard.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct KnownAidsFile {
     version: u32,
     aids: Vec<KnownAid>,
+    /// Additive, optional transport-address history (serde default
+    /// keeps older files readable; omitted when empty).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    mac_history: Vec<KnownAidMacHistory>,
 }
 
 impl Default for KnownAidsFile {
@@ -87,6 +107,7 @@ impl Default for KnownAidsFile {
         Self {
             version: 1,
             aids: Vec::new(),
+            mac_history: Vec::new(),
         }
     }
 }
@@ -114,7 +135,13 @@ impl std::fmt::Display for KnownAidsError {
 /// without the caller holding state across threads.
 pub struct KnownAidsStore {
     path: PathBuf,
-    inner: Mutex<Vec<KnownAid>>,
+    inner: Mutex<StoreData>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct StoreData {
+    aids: Vec<KnownAid>,
+    mac_history: Vec<KnownAidMacHistory>,
 }
 
 impl KnownAidsStore {
@@ -124,15 +151,15 @@ impl KnownAidsStore {
     /// `remember` — which rewrites a clean file).
     pub fn open(path: impl AsRef<Path>) -> Result<Self, KnownAidsError> {
         let path = path.as_ref().to_path_buf();
-        let aids = Self::read_file(&path)?;
+        let data = Self::read_file(&path)?;
         tracing::debug!(
             "known-aids: {} hearing aid(s) loaded from {}",
-            aids.len(),
+            data.aids.len(),
             path.display()
         );
         Ok(Self {
             path,
-            inner: Mutex::new(aids),
+            inner: Mutex::new(data),
         })
     }
 
@@ -140,21 +167,21 @@ impl KnownAidsStore {
     pub fn in_memory() -> Self {
         Self {
             path: PathBuf::from("/nonexistent/known_hearing_aids.json"),
-            inner: Mutex::new(Vec::new()),
+            inner: Mutex::new(StoreData::default()),
         }
     }
 
     /// Read and validate the file: a missing file is empty; a
     /// malformed file is empty (the caller logs the reason). Duplicate
     /// keys are collapsed (first wins), over-long lists truncated.
-    fn read_file(path: &Path) -> Result<Vec<KnownAid>, KnownAidsError> {
+    fn read_file(path: &Path) -> Result<StoreData, KnownAidsError> {
         let raw = match fs::read_to_string(path) {
             Ok(s) => s,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(StoreData::default()),
             Err(e) => return Err(KnownAidsError::Io(e)),
         };
         if raw.trim().is_empty() {
-            return Ok(Vec::new());
+            return Ok(StoreData::default());
         }
         let parsed: KnownAidsFile = match serde_json::from_str(&raw) {
             Ok(p) => p,
@@ -167,7 +194,7 @@ impl KnownAidsStore {
                     "known-aids: {} is malformed ({e}); continuing with no known aids",
                     path.display()
                 );
-                return Ok(Vec::new());
+                return Ok(StoreData::default());
             }
         };
         let mut out: Vec<KnownAid> = Vec::new();
@@ -184,7 +211,49 @@ impl KnownAidsStore {
                 break;
             }
         }
-        Ok(out)
+        let mut history: Vec<KnownAidMacHistory> = Vec::new();
+        for entry in parsed.mac_history {
+            let mac = entry.mac.trim().to_ascii_lowercase();
+            if mac.is_empty()
+                || !out
+                    .iter()
+                    .any(|a| a.hi_sync_id == entry.hi_sync_id && a.side == entry.side)
+                || history.iter().any(|h| {
+                    h.mac == mac && h.hi_sync_id == entry.hi_sync_id && h.side == entry.side
+                })
+            {
+                continue;
+            }
+            history.push(KnownAidMacHistory {
+                mac,
+                hi_sync_id: entry.hi_sync_id,
+                side: entry.side,
+            });
+        }
+        // Bound per-identity history exactly like the write path.
+        let mut per_key: std::collections::HashMap<(u64, Side), Vec<usize>> =
+            std::collections::HashMap::new();
+        for (idx, h) in history.iter().enumerate() {
+            per_key.entry((h.hi_sync_id, h.side)).or_default().push(idx);
+        }
+        let mut drop_indices = std::collections::HashSet::new();
+        for indices in per_key.values() {
+            if indices.len() > MAC_HISTORY_PER_AID {
+                let excess = indices.len() - MAC_HISTORY_PER_AID;
+                for idx in &indices[..excess] {
+                    drop_indices.insert(*idx);
+                }
+            }
+        }
+        let history: Vec<KnownAidMacHistory> = history
+            .into_iter()
+            .enumerate()
+            .filter_map(|(idx, h)| (!drop_indices.contains(&idx)).then_some(h))
+            .collect();
+        Ok(StoreData {
+            aids: out,
+            mac_history: history,
+        })
     }
 
     /// The store's file path (diagnostics).
@@ -194,16 +263,52 @@ impl KnownAidsStore {
 
     /// All known aids, ordered oldest first (insertion order).
     pub fn all(&self) -> Vec<KnownAid> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .aids
+            .clone()
     }
 
     /// Look up a known aid by the GATT-verified identity.
     pub fn find(&self, hi_sync_id: u64, side: Side) -> Option<KnownAid> {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner
+            .aids
             .iter()
             .find(|k| k.hi_sync_id == hi_sync_id && k.side == side)
             .cloned()
+    }
+
+    /// Previous (rotated-away) transport addresses recorded for a
+    /// verified identity. A hint for matching persisted canonical MAC
+    /// selections across restarts; never an identity proof.
+    pub fn mac_history_for(&self, hi_sync_id: u64, side: Side) -> Vec<String> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner
+            .mac_history
+            .iter()
+            .filter(|h| h.hi_sync_id == hi_sync_id && h.side == side)
+            .map(|h| h.mac.clone())
+            .collect()
+    }
+
+    /// All known transport addresses for one identity (current
+    /// last-seen address plus historical rotated-away addresses).
+    pub fn macs_for_identity(&self, hi_sync_id: u64, side: Side) -> Vec<String> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out: Vec<String> = inner
+            .aids
+            .iter()
+            .find(|k| k.hi_sync_id == hi_sync_id && k.side == side)
+            .map(|a| vec![a.last_mac.clone()])
+            .unwrap_or_default();
+        for h in &inner.mac_history {
+            if h.hi_sync_id == hi_sync_id && h.side == side && !out.contains(&h.mac) {
+                out.push(h.mac.clone());
+            }
+        }
+        out
     }
 
     /// Look up a known aid by the 4-byte advertisement identifier and
@@ -216,6 +321,7 @@ impl KnownAidsStore {
         let prefix = u32::from_le_bytes(advert_id) as u64;
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner
+            .aids
             .iter()
             .find(|k| k.side == side && (k.hi_sync_id & 0xFFFF_FFFF) == prefix)
             .cloned()
@@ -226,7 +332,14 @@ impl KnownAidsStore {
     pub fn mac_is_known(&self, mac: &str) -> bool {
         let key = mac.trim().to_ascii_lowercase();
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        inner.iter().any(|k| k.last_mac.to_ascii_lowercase() == key)
+        inner
+            .aids
+            .iter()
+            .any(|k| k.last_mac.to_ascii_lowercase() == key)
+            || inner
+                .mac_history
+                .iter()
+                .any(|h| h.mac.eq_ignore_ascii_case(&key))
     }
 
     /// Remember a verified aid: called ONLY with a GATT-verified
@@ -241,30 +354,77 @@ impl KnownAidsStore {
     /// write failed — the failure is logged, never propagated as
     /// fatal).
     pub fn remember(&self, identity: &AshaIdentity) -> bool {
-        let updated = {
-            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let existing = inner
-                .iter()
-                .position(|k| k.hi_sync_id == identity.hi_sync_id && k.side == identity.side);
-            let record = KnownAid {
-                hi_sync_id: identity.hi_sync_id,
-                side: identity.side,
-                binaural: identity.binaural,
-                codecs: identity.codecs,
-                last_mac: identity.mac.trim().to_ascii_lowercase(),
-            };
-            match existing {
-                Some(i) => inner[i] = record,
-                None => {
-                    if inner.len() >= KNOWN_AIDS_MAX {
-                        inner.remove(0);
-                    }
-                    inner.push(record);
-                }
-            }
-            inner.clone()
+        // Hold the store lock across the file rewrite so concurrent
+        // verified-identity writers serialize: the file always reflects
+        // the latest in-memory record (no reordered writes).
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut data = inner;
+        let new_mac = identity.mac.trim().to_ascii_lowercase();
+        let existing = data
+            .aids
+            .iter()
+            .position(|k| k.hi_sync_id == identity.hi_sync_id && k.side == identity.side);
+        let record = KnownAid {
+            hi_sync_id: identity.hi_sync_id,
+            side: identity.side,
+            binaural: identity.binaural,
+            codecs: identity.codecs,
+            last_mac: new_mac.clone(),
         };
-        self.write_file(&updated)
+        match existing {
+            Some(i) => {
+                let old_mac = data.aids[i].last_mac.clone();
+                if !old_mac.is_empty() && !old_mac.eq_ignore_ascii_case(&new_mac) {
+                    if !data.mac_history.iter().any(|h| {
+                        h.mac.eq_ignore_ascii_case(&old_mac)
+                            && h.hi_sync_id == identity.hi_sync_id
+                            && h.side == identity.side
+                    }) {
+                        data.mac_history.push(KnownAidMacHistory {
+                            mac: old_mac.to_ascii_lowercase(),
+                            hi_sync_id: identity.hi_sync_id,
+                            side: identity.side,
+                        });
+                    }
+                    // Bound per-identity history (oldest evicted).
+                    let mut keep = Vec::with_capacity(data.mac_history.len());
+                    let mut per_key: std::collections::HashMap<(u64, Side), Vec<usize>> =
+                        std::collections::HashMap::new();
+                    for (idx, h) in data.mac_history.iter().enumerate() {
+                        per_key.entry((h.hi_sync_id, h.side)).or_default().push(idx);
+                    }
+                    let mut drop = std::collections::HashSet::new();
+                    for indices in per_key.values() {
+                        if indices.len() > MAC_HISTORY_PER_AID {
+                            let excess = indices.len() - MAC_HISTORY_PER_AID;
+                            for idx in &indices[..excess] {
+                                drop.insert(*idx);
+                            }
+                        }
+                    }
+                    for (idx, h) in data.mac_history.iter().enumerate() {
+                        if !drop.contains(&idx) {
+                            keep.push(h.clone());
+                        }
+                    }
+                    data.mac_history = keep;
+                }
+                data.aids[i] = record;
+            }
+            None => {
+                if data.aids.len() >= KNOWN_AIDS_MAX {
+                    let evicted = data.aids.remove(0);
+                    data.mac_history.retain(|h| {
+                        !(h.hi_sync_id == evicted.hi_sync_id && h.side == evicted.side)
+                    });
+                }
+                data.aids.push(record);
+            }
+        }
+        let aids = data.aids.clone();
+        let history = data.mac_history.clone();
+        drop(data);
+        self.write_file(&aids, &history)
     }
 
     /// The atomic rewrite: temp file beside the target, fsync, rename
@@ -272,10 +432,11 @@ impl KnownAidsStore {
     /// [`crate::persistence`]; simplified — no advisory lock, because
     /// the only writer is the single `DeviceReady` worker thread and
     /// the store is process-local by construction).
-    fn write_file(&self, aids: &[KnownAid]) -> bool {
+    fn write_file(&self, aids: &[KnownAid], mac_history: &[KnownAidMacHistory]) -> bool {
         let file = KnownAidsFile {
             version: 1,
             aids: aids.to_vec(),
+            mac_history: mac_history.to_vec(),
         };
         match serde_json::to_string_pretty(&file) {
             Ok(text) => {
@@ -347,22 +508,17 @@ mod tests {
         }
     }
 
-    fn tmpdir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "asha_known_aids_{tag}_{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        dir
+    fn tmpdir(tag: &str) -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .prefix(&format!("asha_known_aids_{tag}_"))
+            .tempdir()
+            .unwrap()
     }
 
     #[test]
     fn a_verified_identity_is_remembered_across_reopen() {
         let dir = tmpdir("persist");
-        let path = dir.join(KNOWN_AIDS_FILE);
+        let path = dir.path().join(KNOWN_AIDS_FILE);
         {
             let store = KnownAidsStore::open(&path).unwrap();
             assert!(store.remember(&identity(
@@ -432,7 +588,7 @@ mod tests {
     #[test]
     fn a_malformed_file_degrades_to_empty_not_fatal() {
         let dir = tmpdir("malformed");
-        let path = dir.join(KNOWN_AIDS_FILE);
+        let path = dir.path().join(KNOWN_AIDS_FILE);
         fs::write(&path, "{\"version\": 1, \"aids\": [not json").unwrap();
         let store = KnownAidsStore::open(&path);
         assert!(store.is_ok(), "a malformed file never fails open()");
@@ -443,14 +599,14 @@ mod tests {
         assert!(KnownAidsStore::open(&path).is_ok());
 
         // A missing file is an empty store, not an error.
-        let missing = dir.join("does_not_exist.json");
+        let missing = dir.path().join("does_not_exist.json");
         assert!(KnownAidsStore::open(&missing).unwrap().all().is_empty());
     }
 
     #[test]
     fn duplicate_keys_in_a_hand_edited_file_collapse_on_load() {
         let dir = tmpdir("duplicates");
-        let path = dir.join(KNOWN_AIDS_FILE);
+        let path = dir.path().join(KNOWN_AIDS_FILE);
         let text = r#"{
             "version": 1,
             "aids": [
@@ -495,7 +651,7 @@ mod tests {
     #[test]
     fn the_written_file_is_valid_json_with_the_version() {
         let dir = tmpdir("format");
-        let path = dir.join(KNOWN_AIDS_FILE);
+        let path = dir.path().join(KNOWN_AIDS_FILE);
         let store = KnownAidsStore::open(&path).unwrap();
         store.remember(&identity("AA:BB:CC:DD:EE:01", 9, Side::Right, true));
         let raw = fs::read_to_string(&path).unwrap();
@@ -508,5 +664,34 @@ mod tests {
         assert!(
             !raw.contains("ltk") && !raw.contains("irk") && !raw.to_lowercase().contains("key")
         );
+    }
+
+    #[test]
+    fn rotation_history_survives_reopen_and_matches_old_addresses() {
+        let dir = tmpdir("history");
+        let path = dir.path().join(KNOWN_AIDS_FILE);
+        let hi = 0x1122334455667788u64;
+        {
+            let store = KnownAidsStore::open(&path).unwrap();
+            store.remember(&identity("AA:00:00:00:00:01", hi, Side::Left, true));
+            store.remember(&identity("BB:00:00:00:00:02", hi, Side::Left, true));
+        }
+        let store = KnownAidsStore::open(&path).unwrap();
+        let aid = store.find(hi, Side::Left).unwrap();
+        assert_eq!(aid.last_mac, "bb:00:00:00:00:02");
+        assert_eq!(
+            store.mac_history_for(hi, Side::Left),
+            vec!["aa:00:00:00:00:01".to_owned()]
+        );
+        assert!(store.mac_is_known("AA:00:00:00:00:01"));
+        assert_eq!(
+            store.macs_for_identity(hi, Side::Left),
+            vec![
+                "bb:00:00:00:00:02".to_owned(),
+                "aa:00:00:00:00:01".to_owned()
+            ]
+        );
+        // A different identity's history is independent.
+        assert!(!store.mac_is_known("cc:00:00:00:00:03"));
     }
 }

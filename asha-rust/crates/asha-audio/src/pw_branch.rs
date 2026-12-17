@@ -110,8 +110,11 @@ pub struct SpscRing {
     pub starved: AtomicU64,
 }
 
-// The ring is shared between the two PW data threads; access is
-// mediated by the head/tail atomics (SPSC discipline).
+// SAFETY: the ring owns a fixed-address buffer for its whole lifetime
+// and exposes access only through the synchronized head/tail protocol.
+// Its methods require the SPSC contract (`unsafe push`/`pop`): one
+// producer and one consumer at a time, typically the two PipeWire
+// stream data threads sharing this ring through `Arc<BranchShared>`.
 unsafe impl Send for SpscRing {}
 unsafe impl Sync for SpscRing {}
 
@@ -119,9 +122,9 @@ impl SpscRing {
     /// A ring holding `RING_FRAMES` stereo frames.
     pub fn new() -> Self {
         let cap = RING_FRAMES * FRAME_BYTES;
-        let mut v: Vec<u8> = vec![0u8; cap];
-        let data = v.as_mut_ptr();
-        std::mem::forget(v); // storage owned by the ring, never moved
+        // A boxed slice fixes the allocation's length (and thus its
+        // deallocation layout) at exactly `cap` bytes.
+        let data = Box::into_raw(vec![0u8; cap].into_boxed_slice()) as *mut u8;
         SpscRing {
             data,
             cap,
@@ -135,7 +138,14 @@ impl SpscRing {
 
     /// Producer side: push one whole slice. Returns the bytes pushed
     /// (0 when it did not fit — the slice is then counted dropped).
-    pub fn push(&self, bytes: &[u8]) -> usize {
+    ///
+    /// # Safety
+    ///
+    /// At most one call to `push` may be active at a time across all
+    /// threads (single producer). It may overlap with a single `pop`
+    /// on another thread; concurrent `push` calls would race on the
+    /// producer index and buffer contents.
+    pub unsafe fn push(&self, bytes: &[u8]) -> usize {
         let n = bytes.len();
         if n == 0 {
             return 0;
@@ -150,9 +160,17 @@ impl SpscRing {
         let used = tail.wrapping_sub(head);
         let free = self.cap - used;
         if n > free {
+            // SAFETY: the single-producer half: tail (and cap/mask,
+            // power-of-two) are owned by THIS thread only (the SPSC
+            // contract); head was just loaded, the free-space check
+            // above bounds both copies within the `data` allocation
+            // (cap elements, NonNull, valid for the ring lifetime); the
+            // wrap-around splits the copy; the consumer reads only
+            // after the tail store publishes the bytes.
             self.dropped.fetch_add(n as u64, Ordering::Relaxed);
             return 0;
         }
+        // SAFETY: see the detailed invariants above; this block holds.
         unsafe {
             let start = tail & self.mask;
             let first = (self.cap - start).min(n);
@@ -168,14 +186,28 @@ impl SpscRing {
     /// Consumer side: pop up to `out.len()` bytes. The unfilled tail
     /// of `out` is zeroed (silence) and counted starved. Returns the
     /// bytes popped.
-    pub fn pop(&self, out: &mut [u8]) -> usize {
+    ///
+    /// # Safety
+    ///
+    /// At most one call to `pop` may be active at a time across all
+    /// threads (single consumer). It may overlap with a single `push`
+    /// on another thread; concurrent `pop` calls would race on the
+    /// consumer index and buffer contents.
+    pub unsafe fn pop(&self, out: &mut [u8]) -> usize {
         let n = out.len();
         if n == 0 {
             return 0;
         }
         let head = self.head.load(Ordering::Relaxed);
         let tail = self.tail.load(Ordering::Acquire);
+        // SAFETY: the single-consumer half: head is owned by THIS
+        // thread (SPSC); tail's Acquire load pairs with the
+        // producer's release store, so bytes in [head, tail) are
+        // initialized and visible; both copies are bounded by
+        // cap/mask within the live `data` allocation; `out` is a
+        // live writable slice of at least `avail` bytes.
         let avail = tail.wrapping_sub(head).min(n);
+        // SAFETY: see the detailed invariants above; this block holds.
         unsafe {
             if avail > 0 {
                 let start = head & self.mask;
@@ -208,8 +240,14 @@ impl Default for SpscRing {
 
 impl Drop for SpscRing {
     fn drop(&mut self) {
+        // SAFETY: `data` came from Box::into_raw on a boxed slice of
+        // exactly `cap` bytes; &mut self guarantees no producer or
+        // consumer references remain, and reconstructing the Box free
+        // that same allocation exactly once.
         unsafe {
-            drop(Vec::from_raw_parts(self.data, self.cap, self.cap));
+            drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
+                self.data, self.cap,
+            )));
         }
     }
 }
@@ -350,8 +388,11 @@ impl Branch {
             .process(capture_process)
             .register()
             .map_err(|e| format!("capture listener registration failed: {e}"))?;
-        let bytes = enum_format_bytes();
-        let mut params = [Pod::from_bytes(&bytes).expect("valid EnumFormat pod")];
+        let bytes = enum_format_bytes()?;
+        let Some(pod) = Pod::from_bytes(&bytes) else {
+            return Err("the branch EnumFormat pod failed validation".to_owned());
+        };
+        let mut params = [pod];
         capture
             .connect(
                 Direction::Input,
@@ -385,8 +426,11 @@ impl Branch {
             .process(playback_process)
             .register()
             .map_err(|e| format!("playback listener registration failed: {e}"))?;
-        let bytes = enum_format_bytes();
-        let mut params = [Pod::from_bytes(&bytes).expect("valid EnumFormat pod")];
+        let bytes = enum_format_bytes()?;
+        let Some(pod) = Pod::from_bytes(&bytes) else {
+            return Err("the branch EnumFormat pod failed validation".to_owned());
+        };
+        let mut params = [pod];
         playback
             .connect(
                 Direction::Output,
@@ -488,7 +532,13 @@ fn capture_process(stream: &Stream, user: &mut BranchUserData) {
                 let mode = user.shared.channel();
                 match mode {
                     ChannelMode::Both => {
-                        user.shared.ring.push(&bytes[..frames * FRAME_BYTES]);
+                        // SAFETY: PipeWire serializes this capture
+                        // stream's process callbacks on one data thread
+                        // — the sole producer. The playback callback is
+                        // the sole consumer.
+                        unsafe {
+                            user.shared.ring.push(&bytes[..frames * FRAME_BYTES]);
+                        }
                     }
                     ChannelMode::LeftOnly | ChannelMode::RightOnly => {
                         // Stage the duplicated channel in bulk (no
@@ -500,13 +550,21 @@ fn capture_process(stream: &Stream, user: &mut BranchUserData) {
                             staged += 1;
                             if staged == staging.len() {
                                 let flat: Vec<u8> = staging.concat();
-                                user.shared.ring.push(&flat);
+                                // SAFETY: see the capture producer
+                                // contract above.
+                                unsafe {
+                                    user.shared.ring.push(&flat);
+                                }
                                 staged = 0;
                             }
                         }
                         if staged > 0 {
                             let flat: Vec<u8> = staging[..staged].concat();
-                            user.shared.ring.push(&flat);
+                            // SAFETY: see the capture producer contract
+                            // above.
+                            unsafe {
+                                user.shared.ring.push(&flat);
+                            }
                         }
                     }
                 }
@@ -535,7 +593,10 @@ fn playback_process(stream: &Stream, user: &mut BranchUserData) {
                 continue;
             }
             let bytes = &mut region[..cap_frames * FRAME_BYTES];
-            let got = user.shared.ring.pop(bytes) / FRAME_BYTES;
+            // SAFETY: PipeWire serializes this playback stream's
+            // process callbacks on one data thread — the sole
+            // consumer. The capture callback is the sole producer.
+            let got = unsafe { user.shared.ring.pop(bytes) } / FRAME_BYTES;
             if gain != 1.0 {
                 apply_gain(bytes, gain);
             }
@@ -585,7 +646,7 @@ fn latency_string(latency_msec: i64) -> String {
 
 /// The S16LE stereo EnumFormat parameter serialization (the branch
 /// streams' fixed format; the graph converts to the target's).
-fn enum_format_bytes() -> Vec<u8> {
+fn enum_format_bytes() -> Result<Vec<u8>, String> {
     let mut info = AudioInfoRaw::new();
     info.set_format(AudioFormat::S16);
     info.set_rate(RATE);
@@ -603,14 +664,25 @@ fn enum_format_bytes() -> Vec<u8> {
         std::io::Cursor::new(Vec::new()),
         &pipewire::spa::pod::Value::Object(obj),
     )
-    .expect("serialize EnumFormat")
-    .0
-    .into_inner()
+    .map(|cursor| cursor.0.into_inner())
+    .map_err(|e| format!("could not serialize the branch EnumFormat pod: {e}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn push(ring: &SpscRing, bytes: &[u8]) -> usize {
+        // SAFETY: tests use one thread with a single sequential
+        // producer and consumer.
+        unsafe { ring.push(bytes) }
+    }
+
+    fn pop(ring: &SpscRing, out: &mut [u8]) -> usize {
+        // SAFETY: tests use one thread with a single sequential
+        // producer and consumer.
+        unsafe { ring.pop(out) }
+    }
 
     fn spec(source: &str, sink: &str, channel_map: Option<&str>) -> LoopbackSpec {
         LoopbackSpec {
@@ -659,16 +731,16 @@ mod tests {
     fn ring_round_trips_and_starves() {
         let ring = SpscRing::new();
         let payload: Vec<u8> = (0u16..1000).map(|i| i as u8).collect(); // 1000 bytes
-        assert_eq!(ring.push(&payload), 1000);
+        assert_eq!(push(&ring, &payload), 1000);
         let mut out = vec![0xFFu8; 600];
-        let got = ring.pop(&mut out);
+        let got = pop(&ring, &mut out);
         assert_eq!(got, 600);
         assert_eq!(&out[..600], &payload[..600]);
         // Starvation: zeros for the unfilled tail, counted.
-        let got = ring.pop(&mut out);
+        let got = pop(&ring, &mut out);
         assert_eq!(got, 400);
         assert_eq!(&out[..400], &payload[600..1000]);
-        let got = ring.pop(&mut out);
+        let got = pop(&ring, &mut out);
         assert_eq!(got, 0);
         assert!(out.iter().all(|b| *b == 0));
         // 200 bytes starved on the second pop + 600 on the third.
@@ -679,12 +751,12 @@ mod tests {
     fn ring_drops_whole_slice_on_overrun() {
         let ring = SpscRing::new();
         let big: Vec<u8> = vec![1u8; ring.cap + FRAME_BYTES];
-        assert_eq!(ring.push(&big), 0);
+        assert_eq!(push(&ring, &big), 0);
         assert_eq!(ring.dropped.load(Ordering::Relaxed), big.len() as u64);
         let ok: Vec<u8> = vec![2u8; FRAME_BYTES];
-        assert_eq!(ring.push(&ok), FRAME_BYTES);
+        assert_eq!(push(&ring, &ok), FRAME_BYTES);
         let mut out = [0u8; FRAME_BYTES];
-        assert_eq!(ring.pop(&mut out), FRAME_BYTES);
+        assert_eq!(pop(&ring, &mut out), FRAME_BYTES);
         assert!(out.iter().all(|b| *b == 2));
     }
 

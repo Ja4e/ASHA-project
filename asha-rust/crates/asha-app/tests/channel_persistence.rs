@@ -26,13 +26,44 @@ use std::time::{Duration, Instant};
 const LEFT_MAC: &str = "AA:AA:AA:AA:AA:01";
 
 fn bin(name: &str) -> String {
-    // CARGO_TARGET_DIR overrides the workspace's default `target/`
-    // (CI and sandbox builds redirect it); the release binary lives
-    // under the OVERRIDE when set, the default path otherwise.
+    // The packaging verification points ASHA_BIN_DIR at an INSTALL prefix
+    // and puts it on PATH: the full device flow then runs against the
+    // INSTALLED binaries instead of the cargo target directory.
+    // Default: <workspace>/target/release.
+    if let Ok(dir) = std::env::var("ASHA_BIN_DIR") {
+        let p = format!("{dir}/{name}");
+        // The binary-to-PACKAGE mapping is the fix's core: the
+        // manager binary is called `asha-manager` but is built by the
+        // `asha-app` package — a bare `cargo build --release` hint
+        // sends the user hunting for a package that does not exist.
+        let pkg = match name {
+            "asha-manager" => "asha-app",
+            "asha-sink-app" => "asha-sink-app",
+            "mock_bluez" => "asha-mock-bluez",
+            other => other,
+        };
+        assert!(
+            Path::new(&p).exists(),
+            "{p} missing (ASHA_BIN_DIR={dir} was set, but the required \
+             test binary '{name}' is not in it). \
+             Fix (package-specific): build the package that produces it — \
+             `cargo build --release -p {pkg}` (from the asha-rust workspace \
+             root) — then either install into {dir} or unset ASHA_BIN_DIR \
+             so the test falls back to the workspace target/release."
+        );
+        return p;
+    }
     let target_root = std::env::var("CARGO_TARGET_DIR")
         .unwrap_or_else(|_| format!("{}/../../target", env!("CARGO_MANIFEST_DIR")));
     let p = format!("{target_root}/release/{name}");
-    assert!(Path::new(&p).exists(), "{p} missing; cargo build --release");
+    assert!(
+        Path::new(&p).exists(),
+        "{p} missing: this is a PROCESS-LEVEL test that drives the real \
+         release binaries, not the libtest binary. \
+         Fix: `cargo build --release -p asha-app -p asha-mock-bluez -p asha-sink-app` \
+         (or set ASHA_BIN_DIR to an installed prefix). \
+         (CARGO_TARGET_DIR={target_root} was the search root.)"
+    );
     p
 }
 
@@ -106,7 +137,17 @@ impl MockBus {
 
 impl Drop for MockBus {
     fn drop(&mut self) {
+        // Closing stdin lets mock_bluez exit normally, so its own
+        // MockBus drop reaps the private dbus-daemon and removes the
+        // temp bus directory; kill only if it does not exit in time.
         self.stdin.take();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -191,6 +232,7 @@ impl Instance {
             let pid = self.app.id().to_string();
             let _ = Command::new("kill").arg("-TERM").arg(&pid).status();
         }
+        // [Task 10-C justification] 30 s outer bound for a condition that completes in well under a second on this hardware (see docs/TESTING.md); generous because CI runners stall, never to mask slowness — a real regression trips this at 30 s and the suite stays RED.
         let deadline = Instant::now() + Duration::from_secs(30);
         while self.app.try_wait().map(|s| s.is_none()).unwrap_or(false) {
             if Instant::now() >= deadline {
@@ -209,16 +251,12 @@ impl Instance {
 
 #[test]
 fn sharing_topology_arms_and_persisted_channels_seed_at_startup() {
-    let root = std::env::temp_dir().join(format!(
-        "channel_persist_{}_{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
-    let (shim, pactl_log) = write_pactl_shim(&root);
+    let root_dir = tempfile::Builder::new()
+        .prefix("channel_persist_")
+        .tempdir()
+        .unwrap();
+    let root = root_dir.path();
+    let (shim, pactl_log) = write_pactl_shim(root);
     let shim_dir = shim.parent().unwrap().to_path_buf();
 
     // The config starts as the application itself would have left it
@@ -315,7 +353,6 @@ fn sharing_topology_arms_and_persisted_channels_seed_at_startup() {
 
     app.sigterm_and_wait();
     drop(bus);
-    std::fs::remove_dir_all(&root).ok();
 }
 
 #[test]
@@ -324,15 +361,11 @@ fn targets_save_to_config_is_unconditional() {
     // config file whatever the persistence settings say — the
     // canonical ROUTING location wins, the legacy flat spellings are
     // removed, and unrelated settings survive.
-    let root = std::env::temp_dir().join(format!(
-        "targets_save_{}_{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let root_dir = tempfile::Builder::new()
+        .prefix("targets_save_")
+        .tempdir()
+        .unwrap();
+    let root = root_dir.path();
     let config = root.join("config.json");
     std::fs::write(
         &config,
@@ -387,5 +420,4 @@ fn targets_save_to_config_is_unconditional() {
     );
     // The loader reads the pair back (the exact-name selectors).
     // (The config file passes through the standard loader path.)
-    std::fs::remove_dir_all(&root).ok();
 }

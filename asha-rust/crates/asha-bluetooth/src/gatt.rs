@@ -22,6 +22,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use asha_core::poison::PoisonPolicy;
+use asha_core::worker;
 use futures_util::StreamExt;
 
 use zbus::zvariant::{ObjectPath, OwnedFd, Value};
@@ -84,6 +86,62 @@ fn command_options() -> CallOptions {
     HashMap::from([("type", Value::from("command"))])
 }
 
+/// The device-state wake latch (r15 / PHASE78 §3): one counter +
+/// condvar shared by every GATT waiter and the monitor's device
+/// watchers. Signal-driven consumers (ServicesResolved waits,
+/// Connected re-checks) sleep on it instead of re-reading the
+/// authoritative property at a fixed cadence: `bump()` is called
+/// from the monitor's live signal loop on every Device1
+/// `PropertiesChanged`, and a bounded `wait()` also serves as the
+/// missed-signal safety slice. The counter (not a bare bool) makes
+/// wake-ups edge-accurate: a bump that arrives BEFORE a waiter's
+/// first `wait()` is still consumed instead of silently merging
+/// with a later one.
+pub struct DeviceWatch {
+    count: std::sync::Mutex<u64>,
+    cv: std::sync::Condvar,
+}
+
+impl Default for DeviceWatch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DeviceWatch {
+    pub fn new() -> Self {
+        Self {
+            count: std::sync::Mutex::new(0),
+            cv: std::sync::Condvar::new(),
+        }
+    }
+
+    /// Record one relevant device event and wake every waiter.
+    pub fn bump(&self) {
+        let mut guard = self.count.lock_recover();
+        *guard += 1;
+        drop(guard);
+        self.cv.notify_all();
+    }
+
+    /// Sleep until `bound` elapses OR a bump arrived that this waiter
+    /// has not yet consumed. Returns immediately when a pending bump
+    /// exists (the "condition already satisfied before waiting" case
+    /// of PHASE78 §3.3) — the caller re-reads the authoritative state
+    /// after every return, signal or timeout alike.
+    pub fn wait(&self, bound: std::time::Duration) {
+        let mut guard = self.count.lock_recover();
+        if *guard == 0 {
+            let (g, _timed_out) = self
+                .cv
+                .wait_timeout(guard, bound)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard = g;
+        }
+        *guard = 0;
+    }
+}
+
 pub struct GattClient {
     conn: zbus::blocking::Connection,
     /// The same bus connection, for async signal streams (the blocking
@@ -91,6 +149,10 @@ pub struct GattClient {
     async_conn: zbus::Connection,
     resolver: Arc<Resolver>,
     settings: DbusSettings,
+    /// The device-state wake latch the ServicesResolved wait sleeps
+    /// on (r15). Shared with the monitor: the monitor's signal loop
+    /// is the producer, this client's waiters are the consumers.
+    device_watch: Arc<DeviceWatch>,
 }
 
 /// The classified cause of a failed characteristic READ
@@ -154,12 +216,39 @@ impl GattClient {
         resolver: Arc<Resolver>,
         settings: DbusSettings,
     ) -> Arc<Self> {
+        Self::with_device_watch(
+            conn,
+            async_conn,
+            resolver,
+            settings,
+            Arc::new(DeviceWatch::new()),
+        )
+    }
+
+    /// [`Self::new`] with an EXISTING device-state latch (the
+    /// manager/monitor share ONE watch with the GATT client so the
+    /// monitor's signal loop wakes GATT waiters at the source).
+    pub fn with_device_watch(
+        conn: zbus::blocking::Connection,
+        async_conn: zbus::Connection,
+        resolver: Arc<Resolver>,
+        settings: DbusSettings,
+        device_watch: Arc<DeviceWatch>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             conn,
             async_conn,
             resolver,
             settings,
+            device_watch,
         })
+    }
+
+    /// The shared device-state latch (the monitor's signal loop is
+    /// the producer: it calls [`DeviceWatch::bump`] on every
+    /// relevant Device1 `PropertiesChanged`).
+    pub fn device_watch(&self) -> &Arc<DeviceWatch> {
+        &self.device_watch
     }
 
     /// Run `f` with the GATT timeout. On timeout the underlying call
@@ -172,11 +261,17 @@ impl GattClient {
         f: impl (FnOnce() -> zbus::Result<T>) + Send + 'static,
     ) -> Result<T, CallFailure> {
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            // A send error means the caller timed out: the result is
-            // Dropped, mirroring the abandoned pending call.
-            let _ = tx.send(f());
-        });
+        // Named + failure-logged (Task 6): a timeout-helper spawn
+        // failing silently would turn every call into a Timeout.
+        let _helper = worker::spawn_worker_or_log(
+            "asha-gatt-call",
+            "run a GATT call to completion so the caller can time it out",
+            move || {
+                // A send error means the caller timed out: the result is
+                // Dropped, mirroring the abandoned pending call.
+                let _ = tx.send(f());
+            },
+        );
         match rx.recv_timeout(Duration::from_secs_f64(timeout_s.max(0.001))) {
             Ok(result) => result.map_err(CallFailure::Zbus),
             Err(_) => Err(CallFailure::Timeout),
@@ -367,7 +462,21 @@ impl GattClient {
             self.resolver.forget_device_path(mac);
             return Ok(ServicesResolution::AlreadyResolved);
         }
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        // r17: the deadline is `BTP.SERVICES_RESOLVED_TIMEOUT` (the
+        // registered 15.0 default keeps the r16 bound); `0` is the
+        // UNBOUNDED sentinel — no deadline at all, and with
+        // `BTP.SERVICES_RESOLVED_POLL_INTERVAL > 0` still a bounded
+        // safety slice. Shutdown ends the enclosing call at once.
+        let timeout_s = self.settings.services_resolved_timeout_s;
+        let unbounded = timeout_s <= 0.0;
+        let deadline = if unbounded {
+            None
+        } else {
+            Some(
+                std::time::Instant::now()
+                    + std::time::Duration::from_secs_f64(timeout_s.max(0.001)),
+            )
+        };
         loop {
             match self.device_bool_property(mac, "ServicesResolved") {
                 Some(true) => {
@@ -381,18 +490,37 @@ impl GattClient {
                     return Ok(ServicesResolution::Unknown);
                 }
             }
-            if std::time::Instant::now() >= deadline {
-                tracing::warn!(
-                    "side {mac}: ServicesResolved never turned true within 15 s;                      the GATT layer is not ready"
-                );
-                self.resolver.forget_device_path(mac);
-                return Ok(ServicesResolution::Unresolved);
+            if let Some(d) = deadline {
+                if std::time::Instant::now() >= d {
+                    tracing::warn!(
+                        "side {mac}: ServicesResolved never turned true within {timeout_s:.0} s;                      the GATT layer is not ready"
+                    );
+                    self.resolver.forget_device_path(mac);
+                    return Ok(ServicesResolution::Unresolved);
+                }
             }
-            // BTP.SERVICES_RESOLVED_POLL_INTERVAL (0.2): the poll
-            // Cadence (previously a hardcoded 200 ms).
-            std::thread::sleep(std::time::Duration::from_secs_f64(
-                self.settings.services_resolved_poll_interval_s,
-            ));
+            // r15 / PHASE78 §3: the wait is EVENT-driven. The monitor's
+            // live signal loop bumps the shared device watch on every
+            // Device1 PropertiesChanged — one wake-up per relevant
+            // signal instead of a property re-read every tick. The
+            // poll interval remains only as the missed-signal safety
+            // slice (bounded by the deadline), so the configured
+            // cadence BTP.SERVICES_RESOLVED_POLL_INTERVAL (0.2) now
+            // bounds the WORST case instead of driving the loop.
+            // BTP.SERVICES_RESOLVED_POLL_INTERVAL (0.2): the missed-signal
+            // safety slice — the worst-case wake cadence when no signal
+            // arrives (previously the fixed poll cadence).
+            let slice =
+                std::time::Duration::from_secs_f64(self.settings.services_resolved_poll_interval_s);
+            let bound = match deadline {
+                Some(d) => slice.min(d.saturating_duration_since(std::time::Instant::now())),
+                // Unbounded: the slice alone bounds one wait (or the
+                // latch with no timeout at all if the slice is 0 —
+                // the resolver clamps it to 0.01, so this arm keeps
+                // the missed-signal net for the sentinel mode).
+                None => slice,
+            };
+            self.device_watch.wait(bound);
         }
     }
 
@@ -554,16 +682,27 @@ impl GattClient {
                 // From within a runtime" — the notify thread died
                 // Exactly when streaming began and the side could
                 // Never complete its Start.
-                let rt = tokio::runtime::Builder::new_current_thread()
+                let rt = match tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
-                    .expect("notify runtime");
+                {
+                    Ok(rt) => rt,
+                    Err(e) => {
+                        tracing::error!(
+                            "[GATT-NOTIFY] could not build the notify runtime for {char_path}: {e}"
+                        );
+                        return;
+                    }
+                };
                 let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
                 rt.handle().spawn(async move {
+                    let Ok(char_object_path) = ObjectPath::try_from(char_path) else {
+                        return;
+                    };
                     let Ok(props_proxy) = zbus::Proxy::new(
                         &async_conn,
                         service_name,
-                        ObjectPath::try_from(char_path).expect("valid path"),
+                        char_object_path,
                         properties_iface,
                     )
                     .await

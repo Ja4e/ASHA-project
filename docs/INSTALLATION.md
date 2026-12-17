@@ -82,12 +82,20 @@ the `ASHA.TARGET_DIR` setting (see the sink discovery rules in
 
 ## Verification steps
 
-1. `asha-manager --help` prints the full flag surface (the binary
-     does not yet have a `--version` flag; the version is the
-   workspace version in `asha-rust/Cargo.toml`).
-2. `asha-manager --help` prints the full flag surface.
-3. `asha-manager --config config.json --use-dbus --no-gtk-ui` starts,
-   logs `Application runtime: RUST`, and exits cleanly on `SIGTERM`.
+1. `asha-manager --help` prints the concise common-option help;
+   `asha-manager --help-advanced` prints the complete flag surface
+   (the binary also supports `--version`, reporting the workspace
+   version in `asha-rust/Cargo.toml`).
+2. First launch with no config (`HOME` pointing at an isolated
+   directory) creates `~/.config/asha_manager/config.json` and prints
+   `[FIRST-RUN]` diagnostics naming the checked path, generated
+   default, next action, and `asha-manager --gtk-ui`; it no longer
+   exits 3 for recoverable first-run configuration.
+3. `asha-manager --gtk-ui --use-dbus` opens the setup view when no
+   hearing aids are configured (discovery, candidate roles, explicit
+   confirmation, safe pairing, canonical config save) and transitions
+   to normal management afterwards. `asha-manager --use-dbus --no-gtk-ui
+   --primary-device LeftAid` also starts from CLI-only configuration.
 4. The test suite: `cd asha-rust && cargo test --workspace`
    ([TESTING.md](TESTING.md)).
 

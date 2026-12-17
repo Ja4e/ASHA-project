@@ -20,13 +20,17 @@
 //! yet).
 #![cfg(feature = "pipewire")]
 
+#[path = "common/live_env.rs"]
+mod live_env;
+
 use std::io::Write;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use asha_audio::pulse_subscribe::{PulseEvent, PulseEventKind, PulseEventSource};
 use asha_audio::pw::NativeBackend;
 use asha_audio::routing::RoutingBackend;
+use live_env::{ChildGuard, LiveEnv};
 
 fn wait_event(
     src: &dyn PulseEventSource,
@@ -60,6 +64,7 @@ fn native_backend_registry_events_against_a_live_daemon() {
         eprintln!("skipped: pipewire / pw-cli not installed");
         return;
     }
+    let mut env = LiveEnv::new();
     let dir = tempfile::tempdir().unwrap();
     // 0700, as the daemon requires.
     std::fs::set_permissions(
@@ -67,8 +72,8 @@ fn native_backend_registry_events_against_a_live_daemon() {
         std::os::unix::fs::PermissionsExt::from_mode(0o700),
     )
     .unwrap();
-    std::env::set_var("XDG_RUNTIME_DIR", dir.path());
-    std::env::remove_var("PIPEWIRE_REMOTE");
+    env.set("XDG_RUNTIME_DIR", dir.path().as_os_str());
+    env.remove("PIPEWIRE_REMOTE");
 
     // A. No daemon: connect fails (the fallback-policy trigger).
     assert!(
@@ -77,12 +82,14 @@ fn native_backend_registry_events_against_a_live_daemon() {
     );
 
     // B. Start a private daemon.
-    let mut daemon: Child = Command::new("pipewire")
-        .env("XDG_RUNTIME_DIR", dir.path())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn pipewire");
+    let mut daemon = ChildGuard::new(
+        Command::new("pipewire")
+            .env("XDG_RUNTIME_DIR", dir.path())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn pipewire"),
+    );
     let sock = dir.path().join("pipewire-0");
     let end = Instant::now() + Duration::from_secs(8);
     while !sock.exists() && Instant::now() < end {
@@ -96,14 +103,17 @@ fn native_backend_registry_events_against_a_live_daemon() {
 
     // C. A sink node appears -> New event + snapshot entry with its
     // description.
-    let mut cli = Command::new("pw-cli")
-        .env("XDG_RUNTIME_DIR", dir.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn pw-cli");
-    cli.stdin
+    let mut cli = ChildGuard::new(
+        Command::new("pw-cli")
+            .env("XDG_RUNTIME_DIR", dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn pw-cli"),
+    );
+    cli.child_mut()
+        .stdin
         .as_mut()
         .unwrap()
         .write_all(
@@ -134,8 +144,7 @@ fn native_backend_registry_events_against_a_live_daemon() {
     // D. The creating client goes away -> the node is destroyed ->
     // Remove event (the id -> name map answers global_remove) and the
     // snapshot drops it.
-    let _ = cli.kill();
-    let _ = cli.wait();
+    cli.terminate();
     assert!(
         wait_event(src.as_ref(), 8, |e| matches!(
             e,
@@ -190,8 +199,7 @@ fn native_backend_registry_events_against_a_live_daemon() {
         .any(|s| s.name == "asha_backend_null"));
 
     // E. The daemon dies -> ServerRestarted, and calls fail fast.
-    let _ = daemon.kill();
-    let _ = daemon.wait();
+    daemon.terminate();
     assert!(
         wait_event(src.as_ref(), 8, |e| matches!(
             e,

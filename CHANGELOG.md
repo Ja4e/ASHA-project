@@ -1,3 +1,76 @@
+## [Unreleased] — 2026-12-13: CI verification fixes (on the r17 tree)
+
+- `registry_integrity` pinned counts updated to the r17 registry, each re-derived from
+  `registry.json` itself before editing: `options_count_is_pinned` 721 → **734**
+  (options + schema), `defaults_tree_is_37_sections_and_707_leaves` →
+  **`..._720_leaves`** (37 sections unchanged, 714 → **727** leaves — the thirteen r17
+  keys each carry a default), `canonical_maps_715_registered_names_onto_685_targets` →
+  **`canonical_maps_734_registered_names_onto_727_targets`** (721 → **734** names,
+  714 → **727** distinct canonical targets). The unit-side pin in `registry.rs` was
+  already 734; the three integration pins were the stale ones and would have failed the
+  unit + workspace test jobs.
+- Flaky `sink::tests::ensure_running_reuses_the_live_session` hardened (it failed once
+  per tree across full CI runs, never solo, always under load). Root cause: the test's
+  LIVE-session premise rested on a bare `cat` surviving an arbitrary scheduler window —
+  the reuse fast-path is sound, but on a loaded runner the child can die before the
+  assertions, flipping `ensure_running` into its documented respawn branch (pid
+  mismatch) or failing the trailing liveness check. Fix: freeze the child with SIGSTOP
+  right after spawn (fds stay open — no EOF, no death latch; the session is LIVE by
+  construction, not by timing), strengthen the reuse assertion to `Arc::ptr_eq`
+  (same session object, not merely same pid), and SIGCONT before teardown so the reap
+  chain runs exactly like the other lifecycle tests. The test's subject — a live session
+  is reused, not replaced — is now fully exercised with zero dependence on wall-clock
+  luck. Verified: 200 solo runs + 10 full-binary runs under 4-core full load, 0 failures.
+
+## [Unreleased] — 2026-12-11 (r17): every bounded wait configurable, with an unbounded (event-only) sentinel
+
+The r15/r16 event-driven waits introduced their windows and budgets as CONSTANTS
+("No new setting: the windows and budgets are constants"). r17 makes every one
+of them a registered setting, each with the r16 value as the default (bit-for-bit
+identical behavior out of the box), and gives every wait an UNBOUNDED sentinel:
+`0` (or any negative number) means no deadline and no polling — the wait is
+purely event-driven (one condvar wake per relevant signal), still ended by
+shutdown/cancel at once. The missed-signal safety slices are settings too, so
+"unbounded + no safety slice" is the true zero-poll mode the request named.
+
+### The four r16 bounds (now settings)
+- `APP.CONNECT_ADAPTER_WAIT_BUDGET_S` (120.0): the initial connect's free-wait budget for a not-ready adapter. `0` = wait as long as the adapter takes.
+- `APP.CONNECT_IN_PROGRESS_FREE_RETRIES` (3): free retries for an in-flight Connect on the initial connect. `0` = unbounded.
+- `RECONN.ADAPTER_OFF_BUDGET_S` (600.0): the reconnect worker's free adapter-off budget. `0` = unbounded.
+- `RECONN.IN_PROGRESS_FREE_RETRIES` (3): the worker's free in-flight retries. `0` = unbounded.
+- The refusal back-off shape is configurable as well: `APP.CONNECT_REFUSED_BACKOFF_MULTIPLIER` (1.5; 0/1 = flat) and `APP.CONNECT_REFUSED_BACKOFF_CAP_X` (4.0; 0 = no cap).
+
+### The other waits (top-to-bottom sweep of the audit's hard-coded list)
+- `BTP.SERVICES_RESOLVED_TIMEOUT` (15.0, previously a registered-but-unwired key): the ServicesResolved deadline in gatt.rs. `0` = no deadline (the 0.2 s missed-signal slice still bounds one wait unless `BTP.SERVICES_RESOLVED_POLL_INTERVAL` is also lowered).
+- `BTP.CONNECT_FAILURE_RECHECK_S` (2.0) / `BTP.CONNECT_IN_PROGRESS_RECHECK_S` (6.0): the monitor's failed-reply re-check windows. `0` = take the reply at face value.
+- `RECONN.WAIT_SAFETY_SLICE_S` (30.0) and `DBUS.WAIT_SAFETY_SLICE_S` (1.0): the missed-signal safety slices of the adapter waits (worker / initial-connect+monitor). `0` = pure event-driven: no slice, no polling — every wake comes from the adapter latch (`timeout_s <= 0` then waits on the latch with `Duration::MAX`).
+- `BT.RPA_FRESHNESS_S` (300; the asha-sink binary reads it as its `rpa_freshness_s` option): how long an object-path RPA stays the preferred connect candidate. `0` = never stale.
+- `AUDIO.PULSE_BACKOFF_CAP_S` (8.0): the pactl subscribe respawn backoff cap. `0` = unbounded doubling (stop still slices it).
+- `AUDIO.PIPEWIRE_CALL_TIMEOUT_S` (30.0): the native backend's per-call answer deadline. `0` = wait indefinitely (shutdown tears the channel down).
+
+### Defaults are the r16 constants
+- Every new key's registered default equals the old hard-coded value, verified by the new equivalence tests (`default_policy_equals_the_r16_constants`, `default_backoff_equals_the_r16_constants`, `the_default_policy_reproduces_the_r16_waits`, `the_r16_default_freshness_keeps_the_historical_order`) plus the existing 253-test asha-bluetooth lib suite, 19 asha-side tests (now also compiled under `--features side`), both integration files, and the asha-config registry suite (options count 721 → 734).
+- NOT validated on hardware. All keys are `session_restart` pinned: they are read once per wiring/dispatch and take effect on the next connect/reconnect session.
+
+## [Unreleased] — 2026-12-08: connect robustness — typed failures, a re-check against the real link state, and waits chosen by the reason
+
+### A failed Connect is re-checked against the real link (asha-bluetooth `Monitor::connect_device_classified`)
+- BlueZ regularly answers `Device1.Connect` with a timeout / `br-connection-canceled` / abort while the link comes up moments later. The error used to stand immediately, so a connection that was in fact up fed the connect-failure cooldown, the device-removal policy and the controller's off/on recovery counter. A failure is now re-checked against the device's authoritative `Connected` property (immediately, then every 150 ms): 2 s for an ordinary failure, 6 s for `InProgress`; if the link is up the call succeeds. A vanished object and an adapter that is not ready are not re-checked (nothing to read / no link can exist).
+- CORRECTION to the first version of this change: the in-progress detection compared the RENDERED failure text (`call_failure_error_parts` returns the whole rendering as the "name" and an empty message), so the 6 s window never applied to a real BlueZ error and the earlier test only passed because the 2 s window happened to cover its delay. The classification now comes from the typed D-Bus error (name and description separately); `a_connect_in_progress_waits_for_the_earlier_attempt` raises the link at 3 s (past the ordinary window) and fails when the long window is disabled (mutation-checked).
+- Diagnostics for the open question "why does BlueZ report these false failures": the success warning now names the classified kind, the reported text and HOW MANY MS AFTER THE ERROR REPLY the link was observed up. The CAUSE is NOT diagnosed here — the repository holds no hardware log of it; those warnings are the evidence to collect.
+
+### Typed connect failures (`asha_bluetooth::connect_failure`)
+- `ConnectFailureKind` (Vanished / InProgress / NotReady / AbortedLocally / Timeout / Refused), `BluetoothManager::connect_device_classified` (one shared implementation with `connect_device`: the same gating and one-shot terminal classification), `retry_wait` (the wait that follows each kind) and `ConnectRetryPlanner` (the initial connect's bounded retry policy as pure state).
+
+### Initial connect (`App::connect`)
+- The wait before a retry now depends on the reason: an adapter that is not ready is waited for (event-driven, read-only — the adapter is never switched on) without spending a retry, bounded to 120 s; an earlier Connect still in flight gets a short wait without spending a retry, at most 3 times; a host-aborted attempt retries sooner; repeated refusals back off (×1.5, capped at ×4) instead of one fixed delay. Shutdown ends every wait at once.
+- The `manager` mutex is no longer held across the blocking `pair_device` / `connect_device` calls (the guard lived for the whole expression and stalled the GUI, Kill/Restart and shutdown for up to the connect timeout).
+
+### Reconnect worker (`reconnect.rs`)
+- `ReconnectTransport::try_connect_outcome` / `wait_adapter_powered` (defaults keep every existing transport working). A `NotReady` answer is waited out (event-driven, bounded by `ADAPTER_OFF_BUDGET_S` = 600 s) and never counted — previously an adapter that was merely off consumed the attempt budget and pushed the device toward dormant; an in-flight Connect is retried for free (≤ 3). In-attempt retries use the per-kind wait.
+- Tests: 19 in `connect_failure` / `connect_kind_tests` (classification, planner, worker), 3 new bus tests; the adapter-wait arm, the long window and the re-check were each mutation-checked.
+- NOT validated on hardware. No new setting: the windows and budgets are constants.
+
 ## 2026-11-29 (5) — the Output slider removed; Kill All Processes / Restart buttons in the original window
 
 - **The "Output:" slider is gone** (the original window's Row 4, the combined-output percent scale): it had no observable effect on the audio path, and the real volume controls — the per-device GATT stream (−128..0) and microphone (0..255) sliders — remain. Removed end-to-end: the widget row and its `OUTPUT_SLIDERS` tracking, the `SliderSnapshot` output fields, `OriginalWindowModel::{output_volume_percent, output_read_only, output_muted}`, `VolumeActions::set_output_volume`, the app's `gtk-output-volume` worker wiring, and the `output_volume_percent` argument of `feed_model`. The physical output level stays where it always was: the desktop's own volume control.

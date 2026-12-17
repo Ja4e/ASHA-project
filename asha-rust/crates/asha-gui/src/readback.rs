@@ -19,6 +19,7 @@
 //!   close, pause and reopen;
 //! * results reach the UI through the existing event bus
 //!   (GattReadbackUpdated rows), not a new channel.
+use asha_core::poison::PoisonPolicy;
 use std::collections::HashMap;
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
@@ -150,7 +151,7 @@ impl GattReadbackController {
             tx,
         });
         let weak = Arc::downgrade(&controller);
-        std::thread::Builder::new()
+        if let Err(e) = std::thread::Builder::new()
             .name("gtk-readback".into())
             .spawn(move || {
                 while let Ok(msg) = rx.recv() {
@@ -164,7 +165,11 @@ impl GattReadbackController {
                     }
                 }
             })
-            .expect("readback worker");
+        {
+            // Without a worker, reads stay unsubmitted (their channel
+            // is disconnected); the UI keeps running.
+            tracing::error!("[READBACK] could not spawn worker thread: {e}");
+        }
         controller
     }
 
@@ -172,7 +177,7 @@ impl GattReadbackController {
     /// device is read once.
     pub fn open_window(&self) {
         {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.lock_recover();
             if inner.closed {
                 return;
             }
@@ -184,17 +189,17 @@ impl GattReadbackController {
     }
 
     pub fn close_window(&self) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_recover();
         inner.visible = false;
         inner.seen.clear();
         inner.rows.clear();
-        *self.published.lock().unwrap() = Vec::new();
+        *self.published.lock_recover() = Vec::new();
     }
 
     /// The startup/teardown gate (the app signals readiness).
     pub fn start(&self) {
         {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.lock_recover();
             if inner.closed {
                 return;
             }
@@ -207,7 +212,7 @@ impl GattReadbackController {
     /// next refresh re-reads everything with fresh request ids).
     pub fn pause(&self) {
         {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.lock_recover();
             inner.ready = false;
             inner.seen.clear();
             inner.rows.clear();
@@ -217,13 +222,13 @@ impl GattReadbackController {
 
     pub fn shutdown(&self) {
         self.pause();
-        self.inner.lock().unwrap().closed = true;
+        self.inner.lock_recover().closed = true;
         let _ = self.tx.send(Msg::Shutdown);
     }
 
     /// DeviceDisconnected / removal: invalidate the mac's cache.
     pub fn invalidate_device(&self, mac: &str) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_recover();
         inner.seen.remove(mac);
         inner.rows.remove(mac);
         if inner.visible {
@@ -236,7 +241,7 @@ impl GattReadbackController {
     /// is outstanding for the mac).
     pub fn refresh(&self) {
         let submissions: Vec<ReadbackRow> = {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.lock_recover();
             if !inner.ready || !inner.visible || inner.closed {
                 return;
             }
@@ -276,7 +281,7 @@ impl GattReadbackController {
 
     fn perform_read(&self, row: ReadbackRow) {
         {
-            let inner = self.inner.lock().unwrap();
+            let inner = self.inner.lock_recover();
             if !inner.ready
                 || !inner.visible
                 || inner.closed
@@ -314,7 +319,7 @@ impl GattReadbackController {
             elapsed.as_secs_f64()
         );
         {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.lock_recover();
             // The stale-completion guard: only the CURRENT request id
             // for the mac may publish; an older read result never
             // overwrites newer state.
@@ -331,16 +336,16 @@ impl GattReadbackController {
     }
 
     fn publish(&self) {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock_recover();
         if !inner.visible {
             return;
         }
-        *self.published.lock().unwrap() = inner.rows.values().cloned().collect();
+        *self.published.lock_recover() = inner.rows.values().cloned().collect();
     }
 
     /// The current published rows (the UI view).
     pub fn rows(&self) -> Vec<ReadbackRow> {
-        self.published.lock().unwrap().clone()
+        self.published.lock_recover().clone()
     }
 }
 

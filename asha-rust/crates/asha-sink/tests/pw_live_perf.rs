@@ -110,6 +110,23 @@ fn threads() -> usize {
     std::fs::read_dir("/proc/self/task").unwrap().count()
 }
 
+/// Threads owned by the test / ASHA runtime rather than libpipewire's
+/// client library. libpipewire spawns its data loop and (on newer
+/// stacks) its module-rt helper lazily when a stream is created; those
+/// are PipeWire's own threads and must not be attributed to the ASHA
+/// runtime's per-stream behavior.
+fn frontend_threads() -> usize {
+    std::fs::read_dir("/proc/self/task")
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| {
+            let comm = std::fs::read_to_string(entry.path().join("comm")).unwrap_or_default();
+            let name = comm.trim();
+            name != "module-rt" && !name.starts_with("data-loop.")
+        })
+        .count()
+}
+
 fn cpu_seconds() -> f64 {
     let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
     unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) };
@@ -128,6 +145,7 @@ fn live_resource_and_timing_profile() {
     let mut rt = PwRuntime::start().expect("pw runtime");
     let start_ms = t0.elapsed().as_secs_f64() * 1e3;
     let threads_runtime = threads();
+    let frontend_runtime = frontend_threads();
 
     let mut rows = Vec::new();
     for quantum in [32u32, 320, 1024, 4096] {
@@ -151,6 +169,7 @@ fn live_resource_and_timing_profile() {
             .expect("node");
         let register_ms = t.elapsed().as_secs_f64() * 1e3;
         let threads_stream = threads();
+        let frontend_stream = frontend_threads();
 
         // 14 s of audio; measure the steady state in the middle.
         let n = 14 * RATE as usize;
@@ -203,6 +222,8 @@ fn live_resource_and_timing_profile() {
             "process_cpu_percent": (cpu1 - cpu0) / wall * 100.0,
             "rss_kb_before": rss0, "rss_kb_after": rss1,
             "threads_before_stream": threads_runtime, "threads_with_stream": threads_stream,
+            "frontend_threads_before_stream": frontend_runtime,
+            "frontend_threads_with_stream": frontend_stream,
         });
         eprintln!("PERF {row}");
 
@@ -222,8 +243,8 @@ fn live_resource_and_timing_profile() {
             rss1 as i64 - rss0 as i64
         );
         assert!(
-            threads_stream <= threads_runtime + 1,
-            "a stream must not spawn threads"
+            frontend_stream <= frontend_runtime + 1,
+            "a stream must not spawn frontend threads"
         );
         let got = (p1 - p0) as f64;
         assert!(

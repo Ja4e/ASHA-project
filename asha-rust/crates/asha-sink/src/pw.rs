@@ -42,6 +42,7 @@
 //! C++ had) and never blocks on PipeWire: dequeue returns `None` when
 //! Starved, so the loop simply ends, like the C++ `while`.
 
+use asha_core::poison::PoisonPolicy;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -312,7 +313,10 @@ impl PwRuntime {
 
                 mainloop.run();
             })
-            .expect("spawn the PipeWire loop thread");
+            .map_err(|e| {
+                eprintln!("asha-sink: could not spawn the PipeWire loop thread: {e}");
+                pw::Error::CreationFailed
+            })?;
         Ok(Self {
             sender,
             thread: Some(thread),
@@ -423,9 +427,9 @@ fn add_stream(
                         )
                     };
                     if !held {
-                        user.buffer.lock().unwrap().stream_start();
+                        user.buffer.lock_recover().stream_start();
                     } else {
-                        let mut b = user.buffer.lock().unwrap();
+                        let mut b = user.buffer.lock_recover();
                         // The resume recovery: the hold may
                         // Have LOST the stream — an out-of-band stop
                         // (the manager's control write) or an aid-side
@@ -480,7 +484,7 @@ fn add_stream(
                             user.silence,
                         );
                     } else {
-                        user.buffer.lock().unwrap().stream_stop();
+                        user.buffer.lock_recover().stream_stop();
                     }
                 }
                 _ => {}
@@ -493,8 +497,8 @@ fn add_stream(
     // Borrows `bytes`; pw_stream_connect consumes the params during
     // The call, so `bytes` may drop afterwards (the C++ built the pod
     // In the same stack frame).
-    let bytes = enum_format_bytes();
-    let mut params = [Pod::from_bytes(&bytes).expect("valid EnumFormat pod")];
+    let bytes = enum_format_bytes()?;
+    let mut params = [Pod::from_bytes(&bytes).ok_or(pw::Error::CreationFailed)?];
     stream.connect(
         Direction::Input,
         None,
@@ -516,7 +520,7 @@ fn add_stream(
 use crate::pause_hold::{engage_pause_hold, pause_hold_engages, resume_needs_start};
 
 /// The 16 kHz stereo S16P EnumFormat parameter serialization.
-fn enum_format_bytes() -> Vec<u8> {
+fn enum_format_bytes() -> Result<Vec<u8>, pw::Error> {
     let mut info = AudioInfoRaw::new();
     info.set_format(AudioFormat::S16P);
     info.set_rate(16_000);
@@ -532,9 +536,8 @@ fn enum_format_bytes() -> Vec<u8> {
         properties: info.into(),
     };
     PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &Value::Object(obj))
-        .expect("serialize EnumFormat")
-        .0
-        .into_inner()
+        .map_err(|_| pw::Error::CreationFailed)
+        .map(|(cursor, _)| cursor.into_inner())
 }
 
 /// The C++ `Stream::Process`: dequeue every available buffer, validate
@@ -664,7 +667,7 @@ fn copy_plane(dst: &mut [i16], at: usize, bytes: &[u8], offs: usize, skip: usize
 /// Deliver one full packet to the sink buffer (the C++ data callback:
 /// `NextBuffer` → copy → `SendBuffer`; no slot = drop).
 fn deliver(user: &mut StreamUserData) {
-    let mut buffer = user.buffer.lock().unwrap();
+    let mut buffer = user.buffer.lock_recover();
     if let Some(slot) = buffer.next_buffer() {
         slot.l.copy_from_slice(&user.samples.l);
         slot.r.copy_from_slice(&user.samples.r);

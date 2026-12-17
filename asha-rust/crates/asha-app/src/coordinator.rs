@@ -32,13 +32,23 @@
 //! Protection) stays inside the manager — untouched, not duplicated.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use asha_bluetooth::manager::{ManagerEvent, ManagerSettings};
+use asha_bluetooth::manager::{AdapterPowerState, ManagerEvent, ManagerSettings};
+use asha_core::poison::PoisonPolicy;
 use serde_json::{json, Value};
 
 use crate::logging::Logger;
 use crate::sink::SinkLine;
+
+mod policy;
+mod settings;
+#[cfg(test)]
+mod tests;
+
+pub use policy::Policy;
+pub use settings::manager_settings;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceKind {
@@ -63,352 +73,6 @@ pub enum Action {
     SkipBlacklist,
     SkipDuplicate,
     SkipMaxDevices,
-}
-
-pub struct Policy {
-    pub primary_devices: Vec<String>,
-    pub secondary_devices: Vec<String>,
-    pub blacklist: Vec<String>,
-    pub primary_only: bool,
-    pub secondary_only: bool,
-    pub max_devices: usize,
-    pub secondary_max_connections: usize,
-    /// APP.SECONDARY_SINGLE_DEVICE_MODE / _MAX
-    /// (device_manager.reserve_slot): in single-device mode the
-    /// Effective secondary cap substitutes SECONDARY_SINGLE_DEVICE_MAX
-    /// For SECONDARY_MAX_CONNECTIONS (0 removes the secondary cap).
-    /// The global MAX_DEVICES reservation cap still applies, and the
-    /// Secondary cap counts SECONDARIES only (`_scount`), never the
-    /// Whole connected table.
-    pub secondary_single_device_mode: bool,
-    pub secondary_single_device_max: usize,
-    /// GATT.PER_DEVICE_VOLUME (device_manager.get_vol): false always
-    /// Uses the configured volume byte, ignoring remembered
-    /// Per-device values.
-    pub per_device_volume: bool,
-    /// APP.AUDIO_START_MIN_PRIMARY / _SECONDARY (wiring.py): the
-    /// Connected-count gate for the audio (combiner) start.
-    pub audio_start_min_primary: usize,
-    pub audio_start_min_secondary: usize,
-    /// ASHA.VOLUME_BYTE_BASE (16): the numeric base decoding one
-    /// Requested ASHA volume string (GATT.VOLUME_VALUE /
-    /// GATT.VOLUME_SEC_VALUE, e.g. "0xff").
-    pub volume_base: i64,
-    /// APP.CLEAN_STATE (asha_monitor.set_clean_state): true suppresses
-    /// The automatic post-connect GATT volume write (the one-shot
-    /// State-change sequence's Rust analog).
-    pub clean_state: bool,
-    /// APP.RESET_ON_FAILURE (connector.set_reset_on_failure): true
-    /// Clears the tracked devices when a PRIMARY connect fails before
-    /// The sink ever started (the full-reset rollback).
-    pub reset_on_failure: bool,
-    /// BT.AUTO_CONNECT (documented; the manager owns the discovery
-    /// Gating, the coordinator consults it in tests).
-    #[allow(dead_code)]
-    pub auto_connect: bool,
-    /// APP.POLL_DEVICES_ENABLED: false disables all scanner-owned automatic
-    /// Discovery — no discovery autostart and no automatic dispatch of
-    /// Discovered devices (manual Pair/Connect/GATT and separately
-    /// Established connections stay governed by their own settings).
-    pub poll_devices_enabled: bool,
-    pub loudness: bool,
-    pub volume_value: String,
-    pub volume_sec_value: String,
-    pub volume_uuid: String,
-    /// GATT.VOLUME_SEC_ID (default 00e4ca9e-ab14-41e4-8823-f9e70c7e91df):
-    /// The volume characteristic for SECONDARY devices (gatt_manager.py:60
-    /// Selects per dtype; the Rust previously used the primary UUID for
-    /// Both kinds — identical only while both keys carry the default).
-    pub volume_sec_uuid: String,
-    /// GATT.ALLOW (default true): the master gate over the automatic
-    /// GATT volume sequence (gatt_manager.py:40-44: not allowed ->
-    /// NOT_ATTEMPTED, skip).
-    pub gatt_allow: bool,
-    pub reconnect: bool,
-    /// RECONN.SECONDARY_ENABLED (the manager's reconnect worker owns
-    /// The mechanism; tests consult the policy bit).
-    #[allow(dead_code)]
-    pub secondary_reconnect: bool,
-    /// Stage D: primary loss dispatches to the same reconnect engine.
-    pub primary_reconnect: bool,
-    /// APP.FILTER_DFU + REGEX.DFU_PATTERN: DFU-mode hearing aids are
-    /// Rejected by NAME before any connect attempt (the legacy
-    /// Connector's `filtered by DFU policy` gate). None when the
-    /// Filter is disabled or the pattern is invalid (the registry
-    /// Default stays a valid regex).
-    pub dfu_filter: Option<regex::Regex>,
-}
-
-impl Policy {
-    pub fn from_resolver(resolver: &asha_config::ConfigResolver) -> Self {
-        let get_strs = |key: &str| -> Vec<String> {
-            resolver
-                .get(key, asha_config::TypeHint::List, None, None, None)
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        let get_bool = |key: &str, default: bool| {
-            resolver
-                .get(key, asha_config::TypeHint::Bool, None, None, None)
-                .as_bool()
-                .unwrap_or(default)
-        };
-        Self {
-            primary_devices: get_strs("APP.PRIMARY_DEVICES"),
-            secondary_devices: get_strs("APP.SECONDARY_DEVICES"),
-            blacklist: get_strs("APP.BLACKLIST"),
-            primary_only: get_bool("APP.PRIMARY_ONLY", false),
-            secondary_only: get_bool("APP.SECONDARY_ONLY", false),
-            max_devices: resolver
-                .get(
-                    "APP.MAX_DEVICES",
-                    asha_config::TypeHint::Int,
-                    None,
-                    None,
-                    None,
-                )
-                .as_i64()
-                .unwrap_or(2) as usize,
-            secondary_max_connections: resolver
-                .get(
-                    "APP.SECONDARY_MAX_CONNECTIONS",
-                    asha_config::TypeHint::Int,
-                    None,
-                    None,
-                    None,
-                )
-                .as_i64()
-                .unwrap_or(0) as usize,
-            secondary_single_device_mode: get_bool("APP.SECONDARY_SINGLE_DEVICE_MODE", true),
-            secondary_single_device_max: resolver
-                .get(
-                    "APP.SECONDARY_SINGLE_DEVICE_MAX",
-                    asha_config::TypeHint::Int,
-                    None,
-                    None,
-                    None,
-                )
-                .as_i64()
-                .unwrap_or(1)
-                .max(0) as usize,
-            per_device_volume: get_bool("GATT.PER_DEVICE_VOLUME", true),
-            audio_start_min_primary: resolver
-                .get(
-                    "APP.AUDIO_START_MIN_PRIMARY",
-                    asha_config::TypeHint::Int,
-                    None,
-                    None,
-                    None,
-                )
-                .as_i64()
-                .unwrap_or(1)
-                .max(0) as usize,
-            volume_base: resolver
-                .get(
-                    "ASHA.VOLUME_BYTE_BASE",
-                    asha_config::TypeHint::Int,
-                    None,
-                    None,
-                    None,
-                )
-                .as_i64()
-                .filter(|b| (2..=36).contains(b))
-                .unwrap_or(16),
-            clean_state: get_bool("APP.CLEAN_STATE", false),
-            reset_on_failure: get_bool("APP.RESET_ON_FAILURE", false),
-            audio_start_min_secondary: resolver
-                .get(
-                    "APP.AUDIO_START_MIN_SECONDARY",
-                    asha_config::TypeHint::Int,
-                    None,
-                    None,
-                    None,
-                )
-                .as_i64()
-                .unwrap_or(1)
-                .max(0) as usize,
-            auto_connect: get_bool("BT.AUTO_CONNECT", true),
-            poll_devices_enabled: get_bool("APP.POLL_DEVICES_ENABLED", true),
-            loudness: get_bool("APP.LOUDNESS", false),
-            volume_value: resolver
-                .get(
-                    "GATT.VOLUME_VALUE",
-                    asha_config::TypeHint::Str,
-                    None,
-                    None,
-                    None,
-                )
-                .as_str()
-                .unwrap_or("0xff")
-                .to_string(),
-            volume_sec_value: resolver
-                .get(
-                    "GATT.VOLUME_SEC_VALUE",
-                    asha_config::TypeHint::Str,
-                    None,
-                    None,
-                    None,
-                )
-                .as_str()
-                .unwrap_or("0xff")
-                .to_string(),
-            volume_uuid: resolver
-                .get(
-                    "GATT.VOLUME_ID",
-                    asha_config::TypeHint::Str,
-                    None,
-                    None,
-                    None,
-                )
-                .as_str()
-                .unwrap_or("00e4ca9e-ab14-41e4-8823-f9e70c7e91df")
-                .to_string(),
-            volume_sec_uuid: resolver
-                .get(
-                    "GATT.VOLUME_SEC_ID",
-                    asha_config::TypeHint::Str,
-                    None,
-                    None,
-                    None,
-                )
-                .as_str()
-                .unwrap_or("00e4ca9e-ab14-41e4-8823-f9e70c7e91df")
-                .to_string(),
-            gatt_allow: resolver
-                .get("GATT.ALLOW", asha_config::TypeHint::Bool, None, None, None)
-                .as_bool()
-                .unwrap_or(true),
-            reconnect: get_bool("APP.RECONNECT", false),
-            dfu_filter: {
-                let enabled = resolver
-                    .get(
-                        "APP.FILTER_DFU",
-                        asha_config::TypeHint::Bool,
-                        None,
-                        None,
-                        None,
-                    )
-                    .as_bool()
-                    .unwrap_or(true);
-                if !enabled {
-                    None
-                } else {
-                    resolver
-                        .get(
-                            "REGEX.DFU_PATTERN",
-                            asha_config::TypeHint::Str,
-                            None,
-                            None,
-                            None,
-                        )
-                        .as_str()
-                        .and_then(|p| regex::Regex::new(p).ok())
-                }
-            },
-
-            secondary_reconnect: get_bool("RECONN.SECONDARY_ENABLED", true),
-            // Stage D: primary devices use the SAME reconnect engine
-            // (one engine, one generation discipline). Default OFF —
-            // the historical primary path (stop sink + APP.RECONNECT
-            // restart) is the registered behavior; the shared engine
-            // for primaries is an explicit opt-in. The restart
-            // request stays as the fallback when this is on or off.
-            primary_reconnect: get_bool("RECONN.PRIMARY_ENABLED", false),
-        }
-    }
-
-    /// Classify a device by name: the configured primary list, then
-    /// The secondary list; unknown names are not managed.
-    ///
-    /// Python semantics (`Connector._filter_device`): a configured name
-    /// Matches when it is a CASE-SENSITIVE SUBSTRING of the actual
-    /// Device name — `any(p in name for p in primary_devices)` — so
-    /// "LeftAid" matches "LeftAid (DFU)". (The previous Rust code used
-    /// Case-insensitive exact equality; finding.)
-    pub fn classify(&self, name: &str) -> Option<DeviceKind> {
-        if self
-            .primary_devices
-            .iter()
-            .any(|n| name.contains(n.as_str()))
-        {
-            Some(DeviceKind::Primary)
-        } else if self
-            .secondary_devices
-            .iter()
-            .any(|n| name.contains(n.as_str()))
-        {
-            Some(DeviceKind::Secondary)
-        } else {
-            None
-        }
-    }
-
-    pub fn is_blacklisted(&self, mac_or_name: &str) -> bool {
-        self.blacklist
-            .iter()
-            .any(|n| n.eq_ignore_ascii_case(mac_or_name))
-    }
-
-    /// The decision for a device that became Ready (services
-    /// Resolved): connect or skip, with the reason.
-    pub fn admit(
-        &self,
-        kind: &DeviceKind,
-        name: &str,
-        mac: &str,
-        connected: &HashMap<String, DeviceEntry>,
-    ) -> Action {
-        if let Some(dfu) = &self.dfu_filter {
-            if dfu.is_match(name) {
-                // A DFU-mode device is firmware-updating hardware, not
-                // An audio sink: rejected by name, before any connect
-                // Attempt (the legacy `filtered by DFU policy`).
-                return Action::SkipPolicy;
-            }
-        }
-        if self.is_blacklisted(name) || self.is_blacklisted(mac) {
-            return Action::SkipBlacklist;
-        }
-        if *kind == DeviceKind::Primary && self.secondary_only {
-            return Action::SkipPolicy;
-        }
-        if *kind == DeviceKind::Secondary && self.primary_only {
-            return Action::SkipPolicy;
-        }
-        if connected.contains_key(mac) {
-            return Action::SkipDuplicate;
-        }
-        // Two separate caps (device_manager.reserve_slot): the global
-        // MAX_DEVICES reservation over the whole connected table, and
-        // The secondary cap over SECONDARIES only
-        // (`_scount + sec_pending` — a primary never consumes a
-        // Secondary slot). In single-device mode
-        // SECONDARY_SINGLE_DEVICE_MAX substitutes for
-        // SECONDARY_MAX_CONNECTIONS.
-        if self.max_devices > 0 && connected.len() >= self.max_devices {
-            return Action::SkipMaxDevices;
-        }
-        if *kind == DeviceKind::Secondary {
-            let sec_count = connected
-                .values()
-                .filter(|e| e.kind == DeviceKind::Secondary)
-                .count();
-            let cap = if self.secondary_single_device_mode {
-                self.secondary_single_device_max
-            } else {
-                self.secondary_max_connections
-            };
-            if cap > 0 && sec_count >= cap {
-                return Action::SkipMaxDevices;
-            }
-        }
-        Action::Connect
-    }
 }
 
 /// What the coordinator decided for one event (diagnostics + tests).
@@ -483,6 +147,16 @@ pub trait CoordinatorDeps: Send + Sync {
 
 pub struct Coordinator {
     pub policy: Policy,
+    /// Live configured device identity lists (names/MACs) updated by
+    /// the first-run setup commit. None = use the immutable startup
+    /// `policy` lists. Consulted before the policy so a committed
+    /// setup takes effect immediately without restarting the manager.
+    live_device_lists: Mutex<Option<(Vec<String>, Vec<String>)>>,
+    /// Verified known-aid reader (GATT-verified `(hi_sync_id, side)`
+    /// and transport-address history). Lets a rotated MAC be classified
+    /// as its configured role without changing the canonical config
+    /// schema. None in unit tests that do not wire known aids.
+    known_aids_resolver: Option<Arc<crate::app::known_aids_resolver::KnownAidResolver>>,
     devices: Mutex<HashMap<String, DeviceEntry>>,
     processed: Mutex<HashSet<String>>,
 
@@ -508,6 +182,21 @@ pub struct Coordinator {
     /// Scanner's later re-match retries them; here the main loop's
     /// Deferred pass does).
     deferred: Mutex<HashSet<String>>,
+    /// Authoritative adapter READY gate mirrored from the manager's
+    /// AdapterPowerChanged events (default ready so pure coordinator
+    /// tests without an adapter keep their historical behavior).
+    adapter_ready: AtomicBool,
+    adapter_generation: AtomicU64,
+    last_adapter_state: Mutex<Option<AdapterPowerState>>,
+    /// Devices whose DeviceRemoved arrived while the adapter was not
+    /// READY: adapter-induced teardown, identity and retry history are
+    /// preserved and the normal connect dispatch resumes when BlueZ
+    /// re-exports the device after power-on.
+    detached_devices: Mutex<HashSet<String>>,
+    /// Devices that were connected when the adapter left READY. On the
+    /// next READY their reconnect workers are re-armed if BlueZ kept
+    /// the paired Device1 object instead of removing it.
+    pending_adapter_recovery: Mutex<HashSet<String>>,
     /// The last volume byte the application APPLIED : the
     /// GUI manual write or a previous post-connect write recorded it,
     /// So a later post-connect write re-asserts what the user last
@@ -553,6 +242,8 @@ impl Coordinator {
     pub fn new(policy: Policy, deps: Arc<dyn CoordinatorDeps>, logger: Logger) -> Self {
         Self {
             policy,
+            live_device_lists: Mutex::new(None),
+            known_aids_resolver: None,
             devices: Mutex::new(HashMap::new()),
             processed: Mutex::new(HashSet::new()),
             cooldown: None,
@@ -560,6 +251,11 @@ impl Coordinator {
             removal: std::sync::OnceLock::new(),
             controller: std::sync::OnceLock::new(),
             deferred: Mutex::new(HashSet::new()),
+            adapter_ready: AtomicBool::new(true),
+            adapter_generation: AtomicU64::new(0),
+            last_adapter_state: Mutex::new(None),
+            detached_devices: Mutex::new(HashSet::new()),
+            pending_adapter_recovery: Mutex::new(HashSet::new()),
             last_volume: Mutex::new(None),
             deps,
             logger,
@@ -571,33 +267,119 @@ impl Coordinator {
     /// Confirmed write — GUI manual or post-connect): later
     /// Post-connect writes and the sink's `VOLUME` sync carry it.
     pub fn note_applied_volume(&self, byte: u8) {
-        *self.last_volume.lock().unwrap() = Some(byte);
+        *self.last_volume.lock_recover() = Some(byte);
     }
 
     /// The startup seed: the configured startup volume
     /// (`ASHA.SINK_VOLUME` under `ASHA.STARTUP_VOLUME_ENABLED`), so
     /// The session's first post-connect write matches the config.
     pub fn seed_volume(&self, volume: Option<i64>) {
-        *self.last_volume.lock().unwrap() = volume.map(|v| v.clamp(-128, 0) as i8 as u8);
+        *self.last_volume.lock_recover() = volume.map(|v| v.clamp(-128, 0) as i8 as u8);
     }
 
     /// The last applied volume byte (the seed, or the most recent
     /// Confirmed write): what a post-connect write re-asserts.
     pub fn last_volume(&self) -> Option<u8> {
-        *self.last_volume.lock().unwrap()
+        *self.last_volume.lock_recover()
     }
 
     #[allow(dead_code)]
     pub fn devices(&self) -> Vec<DeviceEntry> {
-        self.devices.lock().unwrap().values().cloned().collect()
+        self.devices.lock_recover().values().cloned().collect()
+    }
+
+    /// Update the live configured device identity lists (first-run
+    /// setup commit). Takes effect for subsequent classification and
+    /// manager event replays immediately.
+    pub fn set_configured_devices(&self, primary: Vec<String>, secondary: Vec<String>) {
+        *self.live_device_lists.lock_recover() = Some((primary, secondary));
+    }
+
+    /// Wire the verified known-aids resolver (bootstrap calls this
+    /// once before the coordinator is shared).
+    pub fn set_known_aids_resolver(
+        &mut self,
+        resolver: Arc<crate::app::known_aids_resolver::KnownAidResolver>,
+    ) {
+        self.known_aids_resolver = Some(resolver);
+    }
+
+    fn classify_device(&self, alias: &str, mac: &str) -> Option<DeviceKind> {
+        let live = self.live_device_lists.lock_recover();
+        let (primary, secondary): (&[String], &[String]) = match live.as_ref() {
+            Some((primary, secondary)) => (primary.as_slice(), secondary.as_slice()),
+            None => (
+                self.policy.primary_devices.as_slice(),
+                self.policy.secondary_devices.as_slice(),
+            ),
+        };
+        if let Some(kind) = policy::classify_lists(primary, secondary, alias, mac) {
+            return Some(kind);
+        }
+        // Rotation: a tracked MAC that resolves to a GATT-verified
+        // known-aid identity (store last MAC, persisted address
+        // history, or a live advert claim for that identity) matches a
+        // configured EXACT MAC entry for that identity. Advert prefix /
+        // name fragments never classify here.
+        if let Some(resolver) = self.known_aids_resolver.as_ref() {
+            if let Some(aid) = resolver.candidate_for(mac) {
+                let macs = resolver.macs_for_identity(aid.hi_sync_id, aid.side);
+                if let Some(kind) = policy::classify_identity_macs(primary, secondary, &macs) {
+                    return Some(kind);
+                }
+            }
+        }
+        None
+    }
+
+    /// Adopt a device whose full GATT identity was verified at
+    /// DeviceReady even though no candidate classification happened at
+    /// Added time (e.g. a rotated address without an advert). Returns
+    /// the classified kind when newly tracked.
+    pub fn adopt_verified_device(
+        &self,
+        mac: &str,
+        alias: &str,
+        connected: bool,
+    ) -> Option<DeviceKind> {
+        if self.devices.lock_recover().contains_key(mac) {
+            return None;
+        }
+        if self.policy.is_blacklisted(alias) || self.policy.is_blacklisted(mac) {
+            return None;
+        }
+        let kind = self.classify_device(alias, mac)?;
+        let name = if alias.trim().is_empty() {
+            mac.to_owned()
+        } else {
+            alias.to_owned()
+        };
+        let mut devices = self.devices.lock_recover();
+        if devices.contains_key(mac) {
+            return None;
+        }
+        devices.insert(
+            mac.to_owned(),
+            DeviceEntry {
+                mac: mac.to_owned(),
+                name: name.clone(),
+                kind,
+                connected,
+            },
+        );
+        drop(devices);
+        self.logger.info(&format!(
+            "[COORD] adopted verified hearing aid {name} ({mac}) as {kind:?} by its GATT-verified \
+             identity (transport address rotation)"
+        ));
+        Some(kind)
     }
 
     /// Connected primaries (the combiner/audio-start rule counts
     /// Connected devices, like device_manager.primary_count).
     pub fn primary_count(&self) -> usize {
         self.devices
-            .lock()
-            .unwrap()
+            .lock_recover()
             .values()
             .filter(|d| d.kind == DeviceKind::Primary && d.connected)
             .count()
@@ -605,8 +387,7 @@ impl Coordinator {
 
     pub fn secondary_count(&self) -> usize {
         self.devices
-            .lock()
-            .unwrap()
+            .lock_recover()
             .values()
             .filter(|d| d.kind == DeviceKind::Secondary && d.connected)
             .count()
@@ -648,12 +429,149 @@ impl Coordinator {
                     reason: "bluez-restarted".into(),
                 }]
             }
+            ManagerEvent::AdapterPowerChanged {
+                state, generation, ..
+            } => self.on_adapter_power_changed(*state, *generation),
             _ => vec![],
         }
     }
 
+    pub fn adapter_ready(&self) -> bool {
+        self.adapter_ready.load(Ordering::SeqCst)
+    }
+
+    pub fn adapter_generation(&self) -> u64 {
+        self.adapter_generation.load(Ordering::SeqCst)
+    }
+
+    /// React to the authoritative adapter power state machine. On
+    /// non-READY: clean up active stream sessions once (stop sink /
+    /// combiner) and suppress ordinary reconnect/restart loops while
+    /// preserving device identity and retry history. On READY: resume
+    /// deferred connects and normal readiness/sink recovery.
+    pub fn on_adapter_power_changed(
+        &self,
+        state: AdapterPowerState,
+        generation: u64,
+    ) -> Vec<Decision> {
+        let was_ready = self.adapter_ready.swap(state.is_ready(), Ordering::SeqCst);
+        self.adapter_generation.store(generation, Ordering::SeqCst);
+        let state_changed = {
+            let mut last = self.last_adapter_state.lock_recover();
+            let changed = *last != Some(state);
+            *last = Some(state);
+            changed
+        };
+        let mut out = Vec::new();
+        if !state.is_ready() {
+            let connected: Vec<DeviceEntry> = self
+                .devices
+                .lock_recover()
+                .values()
+                .filter(|d| d.connected)
+                .cloned()
+                .collect();
+            let mut stopped_sink = false;
+            let mut stopped_combiner = false;
+            for entry in connected {
+                if let Some(d) = self.devices.lock_recover().get_mut(&entry.mac) {
+                    d.connected = false;
+                }
+                self.pending_adapter_recovery
+                    .lock_recover()
+                    .insert(entry.mac.clone());
+                out.push(Decision::Disconnected {
+                    mac: entry.mac.clone(),
+                    name: entry.name.clone(),
+                    kind: entry.kind,
+                });
+                if entry.kind == DeviceKind::Primary && !stopped_sink {
+                    self.deps.stop_sink();
+                    out.push(Decision::SinkStop);
+                    stopped_sink = true;
+                }
+            }
+            if (self.deps.combiner_running() || was_ready) && self.deps.combiner_running() {
+                self.deps.combiner_stop();
+                out.push(Decision::CombinerStop);
+                stopped_combiner = true;
+            }
+            tracing::info!(
+                "[COORD] adapter state={} generation={}: sessions cleaned up \
+                 (sink_stopped={}, combiner_stopped={}); reconnect workers suspended, \
+                 no reconnect loop or ASHA sink restart dispatched",
+                state,
+                generation,
+                stopped_sink,
+                stopped_combiner
+            );
+            if state_changed {
+                self.logger.info(&format!(
+                    "[COORD] adapter {} (generation {}): recovery suspended; sessions cleaned up",
+                    state, generation
+                ));
+            }
+            out.push(Decision::NoOp {
+                reason: format!("adapter {state} generation {generation}: recovery suspended"),
+            });
+            out
+        } else {
+            tracing::info!(
+                "[COORD] adapter state=READY generation={}: resuming normal readiness/sink \
+                 recovery (deferred connects: {})",
+                generation,
+                self.deferred.lock_recover().len()
+            );
+            if state_changed || !was_ready {
+                self.logger.info(&format!(
+                    "[COORD] adapter READY (generation {}): pending recovery resumed",
+                    generation
+                ));
+            }
+            out.extend(self.retry_deferred_connects());
+            let pending: Vec<String> = self
+                .pending_adapter_recovery
+                .lock_recover()
+                .drain()
+                .collect();
+            for mac in pending {
+                if self.detached_devices.lock_recover().contains(&mac) {
+                    continue;
+                }
+                if self
+                    .removal
+                    .get()
+                    .is_some_and(|r| r.is_intentionally_removed(&mac))
+                {
+                    continue;
+                }
+                let Some(entry) = self.devices.lock_recover().get(&mac).cloned() else {
+                    continue;
+                };
+                if entry.connected {
+                    continue;
+                }
+                let reconnect = match entry.kind {
+                    DeviceKind::Primary => self.policy.primary_reconnect,
+                    DeviceKind::Secondary => self.policy.secondary_reconnect,
+                };
+                if reconnect && self.deps.start_secondary_reconnect(&mac, &entry.name) {
+                    tracing::info!(
+                        "[COORD] adapter READY generation={generation}: re-armed reconnect \
+                         worker for {mac} ({:?})",
+                        entry.kind
+                    );
+                }
+            }
+            out.push(Decision::NoOp {
+                reason: format!("adapter READY generation {generation}: recovery resumed"),
+            });
+            out
+        }
+    }
+
     fn on_added(&self, mac: &str, alias: &str, connected: bool) -> Vec<Decision> {
-        let Some(kind) = self.policy.classify(alias) else {
+        let Some(kind) = self.classify_device(alias, mac) else {
             return vec![Decision::NoOp {
                 reason: format!("unclassified device {alias}"),
             }];
@@ -666,22 +584,25 @@ impl Coordinator {
         // The monitor re-enumerates periodically and re-emits
         // DeviceAdded for KNOWN devices: never clobber the live
         // Connection state with a fresh entry.
+        let was_detached = self.detached_devices.lock_recover().remove(mac);
         let newly_tracked = {
-            let mut devices = self.devices.lock().unwrap();
-            !devices.contains_key(mac)
-                && devices
-                    .insert(
-                        mac.to_string(),
-                        DeviceEntry {
-                            mac: mac.to_string(),
-                            name: alias.to_string(),
-                            kind,
-                            connected: false,
-                        },
-                    )
-                    .is_none()
+            let mut devices = self.devices.lock_recover();
+            if devices.contains_key(mac) {
+                false
+            } else {
+                devices.insert(
+                    mac.to_string(),
+                    DeviceEntry {
+                        mac: mac.to_string(),
+                        name: alias.to_string(),
+                        kind,
+                        connected: false,
+                    },
+                );
+                true
+            }
         };
-        if !newly_tracked {
+        if !newly_tracked && !(was_detached && !connected && self.adapter_ready()) {
             return vec![Decision::NoOp {
                 reason: format!("tracked {alias} as {kind:?}"),
             }];
@@ -705,14 +626,13 @@ impl Coordinator {
             });
             return out;
         }
-        let entry = self.devices.lock().unwrap().get(mac).cloned();
+        let entry = self.devices.lock_recover().get(mac).cloned();
         let Some(entry) = entry else {
             return out;
         };
         let connected_now: HashMap<String, DeviceEntry> = self
             .devices
-            .lock()
-            .unwrap()
+            .lock_recover()
             .iter()
             .filter(|(_, d)| d.connected)
             .map(|(k, v)| (k.clone(), v.clone()))
@@ -762,6 +682,15 @@ impl Coordinator {
                 });
             }
         }
+        // Adapter READY gate: never dispatch Connect while the adapter
+        // is OFF/DISABLING/RESTORING/unavailable. Keep the device in
+        // the deferred set so READY resumes normal dispatch promptly.
+        if !self.adapter_ready() {
+            self.deferred.lock_recover().insert(mac.to_string());
+            return Some(Decision::NoOp {
+                reason: format!("adapter not ready: {mac} connect deferred until READY"),
+            });
+        }
         // The connection-delay dispatch gate
         // (connector.py:747-748): an active gate declines the
         // Connect cheaply — the device is re-dispatched by the
@@ -769,7 +698,7 @@ impl Coordinator {
         // Later re-match).
         if let Some(delay) = &self.connection_delay {
             if delay.is_active(std::time::Instant::now()) {
-                self.deferred.lock().unwrap().insert(mac.to_string());
+                self.deferred.lock_recover().insert(mac.to_string());
                 return Some(Decision::NoOp {
                     reason: format!("connection delay active for {mac}"),
                 });
@@ -831,7 +760,7 @@ impl Coordinator {
             // Fires while no primary is connected.
             if entry.kind == DeviceKind::Primary {
                 let primary_connected = {
-                    let devices = self.devices.lock().unwrap();
+                    let devices = self.devices.lock_recover();
                     devices
                         .values()
                         .any(|d| d.kind == DeviceKind::Primary && d.connected)
@@ -876,7 +805,7 @@ impl Coordinator {
 
     fn on_ready(&self, mac: &str) -> Vec<Decision> {
         let entry = {
-            let devices = self.devices.lock().unwrap();
+            let devices = self.devices.lock_recover();
             devices.get(mac).cloned()
         };
         // An untracked device (not classified at Added time, e.g. an
@@ -893,8 +822,7 @@ impl Coordinator {
         };
         let connected: HashMap<String, DeviceEntry> = self
             .devices
-            .lock()
-            .unwrap()
+            .lock_recover()
             .iter()
             .filter(|(_, d)| d.connected)
             .map(|(k, v)| (k.clone(), v.clone()))
@@ -914,7 +842,7 @@ impl Coordinator {
                 // Post-connect tail: trust (the pairing gate governs),
                 // Then the GATT volume when loudness is on.
                 self.deps.set_trusted(mac);
-                if let Some(d) = self.devices.lock().unwrap().get_mut(mac) {
+                if let Some(d) = self.devices.lock_recover().get_mut(mac) {
                     d.connected = true;
                 }
                 out.push(Decision::Connected {
@@ -943,7 +871,7 @@ impl Coordinator {
                         self.policy.volume_base,
                     );
                     let byte = if self.policy.per_device_volume {
-                        self.last_volume.lock().unwrap().unwrap_or(configured)
+                        self.last_volume.lock_recover().unwrap_or(configured)
                     } else {
                         configured
                     };
@@ -1005,20 +933,28 @@ impl Coordinator {
     }
 
     fn on_disconnected(&self, mac: &str) -> Vec<Decision> {
-        let entry = self.devices.lock().unwrap().get(mac).cloned();
+        let entry = self.devices.lock_recover().get(mac).cloned();
         let Some(entry) = entry else {
             return vec![];
         };
         if !entry.connected {
             return vec![];
         }
-        self.disconnect_teardown(mac, entry)
+        let suppress_recovery = !self.adapter_ready();
+        self.disconnect_teardown(mac, entry, suppress_recovery)
     }
 
     /// The primary/secondary disconnect flow (state + teardown
-    /// Decisions).
-    fn disconnect_teardown(&self, mac: &str, entry: DeviceEntry) -> Vec<Decision> {
-        if let Some(d) = self.devices.lock().unwrap().get_mut(mac) {
+    /// Decisions). `suppress_recovery` is set for adapter-induced
+    /// disconnects: sessions are cleaned up once, but no ordinary
+    /// reconnect worker / partial restart / removal loop is started.
+    fn disconnect_teardown(
+        &self,
+        mac: &str,
+        entry: DeviceEntry,
+        suppress_recovery: bool,
+    ) -> Vec<Decision> {
+        if let Some(d) = self.devices.lock_recover().get_mut(mac) {
             d.connected = false;
         }
         let mut out = vec![Decision::Disconnected {
@@ -1029,8 +965,12 @@ impl Coordinator {
         // Manager.py:862-878: the policy-driven removal on a
         // Monitor-reported loss while the application keeps running
         // (default off); a failure never changes the existing flow.
+        // Suppressed for adapter-induced disconnects: an adapter
+        // power-off must not trigger a destructive removal policy.
         if let Some(removal) = self.removal.get() {
-            removal.remove_for_unexpected_disconnect(mac);
+            if !suppress_recovery {
+                removal.remove_for_unexpected_disconnect(mac);
+            }
         }
         // Manager.py:886: the delay gate resets (when configured)
         // BEFORE the secondary-reconnect dispatch — a reconnect is
@@ -1070,24 +1010,31 @@ impl Coordinator {
                 // apply identically. The intentionally-removed
                 // guard mirrors the secondary branch (a removal
                 // decision must never be fought by a worker).
-                if self.policy.primary_reconnect {
-                    let intentionally_removed = self
-                        .removal
-                        .get()
-                        .is_some_and(|r| r.is_intentionally_removed(mac));
-                    if !intentionally_removed {
-                        self.deps.start_secondary_reconnect(mac, &entry.name);
-                    } else {
-                        self.logger.info(&format!(
-                            "[REMOVAL] {mac} intentionally removed; primary reconnect suppressed"
-                        ));
+                if suppress_recovery {
+                    tracing::info!(
+                        "[COORD] {mac} primary disconnect while adapter not READY: \
+                         reconnect worker dispatch and ASHA sink restart suppressed"
+                    );
+                } else {
+                    if self.policy.primary_reconnect {
+                        let intentionally_removed = self
+                            .removal
+                            .get()
+                            .is_some_and(|r| r.is_intentionally_removed(mac));
+                        if !intentionally_removed {
+                            self.deps.start_secondary_reconnect(mac, &entry.name);
+                        } else {
+                            self.logger.info(&format!(
+                                "[REMOVAL] {mac} intentionally removed; primary reconnect suppressed"
+                            ));
+                        }
                     }
-                }
-                if self.policy.reconnect {
-                    self.deps.request_restart("primary device lost");
-                    out.push(Decision::RestartRequested {
-                        reason: "primary device lost".into(),
-                    });
+                    if self.policy.reconnect {
+                        self.deps.request_restart("primary device lost");
+                        out.push(Decision::RestartRequested {
+                            reason: "primary device lost".into(),
+                        });
+                    }
                 }
             }
             DeviceKind::Secondary => {
@@ -1098,7 +1045,12 @@ impl Coordinator {
                 // Reconnected: the removal policy decided, and a
                 // Reconnect worker here would fight it into a
                 // Reconnect/pair/remove loop (manager.py:892-897).
-                if self.policy.secondary_reconnect {
+                if suppress_recovery {
+                    tracing::info!(
+                        "[COORD] {mac} secondary disconnect while adapter not READY: \
+                         reconnect worker dispatch suppressed"
+                    );
+                } else if self.policy.secondary_reconnect {
                     let intentionally_removed = self
                         .removal
                         .get()
@@ -1123,8 +1075,7 @@ impl Coordinator {
     /// Removal exit policy's device list).
     pub fn connected_macs(&self) -> Vec<String> {
         self.devices
-            .lock()
-            .unwrap()
+            .lock_recover()
             .iter()
             .filter(|(_, d)| d.connected)
             .map(|(k, _)| k.clone())
@@ -1136,7 +1087,10 @@ impl Coordinator {
     /// Connect an active delay gate declined are re-dispatched once
     /// The gate allows; still-gated devices are re-deferred.
     pub fn retry_deferred_connects(&self) -> Vec<Decision> {
-        let deferred: Vec<String> = self.deferred.lock().unwrap().drain().collect();
+        if !self.adapter_ready() {
+            return vec![];
+        }
+        let deferred: Vec<String> = self.deferred.lock_recover().drain().collect();
         if deferred.is_empty() {
             return vec![];
         }
@@ -1144,8 +1098,7 @@ impl Coordinator {
         for mac in &deferred {
             let still_known_unconnected = self
                 .devices
-                .lock()
-                .unwrap()
+                .lock_recover()
                 .get(mac)
                 .is_some_and(|d| !d.connected);
             if still_known_unconnected {
@@ -1156,16 +1109,43 @@ impl Coordinator {
     }
 
     fn on_removed(&self, mac: &str) -> Vec<Decision> {
+        if !self.adapter_ready() {
+            // Adapter-induced removal: BlueZ may tear device objects
+            // down when the adapter powers off. Teardown the session
+            // once, but keep the coordinator's device identity/entry
+            // and NEVER enter an ordinary reconnect/restart loop.
+            self.detached_devices.lock_recover().insert(mac.to_owned());
+            let entry = self.devices.lock_recover().get(mac).cloned();
+            let mut out = Vec::new();
+            if let Some(entry) = entry {
+                if entry.connected {
+                    out.extend(self.disconnect_teardown(mac, entry, true));
+                }
+            }
+            tracing::info!(
+                "[COORD] adapter-induced device removal of {mac}: identity and retry \
+                 history preserved; ordinary reconnect loop suppressed"
+            );
+            out.push(Decision::NoOp {
+                reason: format!("adapter-induced removal of {mac}: recovery suppressed"),
+            });
+            return out;
+        }
+        self.detached_devices.lock_recover().remove(mac);
         if let Some(cooldown) = &self.cooldown {
             cooldown.clear(mac);
         }
-        let entry = self.devices.lock().unwrap().remove(mac);
+        let entry = self.devices.lock_recover().remove(mac);
         let Some(entry) = entry else {
             return vec![];
         };
-        self.processed.lock().unwrap().remove(mac);
+        self.processed.lock_recover().remove(mac);
         if entry.connected {
-            self.on_disconnected(mac)
+            // Clean up the active session without entering an ordinary
+            // reconnect/restart loop from a removal event: a removal
+            // racing ahead of the adapter's Powered=false notification
+            // must not start recovery churn either.
+            self.disconnect_teardown(mac, entry, true)
         } else {
             vec![]
         }
@@ -1208,8 +1188,7 @@ impl Coordinator {
     /// Stream-control engine and the GUI read.
     pub fn connected_devices(&self) -> Vec<(String, String)> {
         self.devices
-            .lock()
-            .unwrap()
+            .lock_recover()
             .values()
             .filter(|e| e.connected)
             .map(|e| (e.mac.clone(), e.name.clone()))
@@ -1218,8 +1197,7 @@ impl Coordinator {
 
     pub fn is_device_connected(&self, mac: &str) -> bool {
         self.devices
-            .lock()
-            .unwrap()
+            .lock_recover()
             .get(mac)
             .is_some_and(|e| e.connected)
     }
@@ -1229,8 +1207,8 @@ impl Coordinator {
     }
 
     pub fn clear_all(&self) {
-        self.devices.lock().unwrap().clear();
-        self.processed.lock().unwrap().clear();
+        self.devices.lock_recover().clear();
+        self.processed.lock_recover().clear();
     }
 
     /// The partial-restart rollback with its two scopes gated
@@ -1239,1289 +1217,15 @@ impl Coordinator {
     /// Both-on case).
     pub fn clear_selective(&self, devices: bool, processed: bool) {
         if devices {
-            self.devices.lock().unwrap().clear();
+            self.devices.lock_recover().clear();
         }
         if processed {
-            self.processed.lock().unwrap().clear();
+            self.processed.lock_recover().clear();
         }
-    }
-}
-
-/// Build the manager settings from the resolved configuration (the
-/// Production D-Bus mode; tests inject a bus address).
-pub fn manager_settings(
-    resolver: &asha_config::ConfigResolver,
-    system_bus: bool,
-) -> ManagerSettings {
-    // ASHA_DBUS_ADDRESS: the documented integration-test hook (the
-    // Mock_bluez private bus); production leaves it unset and uses the
-    // System bus.
-    let bus_address = std::env::var("ASHA_DBUS_ADDRESS")
-        .ok()
-        .filter(|a| !a.is_empty());
-    ManagerSettings {
-        system_bus,
-        bus_address,
-        // APP.POLL_DEVICES_ENABLED=false: the scanner owns all automatic
-        // Discovery, so it does not start (and never stops manual discovery).
-        autostart_discovery: resolver
-            .get(
-                "BT.AUTOSTART_DISCOVERY",
-                asha_config::TypeHint::Bool,
-                None,
-                None,
-                None,
-            )
-            .as_bool()
-            .unwrap_or(true)
-            && resolver
-                .get(
-                    "APP.POLL_DEVICES_ENABLED",
-                    asha_config::TypeHint::Bool,
-                    None,
-                    None,
-                    None,
-                )
-                .as_bool()
-                .unwrap_or(true),
-        // The Python scanner's name filters (manager.py:106/138: the
-        // Primary/secondary device lists handed to the scanner, whose
-        // `_matches_filters` dispatched on name BEFORE any GATT
-        // Knowledge): the monitor reports a discovered device as a
-        // Connection candidate when its name matches one of these —
-        // ASHA characteristic validation still happens at readiness.
-        monitor: asha_bluetooth::monitor::MonitorSettings {
-            name_filters: {
-                // The same list read as Policy::from_resolver's
-                // Get_strs (APP.PRIMARY_DEVICES +
-                // APP.SECONDARY_DEVICES — the Python scanner's filter
-                // Lists).
-                let get_strs = |key: &str| -> Vec<String> {
-                    resolver
-                        .get(key, asha_config::TypeHint::List, None, None, None)
-                        .as_array()
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(|v| v.as_str().map(str::to_string))
-                                .collect()
-                        })
-                        .unwrap_or_default()
-                };
-                let mut filters = get_strs("APP.PRIMARY_DEVICES");
-                filters.extend(get_strs("APP.SECONDARY_DEVICES"));
-                filters
-            },
-            // BT.RSSI_PAIRED / BT.RSSI_UNPAIRED (both -127..=0; 0
-            // disables): the RSSI auto-connect thresholds the
-            // monitor's maybe_auto_connect consults on every
-            // observed advertisement. -127 (the registry default)
-            // accepts every observable signal; 0 restores the old
-            // "no RSSI-based auto-connect" behavior.
-            rssi_paired: resolver
-                .get(
-                    "BT.RSSI_PAIRED",
-                    asha_config::TypeHint::Int,
-                    None,
-                    None,
-                    None,
-                )
-                .as_i64()
-                .unwrap_or(-127)
-                .clamp(-127, 0) as i16,
-            rssi_unpaired: resolver
-                .get(
-                    "BT.RSSI_UNPAIRED",
-                    asha_config::TypeHint::Int,
-                    None,
-                    None,
-                    None,
-                )
-                .as_i64()
-                .unwrap_or(-127)
-                .clamp(-127, 0) as i16,
-            ..asha_bluetooth::monitor::MonitorSettings::default()
-        },
-        // APP.ENABLE_BLUETOOTH: the Python startup preflight's power
-        // Half (startup.py::enable_bluetooth -> wait_until_ready),
-        // Budgeted by DBUS.STARTUP_TIMEOUT.: the preflight
-        // Wait is event-driven (Adapter1 PropertiesChanged wakes it);
-        // The DBUS.STARTUP_POLL_INTERVAL cadence was retired.
-        adapter_power: asha_bluetooth::manager::AdapterPowerSettings {
-            enabled: resolver
-                .get(
-                    "APP.ENABLE_BLUETOOTH",
-                    asha_config::TypeHint::Bool,
-                    None,
-                    None,
-                    None,
-                )
-                .as_bool()
-                .unwrap_or(false),
-            timeout_s: resolver
-                .get(
-                    "DBUS.STARTUP_TIMEOUT",
-                    asha_config::TypeHint::Float,
-                    None,
-                    None,
-                    None,
-                )
-                .as_f64()
-                .unwrap_or(20.0)
-                .max(0.0),
-        },
-        // DBUS.CALL/CONNECT/PAIR_TIMEOUT: the registry
-        // Drives the per-call deadlines (env > file > registry default,
-        // The resolver's own precedence — the same ASHA_DBUS_* env
-        // Names the loader maps).
-        // BTP.DEVICE_NOT_AVAILABLE_MARKER (default "not available"):
-        // The connector's terminal missing-device classification text.
-        device_not_available_marker: resolver
-            .get(
-                "BTP.DEVICE_NOT_AVAILABLE_MARKER",
-                asha_config::TypeHint::Str,
-                None,
-                None,
-                None,
-            )
-            .as_str()
-            .unwrap_or("not available")
-            .to_string(),
-        //.1: the WHOLE DbusSettings snapshot resolves
-        // Through the real resolver (asha-bluetooth's
-        // `DbusSettings::from_resolver`): ENV > CLI > file > profile >
-        // Registry default for every consumed DBUS.* key — the
-        // Identities, caches/limits, classification lists, timeouts
-        // And margins included — with the registry default as the
-        // Coercion-failure fallback. (The wiring resolved
-        // Only the call/connect/pair/discovery/power-off/agent-wire/
-        // Adapter-property/probe timeouts here and left the rest on
-        // The ENV-only `from_env_with_defaults` path, so a
-        // Configuration-file value for e.g. DBUS.GATT_TIMEOUT_S or
-        // DBUS.MISSING_OBJECT_ERROR_MARKERS never reached the bus.)
-        dbus: asha_bluetooth::settings::DbusSettings::from_resolver(resolver),
-        // `DBUS.AGENT_AUTO_AUTHORIZE` (default true, the
-        // Fix): approve the Just Works pairing confirmation for
-        // Devices the manager itself tracks. The original canceled
-        // Every authorization request — a headless manager refusing
-        // Its own aid's pairing kills the link (SMP "numeric
-        // Comparison failed" -> disconnect).
-        // `DBUS.AGENT_CAPABILITY` ("NoInputNoOutput", the Python
-        // Default): the IO capability sent with RegisterAgent. The
-        // Known BlueZ spellings map to the same 'static strs; an
-        // Unknown value falls back to the registered default.
-        agent: asha_bluetooth::manager::AgentOptions {
-            auto_authorize: resolver
-                .get(
-                    "DBUS.AGENT_AUTO_AUTHORIZE",
-                    asha_config::TypeHint::Bool,
-                    None,
-                    None,
-                    None,
-                )
-                .as_bool()
-                .unwrap_or(true),
-            capability: match resolver
-                .get(
-                    "DBUS.AGENT_CAPABILITY",
-                    asha_config::TypeHint::Str,
-                    None,
-                    None,
-                    None,
-                )
-                .as_str()
-            {
-                Some("DisplayOnly") => "DisplayOnly",
-                Some("DisplayYesNo") => "DisplayYesNo",
-                Some("KeyboardOnly") => "KeyboardOnly",
-                Some("KeyboardDisplay") => "KeyboardDisplay",
-                _ => "NoInputNoOutput",
-            },
-            ..asha_bluetooth::manager::AgentOptions::default()
-        },
-        // BT.AD_TYPE / AD_LOCAL_NAME / AD_INCLUDES /
-        // AD_LEGACY_ADVERTISING and APP.DISABLE_ADVERTISEMENT: the
-        // Application's LE advertisement, registered like the Python
-        // Manager's (its default: advertise "ASHA Stream" as a
-        // Peripheral). DISABLE_ADVERTISEMENT=true (or an empty
-        // Local name) suppresses the registration.
-        advertisement: {
-            let disabled = resolver
-                .get(
-                    "APP.DISABLE_ADVERTISEMENT",
-                    asha_config::TypeHint::Bool,
-                    None,
-                    None,
-                    None,
-                )
-                .as_bool()
-                .unwrap_or(false);
-            if disabled {
-                None
-            } else {
-                let get_str = |key: &str, default: &str| {
-                    resolver
-                        .get(key, asha_config::TypeHint::Str, None, None, None)
-                        .as_str()
-                        .unwrap_or(default)
-                        .to_string()
-                };
-                let get_strs = |key: &str, default: Vec<String>| {
-                    let v = resolver.get(key, asha_config::TypeHint::List, None, None, None);
-                    v.as_array()
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(|x| x.as_str().map(str::to_string))
-                                .collect::<Vec<String>>()
-                        })
-                        .filter(|l: &Vec<String>| !l.is_empty())
-                        .unwrap_or(default)
-                };
-                Some(asha_bluetooth::advertise::AdvertisementProfile {
-                    ad_type: get_str("BT.AD_TYPE", "peripheral"),
-                    local_name: get_str("BT.AD_LOCAL_NAME", "ASHA Stream"),
-                    includes: get_strs("BT.AD_INCLUDES", vec!["tx-power".to_string()]),
-                    legacy_advertising: resolver
-                        .get(
-                            "BT.AD_LEGACY_ADVERTISING",
-                            asha_config::TypeHint::Bool,
-                            None,
-                            None,
-                            None,
-                        )
-                        .as_bool()
-                        .unwrap_or(false),
-                    ..asha_bluetooth::advertise::AdvertisementProfile::default()
-                })
-            }
-        },
-        // `DBUS.DISCOVERY_IN_PROGRESS_ERRORS` (["org.bluez.Error
-        //.InProgress"]): the discovery Start/Stop in-progress error
-        // Classification, resolved through the registry (the
-        // Phase-62 wiring left the hardcoded default list).
-        // SCAN.RECONCILE_INTERVAL (30.0;): the scanner's slow
-        // Missed-signal safety net — the loop is event-driven now, so
-        // This is a reconciliation cadence, not the driver. The legacy
-        // SCAN.POLL_INTERVAL / SCAN.DBUS_POLL_INTERVAL spellings stay
-        // File-compat aliases (resolved after, they only apply when
-        // The primary is unset).
-        scan_reconcile_interval_s: {
-            let primary = resolver.get(
-                "SCAN.RECONCILE_INTERVAL",
-                asha_config::TypeHint::Float,
-                None,
-                None,
-                None,
-            );
-            let legacy = resolver.get(
-                "SCAN.POLL_INTERVAL",
-                asha_config::TypeHint::Float,
-                None,
-                None,
-                None,
-            );
-            let fallback = resolver.get(
-                "SCAN.DBUS_POLL_INTERVAL",
-                asha_config::TypeHint::Float,
-                None,
-                None,
-                None,
-            );
-            primary
-                .as_f64()
-                .or_else(|| legacy.as_f64())
-                .or_else(|| fallback.as_f64())
-                .unwrap_or(30.0)
-                .max(0.01)
-        },
-        in_progress_markers: resolver
-            .get(
-                "DBUS.DISCOVERY_IN_PROGRESS_ERRORS",
-                asha_config::TypeHint::List,
-                None,
-                None,
-                None,
-            )
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_else(|| vec!["org.bluez.Error.InProgress".to_owned()]),
-        ..ManagerSettings::default()
     }
 }
 
 #[allow(dead_code)]
 fn _unused(v: Value) -> Value {
     json!(v)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::Mutex as StdMutex;
-
-    struct Deps {
-        connects: AtomicUsize,
-        volume_writes: StdMutex<Vec<(String, u8)>>,
-        sink_starts: AtomicUsize,
-        combiner: AtomicBool,
-        restarts: AtomicUsize,
-        shutdowns: AtomicUsize,
-        secondary_reconnect_calls: StdMutex<Vec<(String, String)>>,
-        /// Test lever: make `connect` fail (the failure decision point).
-        connect_ok: AtomicBool,
-        /// Test lever: the next `take_terminal_not_available` consumes
-        /// A terminal classification.
-        terminal_next: AtomicBool,
-        remove_on_timeout_calls: StdMutex<Vec<String>>,
-    }
-
-    impl Deps {
-        fn new() -> Arc<Self> {
-            Arc::new(Self {
-                connects: AtomicUsize::new(0),
-                volume_writes: StdMutex::new(Vec::new()),
-                sink_starts: AtomicUsize::new(0),
-                combiner: AtomicBool::new(false),
-                restarts: AtomicUsize::new(0),
-                shutdowns: AtomicUsize::new(0),
-                secondary_reconnect_calls: StdMutex::new(Vec::new()),
-                connect_ok: AtomicBool::new(true),
-                terminal_next: AtomicBool::new(false),
-                remove_on_timeout_calls: StdMutex::new(Vec::new()),
-            })
-        }
-    }
-
-    impl CoordinatorDeps for Deps {
-        fn connect(&self, _mac: &str) -> bool {
-            self.connects.fetch_add(1, Ordering::Relaxed);
-            self.connect_ok.load(Ordering::Relaxed)
-        }
-        fn take_terminal_not_available(&self, _mac: &str) -> bool {
-            self.terminal_next.swap(false, Ordering::Relaxed)
-        }
-        fn remove_on_timeout_if_enabled(&self, mac: &str) {
-            self.remove_on_timeout_calls
-                .lock()
-                .unwrap()
-                .push(mac.to_string());
-        }
-        fn set_trusted(&self, _mac: &str) -> bool {
-            true
-        }
-        fn write_volume(&self, mac: &str, _uuid: &str, byte: u8) -> bool {
-            self.volume_writes
-                .lock()
-                .unwrap()
-                .push((mac.to_string(), byte));
-            true
-        }
-        fn start_sink(&self, _mac: &str) -> bool {
-            self.sink_starts.fetch_add(1, Ordering::Relaxed);
-            true
-        }
-        fn stop_sink(&self) -> bool {
-            true
-        }
-        fn combiner_running(&self) -> bool {
-            self.combiner.load(Ordering::Relaxed)
-        }
-        fn combiner_start(&self) -> bool {
-            self.combiner.store(true, Ordering::Relaxed);
-            true
-        }
-        fn combiner_stop(&self) -> bool {
-            self.combiner.store(false, Ordering::Relaxed);
-            true
-        }
-        fn request_restart(&self, _reason: &str) {
-            self.restarts.fetch_add(1, Ordering::Relaxed);
-        }
-        fn request_shutdown(&self, _reason: &str) {
-            self.shutdowns.fetch_add(1, Ordering::Relaxed);
-        }
-        fn start_secondary_reconnect(&self, mac: &str, name: &str) -> bool {
-            self.secondary_reconnect_calls
-                .lock()
-                .unwrap()
-                .push((mac.to_string(), name.to_string()));
-            true
-        }
-        fn log(&self, _level: u8, _message: &str) {}
-    }
-
-    fn policy() -> Policy {
-        Policy {
-            audio_start_min_primary: 1,
-            audio_start_min_secondary: 1,
-            secondary_single_device_mode: true,
-            secondary_single_device_max: 1,
-            per_device_volume: true,
-            volume_base: 16,
-            clean_state: false,
-            reset_on_failure: false,
-            // The registered default DFU pattern (a DFU-mode device name
-            // Is filtered exactly as in production).
-            dfu_filter: regex::Regex::new(r"(?i)\bDFU\b").ok(),
-            primary_devices: vec!["Left Aid".into()],
-            secondary_devices: vec!["Right Aid".into()],
-            blacklist: vec![],
-            primary_only: false,
-            secondary_only: false,
-            max_devices: 2,
-            secondary_max_connections: 0,
-            auto_connect: true,
-            poll_devices_enabled: true,
-            loudness: true,
-            volume_value: "0xff".into(),
-            volume_sec_value: "0x80".into(),
-            volume_uuid: "00e4ca9e-ab14-41e4-8823-f9e70c7e91df".into(),
-            volume_sec_uuid: "00e4ca9e-ab14-41e4-8823-f9e70c7e91df".into(),
-            gatt_allow: true,
-            reconnect: false,
-            secondary_reconnect: true,
-            primary_reconnect: false,
-        }
-    }
-
-    #[test]
-    fn policy_reads_poll_devices_enabled_from_a_file_config() {
-        let file: serde_json::Map<String, serde_json::Value> =
-            serde_json::from_str(r#"{"APP": {"POLL_DEVICES_ENABLED": false}}"#).unwrap();
-        let resolver = asha_config::resolver::ConfigResolver::new(
-            asha_config::loader::ConfigLoader::new(None, None, Some(file), None).unwrap(),
-        );
-        assert!(!Policy::from_resolver(&resolver).poll_devices_enabled);
-        // The registered default (true) keeps automatic discovery on.
-        let default = asha_config::resolver::ConfigResolver::new(
-            asha_config::loader::ConfigLoader::new(None, None, None, None).unwrap(),
-        );
-        assert!(Policy::from_resolver(&default).poll_devices_enabled);
-        //... and the autostart gate follows the same key.
-        assert!(!manager_settings(&resolver, true).autostart_discovery);
-        assert!(manager_settings(&default, true).autostart_discovery);
-    }
-    #[test]
-    fn policy_reads_loudness_from_a_file_config() {
-        let file: serde_json::Map<String, serde_json::Value> = serde_json::from_str(
-            r#"{"APP": {"PRIMARY_DEVICES": ["LeftAid"], "LOUDNESS": true}, "GATT": {"VOLUME_VALUE": "0xd8"}}"#,
-        )
-        .unwrap();
-        let resolver = asha_config::resolver::ConfigResolver::new(
-            asha_config::loader::ConfigLoader::new(None, None, Some(file), None).unwrap(),
-        );
-        let p = Policy::from_resolver(&resolver);
-        assert!(
-            p.loudness,
-            "loudness must read the file's APP.LOUDNESS=true"
-        );
-        assert_eq!(p.volume_value, "0xd8");
-    }
-
-    #[test]
-    fn name_matching_is_the_python_substring_semantics() {
-        // `Connector._filter_device` —
-        // `any(p in name for p in primary_devices)`: a CASE-SENSITIVE
-        // SUBSTRING match, so a configured "Left Aid" matches
-        // "Left Aid (DFU)" or "My Left Aid 2" (the old Rust code used
-        // Case-insensitive exact equality; finding).
-        let p = policy();
-        assert_eq!(p.classify("Left Aid"), Some(DeviceKind::Primary));
-        assert_eq!(p.classify("Left Aid (DFU)"), Some(DeviceKind::Primary));
-        assert_eq!(p.classify("My Left Aid 2"), Some(DeviceKind::Primary));
-        assert_eq!(p.classify("Right Aid"), Some(DeviceKind::Secondary));
-        assert_eq!(
-            p.classify("Right Aid (backup)"),
-            Some(DeviceKind::Secondary)
-        );
-        // Case-sensitive like the Python `in` operator.
-        assert_eq!(p.classify("left aid"), None);
-        assert_eq!(p.classify("Other Device"), None);
-    }
-
-    #[test]
-    fn dfu_mode_devices_are_filtered_before_any_connect() {
-        // The legacy connector's DFU gate (APP.FILTER_DFU +
-        // REGEX.DFU_PATTERN, default on): a DFU-mode hearing aid is
-        // Rejected by name before any connect attempt.
-        let p = policy();
-        let mut connected = HashMap::new();
-        let action = p.admit(
-            &DeviceKind::Primary,
-            "Left Aid DFU",
-            "AA:BB:CC:DD:EE:01",
-            &connected,
-        );
-        assert!(
-            matches!(action, Action::SkipPolicy),
-            "DFU name rejected: {action:?}"
-        );
-        connected.clear();
-        let action = p.admit(
-            &DeviceKind::Primary,
-            "Left Aid",
-            "AA:BB:CC:DD:EE:01",
-            &connected,
-        );
-        assert!(
-            matches!(action, Action::Connect),
-            "normal names connect: {action:?}"
-        );
-    }
-
-    #[test]
-    fn primary_ready_connects_applies_volume_starts_sink() {
-        let deps = Deps::new();
-        let c = Coordinator::new(
-            policy(),
-            Arc::clone(&deps) as Arc<dyn CoordinatorDeps>,
-            Logger::new("T"),
-        );
-        c.on_event(&ManagerEvent::DeviceAdded {
-            mac: "AA".into(),
-            alias: "Left Aid".into(),
-            connected: false,
-            rssi: 0,
-            battery: None,
-            advert: None,
-        });
-        let decisions = c.on_event(&ManagerEvent::DeviceReady {
-            mac: "AA".into(),
-            path: "/org/bluez/hci0/dev_AA".into(),
-        });
-        assert!(decisions
-            .iter()
-            .any(|d| matches!(d, Decision::ConnectAttempted { .. })));
-        assert_eq!(deps.volume_writes.lock().unwrap().len(), 1);
-        assert_eq!(deps.sink_starts.load(Ordering::Relaxed), 1);
-        // No secondary yet: no combiner
-        assert!(!deps.combiner.load(Ordering::Relaxed));
-    }
-
-    #[test]
-    fn post_connect_write_reasserts_the_last_applied_volume() {
-        //: the user's most recent volume choice (a GUI manual
-        // Write or an earlier post-connect write) must survive a
-        // Reconnect; the static GATT.VOLUME_VALUE / VOLUME_SEC_VALUE
-        // Are only the no-history fallback.
-        let deps = Deps::new();
-        let c = Coordinator::new(
-            policy(),
-            Arc::clone(&deps) as Arc<dyn CoordinatorDeps>,
-            Logger::new("T"),
-        );
-        // The session seed (the configured ASHA.SINK_VOLUME):
-        // -24 = 0xE8, applied at the first connect.
-        c.seed_volume(Some(-24));
-        c.on_event(&ManagerEvent::DeviceAdded {
-            mac: "AA".into(),
-            alias: "Left Aid".into(),
-            connected: false,
-            rssi: 0,
-            battery: None,
-            advert: None,
-        });
-        let decisions = c.on_event(&ManagerEvent::DeviceReady {
-            mac: "AA".into(),
-            path: "/org/bluez/hci0/dev_AA".into(),
-        });
-        assert_eq!(deps.volume_writes.lock().unwrap().last().unwrap().1, 0xE8);
-        assert!(decisions
-            .iter()
-            .any(|d| matches!(d, Decision::VolumeApplied { byte: 0xE8, .. })));
-
-        // The user picks a new volume (0xD8 = -40): a device
-        // Connecting afterwards gets the NEW value, not the static
-        // Per-kind value (0x80 for a secondary).
-        c.note_applied_volume(0xD8);
-        c.on_event(&ManagerEvent::DeviceAdded {
-            mac: "BB".into(),
-            alias: "Right Aid".into(),
-            connected: false,
-            rssi: 0,
-            battery: None,
-            advert: None,
-        });
-        c.on_event(&ManagerEvent::DeviceReady {
-            mac: "BB".into(),
-            path: "/org/bluez/hci0/dev_BB".into(),
-        });
-        assert_eq!(deps.volume_writes.lock().unwrap().last().unwrap().1, 0xD8);
-
-        // No history at all: the static per-kind fallback stands
-        // (0xff — policy's GATT.VOLUME_VALUE).
-        let deps2 = Deps::new();
-        let c2 = Coordinator::new(
-            policy(),
-            Arc::clone(&deps2) as Arc<dyn CoordinatorDeps>,
-            Logger::new("T"),
-        );
-        c2.on_event(&ManagerEvent::DeviceAdded {
-            mac: "AA".into(),
-            alias: "Left Aid".into(),
-            connected: false,
-            rssi: 0,
-            battery: None,
-            advert: None,
-        });
-        c2.on_event(&ManagerEvent::DeviceReady {
-            mac: "AA".into(),
-            path: "/org/bluez/hci0/dev_AA".into(),
-        });
-        assert_eq!(deps2.volume_writes.lock().unwrap().last().unwrap().1, 0xff);
-    }
-
-    #[test]
-    fn both_sides_connected_starts_combiner() {
-        let deps = Deps::new();
-        let c = Coordinator::new(
-            policy(),
-            Arc::clone(&deps) as Arc<dyn CoordinatorDeps>,
-            Logger::new("T"),
-        );
-        for (mac, alias) in [("AA", "Left Aid"), ("BB", "Right Aid")] {
-            c.on_event(&ManagerEvent::DeviceAdded {
-                mac: mac.into(),
-                alias: alias.into(),
-                connected: false,
-                rssi: 0,
-                battery: None,
-                advert: None,
-            });
-            c.on_event(&ManagerEvent::DeviceReady {
-                mac: mac.into(),
-                path: format!("/org/bluez/hci0/dev_{mac}"),
-            });
-        }
-        assert!(deps.combiner.load(Ordering::Relaxed));
-        // Secondary disconnect stops the combiner
-        c.on_event(&ManagerEvent::DeviceDisconnected { mac: "BB".into() });
-        assert!(!deps.combiner.load(Ordering::Relaxed));
-    }
-
-    #[test]
-    fn primary_disconnect_without_reconnect_keeps_the_session_running() {
-        // With APP.RECONNECT disabled the Python manager
-        // Continues after a primary loss — no shutdown, no restart (the
-        // Previous Rust code requested shutdown; finding).
-        let deps = Deps::new();
-        let mut p = policy();
-        p.reconnect = false;
-        let c = Coordinator::new(
-            p,
-            Arc::clone(&deps) as Arc<dyn CoordinatorDeps>,
-            Logger::new("T"),
-        );
-        c.on_event(&ManagerEvent::DeviceAdded {
-            mac: "AA".into(),
-            alias: "Left Aid".into(),
-            connected: false,
-            rssi: 0,
-            battery: None,
-            advert: None,
-        });
-        c.on_event(&ManagerEvent::DeviceReady {
-            mac: "AA".into(),
-            path: String::new(),
-        });
-        c.on_event(&ManagerEvent::DeviceDisconnected { mac: "AA".into() });
-        assert_eq!(deps.shutdowns.load(Ordering::Relaxed), 0);
-        assert_eq!(deps.restarts.load(Ordering::Relaxed), 0);
-        // Stage D, default OFF: a primary loss keeps the historical
-        // path (no worker dispatch; the restart policy decides).
-        assert!(deps.secondary_reconnect_calls.lock().unwrap().is_empty());
-    }
-
-    #[test]
-    fn primary_disconnect_with_primary_reconnect_enabled_dispatches_the_shared_engine() {
-        // RECONN.PRIMARY_ENABLED ON (the explicit opt-in): the same
-        // engine owns primary recovery — worker dispatched, and the
-        // restart path still runs per APP.RECONNECT.
-        let deps = Deps::new();
-        let mut p = policy();
-        p.reconnect = false;
-        p.primary_reconnect = true;
-        let c = Coordinator::new(
-            p,
-            Arc::clone(&deps) as Arc<dyn CoordinatorDeps>,
-            Logger::new("T"),
-        );
-        c.on_event(&ManagerEvent::DeviceAdded {
-            mac: "AA".into(),
-            alias: "Left Aid".into(),
-            connected: false,
-            rssi: 0,
-            battery: None,
-            advert: None,
-        });
-        c.on_event(&ManagerEvent::DeviceReady {
-            mac: "AA".into(),
-            path: String::new(),
-        });
-        c.on_event(&ManagerEvent::DeviceDisconnected { mac: "AA".into() });
-        let calls = deps.secondary_reconnect_calls.lock().unwrap();
-        assert_eq!(
-            calls.len(),
-            1,
-            "the shared engine is dispatched for the primary"
-        );
-        assert_eq!(calls[0].0, "AA");
-        assert_eq!(deps.restarts.load(Ordering::Relaxed), 0);
-    }
-
-    #[test]
-    fn primary_disconnect_with_combiner_stops_it_when_a_side_empties() {
-        // Manager.py:872-876: the combiner stops when primary_count==0
-        // OR secondary_count==0 — and is never started on disconnect.
-        let deps = Deps::new();
-        let c = Coordinator::new(
-            policy(),
-            Arc::clone(&deps) as Arc<dyn CoordinatorDeps>,
-            Logger::new("T"),
-        );
-        // Both sides connected, combiner running (the connect flow).
-        for (mac, alias) in [("AA", "Left Aid"), ("BB", "Right Aid")] {
-            c.on_event(&ManagerEvent::DeviceAdded {
-                mac: mac.into(),
-                alias: alias.into(),
-                connected: false,
-                rssi: 0,
-                battery: None,
-                advert: None,
-            });
-            c.on_event(&ManagerEvent::DeviceReady {
-                mac: mac.into(),
-                path: String::new(),
-            });
-        }
-        assert!(deps.combiner.load(Ordering::Relaxed));
-        // Primary loss empties the primary side: combiner stops.
-        c.on_event(&ManagerEvent::DeviceDisconnected { mac: "AA".into() });
-        assert!(!deps.combiner.load(Ordering::Relaxed));
-        assert_eq!(deps.shutdowns.load(Ordering::Relaxed), 0);
-    }
-
-    #[test]
-    fn secondary_loss_dispatches_the_reconnect_worker_once() {
-        // Manager.py:889-894: RECONN.SECONDARY_ENABLED (the registered
-        // Default) dispatches the reconnect worker with (mac, name).
-        // A repeated disconnect event for the same device does not
-        // Double-dispatch (the device is already disconnected).
-        let deps = Deps::new();
-        let c = Coordinator::new(
-            policy(),
-            Arc::clone(&deps) as Arc<dyn CoordinatorDeps>,
-            Logger::new("T"),
-        );
-        c.on_event(&ManagerEvent::DeviceAdded {
-            mac: "BB".into(),
-            alias: "Right Aid".into(),
-            connected: false,
-            rssi: 0,
-            battery: None,
-            advert: None,
-        });
-        c.on_event(&ManagerEvent::DeviceReady {
-            mac: "BB".into(),
-            path: String::new(),
-        });
-        c.on_event(&ManagerEvent::DeviceDisconnected { mac: "BB".into() });
-        c.on_event(&ManagerEvent::DeviceDisconnected { mac: "BB".into() });
-        assert_eq!(
-            *deps.secondary_reconnect_calls.lock().unwrap(),
-            vec![("BB".to_string(), "Right Aid".to_string())]
-        );
-    }
-
-    struct OkRemovalBackend;
-
-    impl crate::app::removal_policy::RemovalBackend for OkRemovalBackend {
-        fn remove(&self, _mac: &str) -> bool {
-            true
-        }
-    }
-
-    struct FailingRemovalBackend;
-
-    impl crate::app::removal_policy::RemovalBackend for FailingRemovalBackend {
-        fn remove(&self, _mac: &str) -> bool {
-            false
-        }
-    }
-
-    #[test]
-    fn intentional_removal_suppresses_reconnect_and_dispatch() {
-        // Manager.py:892-897 + connector.py:1541-1543: a policy-removed
-        // Secondary is not reconnected, and its rediscovery is refused
-        // By the dispatch gate (no reconnect/pair/remove loop).
-        let deps = Deps::new();
-        let c = Coordinator::new(
-            policy(),
-            Arc::clone(&deps) as Arc<dyn CoordinatorDeps>,
-            Logger::new("T"),
-        );
-        let removal = crate::app::removal_policy::RemovalPolicy::new(
-            crate::app::removal_policy::RemovalSettings {
-                on_unexpected_disconnect: true,
-                ..Default::default()
-            },
-            Arc::new(OkRemovalBackend),
-            Logger::new("REMOVAL"),
-        );
-        let _ = c.removal.set(removal);
-        c.on_event(&ManagerEvent::DeviceAdded {
-            mac: "BB".into(),
-            alias: "Right Aid".into(),
-            connected: false,
-            rssi: 0,
-            battery: None,
-            advert: None,
-        });
-        c.on_event(&ManagerEvent::DeviceReady {
-            mac: "BB".into(),
-            path: String::new(),
-        });
-        //  One more than the pre-fix count: the Python-scanner
-        // Dispatch at ADDED time now fires a guarded connect attempt
-        // (the readiness path keeps its verify-connect and tail).
-        assert_eq!(deps.connects.load(Ordering::Relaxed), 2);
-        // The unexpected loss: the policy removes the device (register)
-        // And the secondary reconnect is SUPPRESSED.
-        c.on_event(&ManagerEvent::DeviceDisconnected { mac: "BB".into() });
-        assert!(deps.secondary_reconnect_calls.lock().unwrap().is_empty());
-        assert!(c
-            .removal
-            .get()
-            .is_some_and(|r| r.is_intentionally_removed("BB")));
-        // Rediscovery (a reordered/duplicate Added+Ready): the dispatch
-        // Gate refuses — no second connect attempt.
-        c.on_event(&ManagerEvent::DeviceAdded {
-            mac: "BB".into(),
-            alias: "Right Aid".into(),
-            connected: false,
-            rssi: 0,
-            battery: None,
-            advert: None,
-        });
-        c.on_event(&ManagerEvent::DeviceReady {
-            mac: "BB".into(),
-            path: String::new(),
-        });
-        //  One more than the pre-fix count: the Python-scanner
-        // Dispatch at ADDED time now fires a guarded connect attempt
-        // (the readiness path keeps its verify-connect and tail).
-        assert_eq!(deps.connects.load(Ordering::Relaxed), 2);
-    }
-
-    #[test]
-    fn removal_backend_failure_preserves_the_normal_reconnect() {
-        // A failed removal never changes the existing flow: the device
-        // Stays registered as NOT removed, so the reconnect dispatches
-        // Normally (removal_policy.py's failure contract).
-        let deps = Deps::new();
-        let c = Coordinator::new(
-            policy(),
-            Arc::clone(&deps) as Arc<dyn CoordinatorDeps>,
-            Logger::new("T"),
-        );
-        let removal = crate::app::removal_policy::RemovalPolicy::new(
-            crate::app::removal_policy::RemovalSettings {
-                on_unexpected_disconnect: true,
-                ..Default::default()
-            },
-            Arc::new(FailingRemovalBackend),
-            Logger::new("REMOVAL"),
-        );
-        let _ = c.removal.set(removal);
-        c.on_event(&ManagerEvent::DeviceAdded {
-            mac: "BB".into(),
-            alias: "Right Aid".into(),
-            connected: false,
-            rssi: 0,
-            battery: None,
-            advert: None,
-        });
-        c.on_event(&ManagerEvent::DeviceReady {
-            mac: "BB".into(),
-            path: String::new(),
-        });
-        c.on_event(&ManagerEvent::DeviceDisconnected { mac: "BB".into() });
-        assert_eq!(
-            *deps.secondary_reconnect_calls.lock().unwrap(),
-            vec![("BB".to_string(), "Right Aid".to_string())]
-        );
-    }
-
-    #[test]
-    fn permanent_failure_routes_to_on_connect_failure_and_blocks_rediscovery() {
-        // Connector.py:418-423: the CONSUMED terminal classification
-        // Routes the failure decision point to ON_CONNECT_FAILURE (not
-        // ON_RETRY_EXHAUSTED); the intentional-removal register then
-        // Refuses the device's rediscovery (no reconnect/pair/remove
-        // Loop), and APP.REMOVE_ON_TIMEOUT's direct hook ran first.
-        let deps = Deps::new();
-        deps.connect_ok.store(false, Ordering::Relaxed);
-        deps.terminal_next.store(true, Ordering::Relaxed);
-        let c = Coordinator::new(
-            policy(),
-            Arc::clone(&deps) as Arc<dyn CoordinatorDeps>,
-            Logger::new("T"),
-        );
-        let removal = crate::app::removal_policy::RemovalPolicy::new(
-            crate::app::removal_policy::RemovalSettings {
-                on_connect_failure: true,
-                ..Default::default()
-            },
-            Arc::new(OkRemovalBackend),
-            Logger::new("REMOVAL"),
-        );
-        let _ = c.removal.set(removal);
-        c.on_event(&ManagerEvent::DeviceAdded {
-            mac: "BB".into(),
-            alias: "Right Aid".into(),
-            connected: false,
-            rssi: 0,
-            battery: None,
-            advert: None,
-        });
-        c.on_event(&ManagerEvent::DeviceReady {
-            mac: "BB".into(),
-            path: String::new(),
-        });
-        assert_eq!(deps.connects.load(Ordering::Relaxed), 1);
-        // The direct removal hook ran (connector.py:406-407) BEFORE the
-        // Policy call.
-        assert_eq!(
-            *deps.remove_on_timeout_calls.lock().unwrap(),
-            vec!["BB".to_string()]
-        );
-        // The permanent classification was consumed at the decision
-        // Point (one-shot).
-        assert!(!deps.terminal_next.load(Ordering::Relaxed));
-        // Registered as intentionally removed: rediscovery is refused.
-        assert!(c
-            .removal
-            .get()
-            .is_some_and(|r| r.is_intentionally_removed("BB")));
-        c.on_event(&ManagerEvent::DeviceAdded {
-            mac: "BB".into(),
-            alias: "Right Aid".into(),
-            connected: false,
-            rssi: 0,
-            battery: None,
-            advert: None,
-        });
-        c.on_event(&ManagerEvent::DeviceReady {
-            mac: "BB".into(),
-            path: String::new(),
-        });
-        assert_eq!(
-            deps.connects.load(Ordering::Relaxed),
-            1,
-            "the dispatch gate refuses the removed device"
-        );
-    }
-
-    #[test]
-    fn transient_failure_never_reaches_the_permanent_policy() {
-        // Connector.py:419-423: a TRANSIENT failure (no terminal
-        // Classification) is never marked an intentional removal
-        // Through the permanent path — only ON_RETRY_EXHAUSTED (off
-        // Here) applies, so the device stays reconnectable.
-        let deps = Deps::new();
-        deps.connect_ok.store(false, Ordering::Relaxed);
-        let c = Coordinator::new(
-            policy(),
-            Arc::clone(&deps) as Arc<dyn CoordinatorDeps>,
-            Logger::new("T"),
-        );
-        let removal = crate::app::removal_policy::RemovalPolicy::new(
-            crate::app::removal_policy::RemovalSettings {
-                on_connect_failure: true,
-                ..Default::default()
-            },
-            Arc::new(OkRemovalBackend),
-            Logger::new("REMOVAL"),
-        );
-        let _ = c.removal.set(removal);
-        c.on_event(&ManagerEvent::DeviceAdded {
-            mac: "BB".into(),
-            alias: "Right Aid".into(),
-            connected: false,
-            rssi: 0,
-            battery: None,
-            advert: None,
-        });
-        c.on_event(&ManagerEvent::DeviceReady {
-            mac: "BB".into(),
-            path: String::new(),
-        });
-        assert!(
-            !c.removal
-                .get()
-                .is_some_and(|r| r.is_intentionally_removed("BB")),
-            "a transient failure is never an intentional removal"
-        );
-        // And the device remains dispatchable.
-        c.on_event(&ManagerEvent::DeviceAdded {
-            mac: "BB".into(),
-            alias: "Right Aid".into(),
-            connected: false,
-            rssi: 0,
-            battery: None,
-            advert: None,
-        });
-        c.on_event(&ManagerEvent::DeviceReady {
-            mac: "BB".into(),
-            path: String::new(),
-        });
-        //  One more than the pre-fix count: the Python-scanner
-        // Dispatch at ADDED time now fires a guarded connect attempt
-        // (the readiness path keeps its verify-connect and tail).
-        assert_eq!(deps.connects.load(Ordering::Relaxed), 3);
-    }
-
-    #[test]
-    fn primary_disconnect_with_reconnect_requests_restart() {
-        let deps = Deps::new();
-        let mut p = policy();
-        p.reconnect = true;
-        let c = Coordinator::new(
-            p,
-            Arc::clone(&deps) as Arc<dyn CoordinatorDeps>,
-            Logger::new("T"),
-        );
-        c.on_event(&ManagerEvent::DeviceAdded {
-            mac: "AA".into(),
-            alias: "Left Aid".into(),
-            connected: false,
-            rssi: 0,
-            battery: None,
-            advert: None,
-        });
-        c.on_event(&ManagerEvent::DeviceReady {
-            mac: "AA".into(),
-            path: String::new(),
-        });
-        c.on_event(&ManagerEvent::DeviceDisconnected { mac: "AA".into() });
-        assert_eq!(deps.restarts.load(Ordering::Relaxed), 1);
-    }
-
-    #[test]
-    fn unclassified_and_blacklisted_devices_are_ignored() {
-        let deps = Deps::new();
-        let mut p = policy();
-        p.blacklist = vec!["Left Aid".into()];
-        let c = Coordinator::new(
-            p,
-            Arc::clone(&deps) as Arc<dyn CoordinatorDeps>,
-            Logger::new("T"),
-        );
-        c.on_event(&ManagerEvent::DeviceAdded {
-            mac: "CC".into(),
-            alias: "Unknown".into(),
-            connected: false,
-            rssi: 0,
-            battery: None,
-            advert: None,
-        });
-        c.on_event(&ManagerEvent::DeviceReady {
-            mac: "CC".into(),
-            path: String::new(),
-        });
-        assert_eq!(deps.connects.load(Ordering::Relaxed), 0);
-        c.on_event(&ManagerEvent::DeviceAdded {
-            mac: "AA".into(),
-            alias: "Left Aid".into(),
-            connected: false,
-            rssi: 0,
-            battery: None,
-            advert: None,
-        });
-        c.on_event(&ManagerEvent::DeviceReady {
-            mac: "AA".into(),
-            path: String::new(),
-        });
-        assert_eq!(deps.connects.load(Ordering::Relaxed), 0, "blacklisted");
-    }
-
-    #[test]
-    fn max_devices_limits_admission() {
-        let deps = Deps::new();
-        let mut p = policy();
-        p.max_devices = 1;
-        let c = Coordinator::new(
-            p,
-            Arc::clone(&deps) as Arc<dyn CoordinatorDeps>,
-            Logger::new("T"),
-        );
-        for (mac, alias) in [("AA", "Left Aid"), ("BB", "Right Aid")] {
-            c.on_event(&ManagerEvent::DeviceAdded {
-                mac: mac.into(),
-                alias: alias.into(),
-                connected: false,
-                rssi: 0,
-                battery: None,
-                advert: None,
-            });
-            c.on_event(&ManagerEvent::DeviceReady {
-                mac: mac.into(),
-                path: String::new(),
-            });
-        }
-        //  One more than the pre-fix count: the Python-scanner
-        // Dispatch at ADDED time now fires a guarded connect attempt
-        // (the readiness path keeps its verify-connect and tail).
-        assert_eq!(deps.connects.load(Ordering::Relaxed), 2);
-    }
-
-    #[test]
-    fn sink_connected_false_line_triggers_disconnect_path() {
-        let deps = Deps::new();
-        let c = Coordinator::new(
-            policy(),
-            Arc::clone(&deps) as Arc<dyn CoordinatorDeps>,
-            Logger::new("T"),
-        );
-        c.on_event(&ManagerEvent::DeviceAdded {
-            mac: "AA".into(),
-            alias: "Left Aid".into(),
-            connected: false,
-            rssi: 0,
-            battery: None,
-            advert: None,
-        });
-        c.on_event(&ManagerEvent::DeviceReady {
-            mac: "AA".into(),
-            path: String::new(),
-        });
-        let out = c.on_sink_line(&SinkLine::Changed {
-            mac: "AA".into(),
-            key: "Connected".into(),
-            value: "false".into(),
-        });
-        assert!(out
-            .iter()
-            .any(|d| matches!(d, Decision::Disconnected { .. })));
-    }
-
-    // ------------------------------------------------------------------
-    //: the Python scanner's dispatch at ADDED time
-    // (scanner.py::_maybe_dispatch): a newly tracked, classified,
-    // Not-yet-connected device gets ONE guarded connect attempt; an
-    // Already-connected sighting defers to the readiness adoption; a
-    // Known device never re-dispatches; unclassified never dispatch.
-    // ------------------------------------------------------------------
-
-    #[test]
-    fn added_time_dispatch_fires_once_for_new_devices() {
-        let deps = Deps::new();
-        let c = Coordinator::new(
-            policy(),
-            Arc::clone(&deps) as Arc<dyn CoordinatorDeps>,
-            Logger::new("T"),
-        );
-        let out = c.on_event(&ManagerEvent::DeviceAdded {
-            mac: "AA".into(),
-            alias: "Left Aid".into(),
-            connected: false,
-            rssi: 0,
-            battery: None,
-            advert: None,
-        });
-        // One dispatch: ConnectAttempted is among the decisions.
-        assert!(out
-            .iter()
-            .any(|d| matches!(d, Decision::ConnectAttempted { mac, .. } if mac == "AA")));
-        assert_eq!(deps.connects.load(Ordering::Relaxed), 1);
-        // Re-sighting (the monitor re-enumerates and re-emits Added for
-        // Known devices): NO second dispatch.
-        let out2 = c.on_event(&ManagerEvent::DeviceAdded {
-            mac: "AA".into(),
-            alias: "Left Aid".into(),
-            connected: false,
-            rssi: 0,
-            battery: None,
-            advert: None,
-        });
-        assert!(!out2
-            .iter()
-            .any(|d| matches!(d, Decision::ConnectAttempted { .. })));
-        assert_eq!(deps.connects.load(Ordering::Relaxed), 1);
-    }
-
-    #[test]
-    fn added_connected_device_skips_dispatch_adoption_via_ready() {
-        let deps = Deps::new();
-        let c = Coordinator::new(
-            policy(),
-            Arc::clone(&deps) as Arc<dyn CoordinatorDeps>,
-            Logger::new("T"),
-        );
-        // The app-start-while-connected case: the Added sighting
-        // Carries connected=true — dispatch is SKIPPED (the Python
-        // Scanner's connection-state gate) and adoption happens at
-        // Readiness.
-        let out = c.on_event(&ManagerEvent::DeviceAdded {
-            mac: "AA".into(),
-            alias: "Left Aid".into(),
-            connected: true,
-            rssi: 0,
-            battery: None,
-            advert: None,
-        });
-        assert!(!out
-            .iter()
-            .any(|d| matches!(d, Decision::ConnectAttempted { .. })));
-        assert_eq!(deps.connects.load(Ordering::Relaxed), 0);
-        let ready = c.on_event(&ManagerEvent::DeviceReady {
-            mac: "AA".into(),
-            path: String::new(),
-        });
-        assert!(ready
-            .iter()
-            .any(|d| matches!(d, Decision::Connected { .. })));
-        assert_eq!(deps.connects.load(Ordering::Relaxed), 1);
-    }
-
-    #[test]
-    fn unclassified_and_secondary_added_devices_follow_policy() {
-        let deps = Deps::new();
-        let c = Coordinator::new(
-            policy(),
-            Arc::clone(&deps) as Arc<dyn CoordinatorDeps>,
-            Logger::new("T"),
-        );
-        // Unclassified: never dispatched.
-        let out = c.on_event(&ManagerEvent::DeviceAdded {
-            mac: "CC".into(),
-            alias: "Unknown Gadget".into(),
-            connected: false,
-            rssi: 0,
-            battery: None,
-            advert: None,
-        });
-        assert!(!out
-            .iter()
-            .any(|d| matches!(d, Decision::ConnectAttempted { .. })));
-        assert_eq!(deps.connects.load(Ordering::Relaxed), 0);
-        // A SECONDARY name match DOES dispatch at Added time (the
-        // Python scanner's filter covered primary + secondary).
-        let out2 = c.on_event(&ManagerEvent::DeviceAdded {
-            mac: "BB".into(),
-            alias: "Right Aid".into(),
-            connected: false,
-            rssi: 0,
-            battery: None,
-            advert: None,
-        });
-        assert!(out2
-            .iter()
-            .any(|d| matches!(d, Decision::ConnectAttempted { mac, .. } if mac == "BB")));
-        assert_eq!(deps.connects.load(Ordering::Relaxed), 1);
-    }
 }

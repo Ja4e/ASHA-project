@@ -10,6 +10,7 @@
 //! unbounded recursion. Cross-thread publishes remain fully synchronous
 //! and independent — each thread has its own queue.
 
+use crate::poison::PoisonPolicy;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -94,7 +95,7 @@ impl EventBus {
         F: Fn(&Event) + Send + Sync + 'static,
     {
         let id = self.inner.next_id.fetch_add(1, Ordering::SeqCst) + 1;
-        let mut listeners = self.inner.listeners.lock().unwrap();
+        let mut listeners = self.inner.listeners.lock_recover();
         listeners
             .entry(event.to_string())
             .or_default()
@@ -145,8 +146,7 @@ impl EventBus {
     pub fn listener_count(&self, event: &str) -> usize {
         self.inner
             .listeners
-            .lock()
-            .unwrap()
+            .lock_recover()
             .get(event)
             .map_or(0, Vec::len)
     }
@@ -154,8 +154,7 @@ impl EventBus {
     fn snapshot(&self, name: &str) -> Vec<Listener> {
         self.inner
             .listeners
-            .lock()
-            .unwrap()
+            .lock_recover()
             .get(name)
             .map(|list| list.iter().map(|(_, cb)| Arc::clone(cb)).collect())
             .unwrap_or_default()
@@ -164,6 +163,11 @@ impl EventBus {
 
 fn dispatch(listeners: &[Listener], event: &Event) {
     for cb in listeners {
+        // Intentional localized recovery (containment::exempt_scope): a
+        // panicking listener must not take down the bus — the catch below
+        // logs and continues, so a process-wide panic-termination policy
+        // (the sink's containment) must not exit for it.
+        let _exempt = crate::containment::exempt_scope();
         if let Err(panic) = catch_unwind(AssertUnwindSafe(|| cb(event))) {
             let reason = panic
                 .downcast_ref::<&str>()

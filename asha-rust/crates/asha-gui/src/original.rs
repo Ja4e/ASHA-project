@@ -55,6 +55,96 @@ impl GtkDesign {
     }
 }
 
+/// The setup workflow's per-aid role assignment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SetupRole {
+    #[default]
+    Unselected,
+    /// Left / primary audio role (`APP.SESSION.DEVICES.PRIMARY_DEVICES`).
+    Left,
+    /// Right / secondary audio role (`APP.SESSION.DEVICES.SECONDARY_DEVICES`).
+    Right,
+    /// Single-aid/monaural session (saved as the primary device).
+    Monaural,
+}
+
+impl SetupRole {
+    pub const ALL: [SetupRole; 4] = [
+        SetupRole::Unselected,
+        SetupRole::Left,
+        SetupRole::Right,
+        SetupRole::Monaural,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SetupRole::Unselected => "Not selected",
+            SetupRole::Left => "Left (primary)",
+            SetupRole::Right => "Right (secondary)",
+            SetupRole::Monaural => "Monaural (single aid)",
+        }
+    }
+
+    pub fn from_index(index: usize) -> Self {
+        Self::ALL
+            .get(index)
+            .copied()
+            .unwrap_or(SetupRole::Unselected)
+    }
+
+    pub fn index(self) -> u32 {
+        Self::ALL.iter().position(|r| *r == self).unwrap_or(0) as u32
+    }
+}
+
+/// One discovered first-run candidate shown in setup. Only ASHA
+/// candidates enter this model: `verified` means the five GATT
+/// characteristics/ReadOnlyProperties identity were observed; an
+/// advertisement-only candidate is marked unverified (probable).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SetupCandidateModel {
+    pub mac: String,
+    /// The BlueZ alias, falling back to the address when unnamed.
+    pub display_name: String,
+    pub alias: String,
+    pub rssi: Option<i16>,
+    pub battery: Option<u8>,
+    pub advert_prefix: Option<u32>,
+    pub advert_right: Option<bool>,
+    pub advert_binaural: Option<bool>,
+    pub verified: bool,
+    pub connected: bool,
+    pub ready: bool,
+    pub role: SetupRole,
+}
+
+/// The setup/empty-state view model (no configured hearing aids yet,
+/// or the user reopened setup from management).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SetupModel {
+    /// True when the setup/empty-state view replaces the management grid.
+    pub visible: bool,
+    /// True when the candidate selection panel is open (Open setup).
+    pub open: bool,
+    /// Whether at least one hearing aid is configured.
+    pub configured: bool,
+    /// Human-readable summary of the configured aids/roles.
+    pub configured_lines: Vec<String>,
+    pub discovery_requested: bool,
+    pub discovery_owned: bool,
+    pub discovery_status: String,
+    pub adapter_available: bool,
+    pub adapter_error: Option<String>,
+    pub instructions: Vec<String>,
+    pub candidates: Vec<SetupCandidateModel>,
+    pub empty_hint: Option<String>,
+    pub confirm_prompt: Option<String>,
+    pub confirm_lines: Vec<String>,
+    pub status_message: Option<String>,
+    pub diagnostics_text: Option<String>,
+    pub busy: bool,
+}
+
 /// One side's per-device model (the C++ `DeviceWidget`'s data).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct OriginalDeviceModel {
@@ -172,6 +262,9 @@ pub struct OriginalWindowModel {
     /// its observation errored). An absent default sink never sets
     /// this. Cleared by the next healthy probe.
     pub route_probe_diagnostic: Option<String>,
+    /// First-run/empty-state setup view (discovery, candidates, roles,
+    /// confirmation, diagnostics). Default hidden in the management UI.
+    pub setup: SetupModel,
 }
 
 impl Default for OriginalWindowModel {
@@ -200,6 +293,7 @@ impl Default for OriginalWindowModel {
             channel_saved: true,
             output_volume_lines: Vec::new(),
             route_probe_diagnostic: None,
+            setup: SetupModel::default(),
             left: OriginalDeviceModel::blank(),
             right: OriginalDeviceModel::blank(),
         }
@@ -298,7 +392,8 @@ pub mod host_original;
 #[cfg(feature = "gtk")]
 pub use host_original::{
     CombinerActions, DeviceWidgetState, LatencyActions, LatencyBlock, OriginalHost,
-    OriginalHostConfig, SessionActions, SliderSnapshot, VolumeActions, VolumeControl, VolumeSide,
+    OriginalHostConfig, SessionActions, SetupActions, SetupCandidateSnapshot, SetupSnapshot,
+    SliderSnapshot, VolumeActions, VolumeControl, VolumeSide,
 };
 
 #[cfg(test)]

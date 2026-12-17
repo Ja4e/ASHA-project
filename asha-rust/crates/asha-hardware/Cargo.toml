@@ -7,6 +7,7 @@ description = "Hardware discovery (sysfs only), the evidence-validated inventory
 
 [dependencies]
 asha-config.workspace = true
+asha-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 libc.workspace = true

@@ -10,7 +10,7 @@ The CLI surface has two layers:
    shortcuts for registered settings.
 2. **Generated per-setting flags** — *every* registered setting
    `SECTION.KEY` automatically gets a flag `--section-key` (lowercase,
-   dots become dashes). With 721 registered settings that is the bulk
+   dots become dashes). With 734 registered settings that is the bulk
    of `--help`; each one is documented in
    [CONFIGURATION.md](CONFIGURATION.md) and the
    [wiki section pages](config/README.md).
@@ -40,7 +40,8 @@ file; an `ASHA_*` environment variable wins over the flag.
 | `--lock-dir` | | `lock_dir` | Directory for the single-instance run lock (default: `/run/user/<uid>/asha_manager`). |
 | `--lock-file`, `--lock-state-file`, `--lock-perms`, `--lock-flush-delay`, `--lock-version`, `--lock-pid-threshold` | | `lock_*` | Fine-grained run-lock tuning (see `LOCK.*` settings). |
 | `--use-dbus` | | | Use the native D-Bus BlueZ backend (the production path). |
-| `--help` | `-h` | | Print the full flag surface and exit. |
+| `--help` | `-h` | | Print the concise common-option help and exit. |
+| `--help-advanced` | | | Print the complete option/compatibility flag surface and exit. |
 
 ## Behaviour flags (shortcuts for settings)
 
@@ -122,7 +123,20 @@ single `ASHA_` prefix does not address it).
 | Code | Meaning |
 | --- | --- |
 | `0` | Clean shutdown (including after `SIGTERM`/`SIGINT`). |
-| non-zero | Startup validation failure (`Config error: …`), another instance already running, or an unrecoverable subsystem failure at startup. |
+| non-zero | Startup validation failure (`Config error: …`), another instance already running, or an unrecoverable subsystem failure at startup. A recoverable first run with no configured devices and GTK disabled starts normally (the old exit code 3 path was removed). |
+
+First-run defaults: when the default `~/.config/asha_manager/config.json`
+is missing, it is created atomically with canonical nested
+`APP.SESSION.DEVICES.PRIMARY_DEVICES` / `SECONDARY_DEVICES` keys and
+private permissions; an existing or malformed file is never replaced.
+Startup diagnostics report the checked path, generation status, next
+action, and GTK setup command (`asha-manager --gtk-ui`).
+
+`--manual-pairing` (alias for `--app-manual-pairing` /
+`APP.MANUAL_PAIRING`) uses the shared bounded manual-pairing workflow:
+one Pair/Connect submission per address per session, actual-connected
+confirmation, and fail-closed unknown-outcome handling. The first-run
+GUI confirmation uses the same workflow.
 
 ## Examples
 

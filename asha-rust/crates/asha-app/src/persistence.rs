@@ -92,6 +92,299 @@ impl ChannelPersistenceSettings {
     }
 }
 
+/// First-run setup's device identity persistence: the config path and
+/// advisory lock beside it.
+pub struct DevicePersistenceSettings {
+    pub config_path: String,
+    pub config_lock: bool,
+}
+
+impl DevicePersistenceSettings {
+    pub fn from_resolver(resolver: &asha_config::ConfigResolver) -> Self {
+        let get = |key: &str, hint| resolver.get(key, hint, None, None, None);
+        Self {
+            config_path: crate::config::expanduser(
+                get("APP.CONFIG_PATH", asha_config::TypeHint::Str)
+                    .as_str()
+                    .unwrap_or(crate::config::DEFAULT_CONFIG_PATH),
+            ),
+            config_lock: get("PERSIST.CONFIG_LOCK", asha_config::TypeHint::Bool)
+                .as_bool()
+                .unwrap_or(true),
+        }
+    }
+}
+
+/// Whether a configured device entry is a Bluetooth MAC address (as
+/// opposed to a name fragment). MAC entries compare case-insensitively;
+/// names keep the configuration's case-sensitive semantics.
+fn looks_like_mac(entry: &str) -> bool {
+    let bytes = entry.as_bytes();
+    bytes.len() == 17
+        && bytes.iter().enumerate().all(|(index, byte)| {
+            if index % 3 == 2 {
+                *byte == b':' || *byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
+}
+
+fn device_identity_key(entry: &str) -> String {
+    let trimmed = entry.trim();
+    if looks_like_mac(trimmed) {
+        // Normalize separator style too so AA:.. and AA-.. cannot
+        // bypass duplicate detection.
+        trimmed
+            .chars()
+            .map(|c| if c == '-' { ':' } else { c })
+            .collect::<String>()
+            .to_ascii_lowercase()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// Normalize one device identity list: trim whitespace, ignore empty
+/// entries, and collapse exact duplicates in place (first occurrence
+/// wins). Names remain case-sensitive; MAC-shaped entries collapse
+/// case-insensitively.
+fn normalize_device_list(entries: &[String], label: &str, logger: &Logger) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut keys: Vec<String> = Vec::new();
+    for entry in entries {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = device_identity_key(trimmed);
+        if keys.iter().any(|seen| seen == &key) {
+            logger.debug(&format!(
+                "Config save: ignored duplicate {label} device entry {trimmed:?}"
+            ));
+            continue;
+        }
+        keys.push(key);
+        out.push(trimmed.to_owned());
+    }
+    out
+}
+
+fn unique_config_temp_path(config_path: &std::path::Path) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let parent = config_path
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let file_name = config_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "config.json".to_owned());
+    loop {
+        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".{file_name}.{}.{}.tmp", std::process::id(), seq));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+}
+
+/// Persist the setup workflow's selected device identities to the
+/// canonical nested configuration paths
+/// (`APP.SESSION.DEVICES.PRIMARY_DEVICES` / `SECONDARY_DEVICES`).
+///
+/// Discipline (same as the other savers, hardened for the setup
+/// commit):
+/// * duplicate entries inside one list are normalized away; an
+///   identity present in BOTH primary and secondary is REJECTED
+///   (`Ok(false)`, file left untouched);
+/// * unrelated keys are preserved; existing file permissions are
+///   retained; legacy flat `APP.PRIMARY_DEVICES` /
+///   `APP.SECONDARY_DEVICES` spellings are removed in the same write
+///   so they cannot shadow the canonical values;
+/// * the file is parsed with the standard JSON parser — JSON comments
+///   are not supported by the config loader either, so a commented
+///   file is invalid JSON and is left untouched (`Ok(false)`); a
+///   valid file is re-serialized pretty-printed (key order preserved,
+///   custom whitespace/comments are not);
+/// * the advisory `.lock` is opened AND flocked with failures returned
+///   (never silently bypassed); read-modify-write happens under the
+///   lock so concurrent updates cannot overwrite each other;
+/// * write goes to a unique same-directory temp file with the original
+///   mode, fsync, atomic rename, then directory fsync; any pre-rename
+///   failure removes the temp file, leaves the config unchanged and
+///   returns `Err`. A successful rename is the commit point: a
+///   directory-fsync error is logged (durability warning) but the
+///   function does not falsely claim the rename failed.
+/// * a malformed file or unexpected top-level shape is left untouched
+///   and reported as `Ok(false)`.
+pub fn save_devices_to_config(
+    settings: &DevicePersistenceSettings,
+    logger: &Logger,
+    primary: &[String],
+    secondary: &[String],
+) -> Result<bool, String> {
+    let primary = normalize_device_list(primary, "primary", logger);
+    let secondary = normalize_device_list(secondary, "secondary", logger);
+    let primary_keys: Vec<String> = primary
+        .iter()
+        .map(|entry| device_identity_key(entry))
+        .collect();
+    for entry in &secondary {
+        let key = device_identity_key(entry);
+        if primary_keys.iter().any(|seen| seen == &key) {
+            logger.error(&format!(
+                "Config save refused: device {entry:?} appears in both primary and secondary \
+                 device lists; file left unchanged"
+            ));
+            return Ok(false);
+        }
+    }
+
+    let config_path = real_path(&settings.config_path);
+    let lock_path = config_path.with_extension("json.lock");
+    if let Some(dir) = config_path.parent() {
+        if !dir.as_os_str().is_empty() {
+            fs::create_dir_all(dir).map_err(|e| format!("Failed to save config: {e}"))?;
+        }
+    }
+    let mut lock_file = if settings.config_lock {
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+            .map_err(|e| format!("Failed to acquire config lock {}: {e}", lock_path.display()))?;
+        fs2_lock(&mut file)
+            .map_err(|e| format!("Failed to acquire config lock {}: {e}", lock_path.display()))?;
+        Some(file)
+    } else {
+        None
+    };
+    let tmp_path = unique_config_temp_path(&config_path);
+    let result = (|| -> Result<bool, String> {
+        let raw = match fs::read_to_string(&config_path) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(format!("Failed to save config: {e}")),
+        };
+        let mut cfg: Value = if raw.trim().is_empty() {
+            json!({})
+        } else {
+            match serde_json::from_str(&raw) {
+                Ok(v) => v,
+                Err(e) => {
+                    logger.error(&format!(
+                        "Config {} is not valid JSON ({}); devices not saved, file left unchanged",
+                        config_path.display(),
+                        e
+                    ));
+                    return Ok(false);
+                }
+            }
+        };
+        let Some(obj) = cfg.as_object_mut() else {
+            logger.error(&format!(
+                "Config {} is not a JSON object; devices not saved, file left unchanged",
+                config_path.display()
+            ));
+            return Ok(false);
+        };
+        if obj.get("APP").is_some_and(|a| !a.is_object()) {
+            logger.error(&format!(
+                "Config {}: APP is not an object; devices not saved, file left unchanged",
+                config_path.display()
+            ));
+            return Ok(false);
+        }
+        obj.entry("APP".to_string())
+            .or_insert_with(|| Value::Object(Map::new()));
+        let app = obj
+            .get_mut("APP")
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| "Config APP section is not an object".to_string())?;
+        if app.get("SESSION").is_some_and(|v| !v.is_object()) {
+            logger.error(&format!(
+                "Config {}: APP.SESSION is not an object; devices not saved, file left unchanged",
+                config_path.display()
+            ));
+            return Ok(false);
+        }
+        if app
+            .get("SESSION")
+            .and_then(Value::as_object)
+            .and_then(|session| session.get("DEVICES"))
+            .is_some_and(|v| !v.is_object())
+        {
+            logger.error(&format!(
+                "Config {}: APP.SESSION.DEVICES is not an object; devices not saved, file left \
+                 unchanged",
+                config_path.display()
+            ));
+            return Ok(false);
+        }
+        let session = app
+            .entry("SESSION".to_string())
+            .or_insert_with(|| Value::Object(Map::new()));
+        let session_obj = session
+            .as_object_mut()
+            .ok_or_else(|| "Config APP.SESSION is not an object".to_string())?;
+        let devices = session_obj
+            .entry("DEVICES".to_string())
+            .or_insert_with(|| Value::Object(Map::new()));
+        let devices_obj = devices
+            .as_object_mut()
+            .ok_or_else(|| "Config APP.SESSION.DEVICES is not an object".to_string())?;
+        devices_obj.insert("PRIMARY_DEVICES".to_string(), json!(primary));
+        devices_obj.insert("SECONDARY_DEVICES".to_string(), json!(secondary));
+        // Remove legacy flat spellings so canonical nested keys win and
+        // no conflict warning shadows the saved identities.
+        app.remove("PRIMARY_DEVICES");
+        app.remove("SECONDARY_DEVICES");
+
+        let mode = fs::metadata(&config_path).map(|m| m.permissions()).ok();
+        let body = serde_json::to_string_pretty(&cfg)
+            .map_err(|e| format!("Failed to save config: {e}"))?;
+        {
+            let mut f = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp_path)
+                .map_err(|e| format!("Failed to save config: {e}"))?;
+            if let Some(p) = &mode {
+                let _ = crate::persistence::fs_compat::set_permissions(&f, p);
+            }
+            if let Err(e) = f.write_all(body.as_bytes()).and_then(|_| f.sync_all()) {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(format!("Failed to save config: {e}"));
+            }
+        }
+        if let Err(e) = fs::rename(&tmp_path, &config_path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("Failed to save config: {e}"));
+        }
+        // The rename is the commit point. A directory-fsync error does
+        // not undo the committed file; report it as a durability
+        // warning rather than claiming the save failed.
+        if let Some(dir) = config_path.parent() {
+            if let Err(e) = crate::persistence::fs_compat::fsync_dir(dir) {
+                logger.warn(&format!(
+                    "Config saved (renamed) but directory fsync failed for {}: {e}",
+                    config_path.display()
+                ));
+            }
+        }
+        logger.info(&format!(
+            "Config saved: primary={primary:?}, secondary={secondary:?} (canonical APP.SESSION.DEVICES)"
+        ));
+        Ok(true)
+    })();
+    if let Some(f) = lock_file.as_mut() {
+        let _ = fs2_unlock(f);
+    }
+    result
+}
+
 /// Persist `AUDIO.CHAN1`/`AUDIO.CHAN2` (the `both`/`left`/`right`
 /// spellings) in ONE atomic write, so a torn pair can never appear.
 /// Follows `save_latencies_to_config` byte for byte: the exclusive
@@ -362,7 +655,10 @@ fn write_canonical_str(cfg: &mut Map<String, Value>, key: &str, value: &str) {
         if !entry.is_object() {
             *entry = Value::Object(Map::new());
         }
-        node = entry.as_object_mut().unwrap();
+        let Value::Object(map) = entry else {
+            return;
+        };
+        node = map;
     }
     node.insert(parts[parts.len() - 1].to_string(), json!(value));
 }
@@ -393,7 +689,10 @@ fn write_canonical(cfg: &mut Map<String, Value>, key: &str, value: i64) {
         if !entry.is_object() {
             *entry = Value::Object(Map::new());
         }
-        node = entry.as_object_mut().unwrap();
+        let Value::Object(map) = entry else {
+            return;
+        };
+        node = map;
     }
     node.insert(parts[parts.len() - 1].to_string(), json!(value));
 }
@@ -733,7 +1032,13 @@ pub fn save_volume_to_config(
         }
         obj.entry("ASHA".to_string())
             .or_insert_with(|| Value::Object(Map::new()));
-        let asha = obj.get_mut("ASHA").unwrap().as_object_mut().unwrap();
+        let Some(asha) = obj.get_mut("ASHA").and_then(Value::as_object_mut) else {
+            logger.error(&format!(
+                "Config {} is not an object / ASHA is not an object; file left unchanged",
+                config_path.display()
+            ));
+            return Ok(false);
+        };
         if asha.get("VOLUME").map(|v| !v.is_object()).unwrap_or(false) {
             logger.error(&format!(
                 "Config {}: ASHA.VOLUME is not an object; file left unchanged",
@@ -743,7 +1048,13 @@ pub fn save_volume_to_config(
         }
         asha.entry("VOLUME".to_string())
             .or_insert_with(|| Value::Object(Map::new()));
-        let volume_sec = asha.get_mut("VOLUME").unwrap().as_object_mut().unwrap();
+        let Some(volume_sec) = asha.get_mut("VOLUME").and_then(Value::as_object_mut) else {
+            logger.error(&format!(
+                "Config {}: ASHA.VOLUME is not an object; file left unchanged",
+                config_path.display()
+            ));
+            return Ok(false);
+        };
         if volume_sec
             .get("SINK")
             .map(|s| !s.is_object())
@@ -884,6 +1195,9 @@ impl LatencyConfigSaver {
 // ---- fs plumbing (libc; no extra dependency) ----
 
 fn fs2_lock(f: &mut fs::File) -> std::io::Result<()> {
+    // SAFETY: `f` is an owned &mut File (the fd is valid and
+    // exclusively borrowed for the call); flock is a single
+    // advisory call with no memory, return checked below.
     let ret = unsafe { libc::flock(f.as_raw_fd_fd(), libc::LOCK_EX) };
     if ret == 0 {
         Ok(())
@@ -893,6 +1207,8 @@ fn fs2_lock(f: &mut fs::File) -> std::io::Result<()> {
 }
 
 fn fs2_unlock(f: &mut fs::File) -> std::io::Result<()> {
+    // SAFETY: the same owned &mut File guard (valid, exclusive
+    // borrow); LOCK_UN releases the advisory lock once; no memory.
     let ret = unsafe { libc::flock(f.as_raw_fd_fd(), libc::LOCK_UN) };
     if ret == 0 {
         Ok(())
@@ -918,6 +1234,10 @@ pub mod fs_compat {
 
     pub fn set_permissions(f: &File, perms: &std::fs::Permissions) -> std::io::Result<()> {
         use std::os::unix::io::AsRawFd;
+        // SAFETY: the owned guard is alive (valid fd); fchmod acts on
+        // the file this process opened — never a path/link — and
+        // perms.mode() is a masked u32 from the fresh SaveMode; return
+        // checked below.
         let ret = unsafe { libc::fchmod(f.as_raw_fd(), perms.mode()) };
         if ret == 0 {
             Ok(())
@@ -929,6 +1249,9 @@ pub mod fs_compat {
     pub fn fsync_dir(dir: &Path) -> std::io::Result<()> {
         use std::os::unix::io::AsRawFd;
         let f = File::open(dir)?;
+        // SAFETY: the owned guard is alive (valid fd); fsync is a
+        // single-argument durability call with no memory; the return
+        // code is checked below.
         let ret = unsafe { libc::fsync(f.as_raw_fd()) };
         if ret == 0 {
             Ok(())
@@ -939,326 +1262,4 @@ pub mod fs_compat {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn settings(path: &str) -> LatencyPersistenceSettings {
-        LatencyPersistenceSettings {
-            enabled: true,
-            config_path: path.to_string(),
-            config_lock: true,
-            cooldown: 0.0,
-        }
-    }
-
-    fn volume_settings(path: &str, enabled: bool) -> VolumePersistenceSettings {
-        VolumePersistenceSettings {
-            enabled,
-            config_path: path.to_string(),
-            config_lock: true,
-        }
-    }
-
-    fn channel_settings(path: &str) -> ChannelPersistenceSettings {
-        ChannelPersistenceSettings {
-            config_path: path.to_string(),
-            config_lock: true,
-        }
-    }
-
-    #[test]
-    fn channel_save_writes_both_keys_and_keeps_unrelated_values() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.json");
-        let logger = Logger::new("TEST");
-        // A user file with unrelated sections and keys.
-        std::fs::write(
-            &path,
-            r#"{
-  "AUDIO": {
-    "LAT1": 34,
-    "SINK1": "asha_null"
-  },
-  "BLUETOOTH": {
-    "DEVICES": "LeftAid RightAid"
-  }
-}"#,
-        )
-        .unwrap();
-        let p = path.to_str().unwrap();
-        assert_eq!(
-            save_channels_to_config(&channel_settings(p), &logger, "left", "right"),
-            Ok(true)
-        );
-        let body: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(body["AUDIO"]["ROUTING"]["CHAN1"], json!("left"));
-        assert_eq!(body["AUDIO"]["ROUTING"]["CHAN2"], json!("right"));
-        // The legacy flat spelling never survives to shadow it.
-        assert!(body["AUDIO"].get("CHAN1").is_none());
-        // The unrelated values survive.
-        assert_eq!(body["AUDIO"]["LAT1"], json!(34));
-        assert_eq!(body["AUDIO"]["SINK1"], json!("asha_null"));
-        assert_eq!(body["BLUETOOTH"]["DEVICES"], json!("LeftAid RightAid"));
-        // No TEMP artifacts are left behind; the lock file is the
-        // persistent flock anchor (a stable path, by design).
-        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|n| n != "config.json" && n != "config.json.lock")
-            .collect();
-        assert!(leftovers.is_empty(), "leftover files: {leftovers:?}");
-        assert!(
-            std::path::Path::new(&format!("{}/config.json.lock", dir.path().display())).exists()
-        );
-    }
-
-    #[test]
-    fn channel_save_removes_a_legacy_hierarchical_spelling() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.json");
-        let logger = Logger::new("TEST");
-        std::fs::write(&path, r#"{"AUDIO": {"CHANNEL": {"CHAN1": "left"}}}"#).unwrap();
-        let p = path.to_str().unwrap();
-        assert_eq!(
-            save_channels_to_config(&channel_settings(p), &logger, "both", "both"),
-            Ok(true)
-        );
-        let body: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        // Both legacy locations are gone (they could never shadow the
-        // saved canonical spelling); the canonical pair stands.
-        assert!(body["AUDIO"].get("CHANNEL").is_none());
-        assert!(body["AUDIO"].get("CHAN1").is_none());
-        assert_eq!(body["AUDIO"]["ROUTING"]["CHAN1"], json!("both"));
-    }
-
-    #[test]
-    fn channel_save_preserves_file_permissions() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.json");
-        let logger = Logger::new("TEST");
-        std::fs::write(&path, "{}").unwrap();
-        let mode = 0o600;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
-        let p = path.to_str().unwrap();
-        assert_eq!(
-            save_channels_to_config(&channel_settings(p), &logger, "left", "both"),
-            Ok(true)
-        );
-        let got = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(got, mode, "the original permissions survive the replace");
-    }
-
-    #[test]
-    fn channel_save_creates_a_fresh_file_when_missing() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.json");
-        let logger = Logger::new("TEST");
-        let p = path.to_str().unwrap();
-        assert_eq!(
-            save_channels_to_config(&channel_settings(p), &logger, "left", "right"),
-            Ok(true)
-        );
-        let body: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(body["AUDIO"]["ROUTING"]["CHAN1"], json!("left"));
-    }
-
-    #[test]
-    fn channel_save_leaves_an_invalid_file_untouched() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.json");
-        let logger = Logger::new("TEST");
-        std::fs::write(&path, "not json at all").unwrap();
-        let p = path.to_str().unwrap();
-        assert_eq!(
-            save_channels_to_config(&channel_settings(p), &logger, "left", "right"),
-            Ok(false)
-        );
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            "not json at all",
-            "the invalid file is never rewritten"
-        );
-    }
-
-    #[test]
-    fn concurrent_channel_saves_cannot_corrupt_the_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.json");
-        std::fs::write(&path, r#"{"AUDIO": {}}"#).unwrap();
-        // Both sides flip concurrently (the advisory lock + the atomic
-        // rename keep the file a valid JSON object carrying the final
-        // pair — never a torn or interleaved document).
-        let left = std::thread::spawn({
-            let path = path.clone();
-            move || {
-                for mode in ["both", "left", "both", "left"] {
-                    assert_eq!(
-                        save_channels_to_config(
-                            &channel_settings(path.to_str().unwrap()),
-                            &Logger::new("TEST"),
-                            mode,
-                            "right"
-                        ),
-                        Ok(true)
-                    );
-                }
-            }
-        });
-        for mode in ["both", "right", "both", "right"] {
-            assert_eq!(
-                save_channels_to_config(
-                    &channel_settings(path.to_str().unwrap()),
-                    &Logger::new("TEST"),
-                    "left",
-                    mode
-                ),
-                Ok(true)
-            );
-        }
-        left.join().unwrap();
-        let body: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap())
-            .expect("the file stays valid JSON under concurrent saves");
-        assert!(body["AUDIO"]["ROUTING"]["CHAN1"].is_string());
-        assert!(body["AUDIO"]["ROUTING"]["CHAN2"].is_string());
-    }
-    #[test]
-    fn volume_round_trip_and_update() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.json");
-        let logger = Logger::new("TEST");
-        let p = path.to_str().unwrap();
-        assert_eq!(
-            save_volume_to_config(&volume_settings(p, true), &logger, -24),
-            Ok(true)
-        );
-        let body: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(body["ASHA"]["VOLUME"]["SINK"]["SINK_VOLUME"], json!(-24));
-        // A later applied volume updates the same canonical cell.
-        assert_eq!(
-            save_volume_to_config(&volume_settings(p, true), &logger, -40),
-            Ok(true)
-        );
-        let body: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(body["ASHA"]["VOLUME"]["SINK"]["SINK_VOLUME"], json!(-40));
-    }
-
-    #[test]
-    fn volume_legacy_flat_location_is_migrated_and_removed() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.json");
-        std::fs::write(
-            &path,
-            serde_json::json!({"ASHA": {"SINK_VOLUME": -10}}).to_string(),
-        )
-        .unwrap();
-        let logger = Logger::new("TEST");
-        assert_eq!(
-            save_volume_to_config(&volume_settings(path.to_str().unwrap(), true), &logger, -33),
-            Ok(true)
-        );
-        let body: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(body["ASHA"]["VOLUME"]["SINK"]["SINK_VOLUME"], json!(-33));
-        assert!(body["ASHA"].get("SINK_VOLUME").is_none());
-    }
-
-    #[test]
-    fn volume_disabled_persistence_never_writes() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.json");
-        let logger = Logger::new("TEST");
-        assert_eq!(
-            save_volume_to_config(
-                &volume_settings(path.to_str().unwrap(), false),
-                &logger,
-                -24
-            ),
-            Ok(false)
-        );
-        assert!(!path.exists(), "PERSIST.VOLUMES_ENABLED=false never writes");
-    }
-
-    #[test]
-    fn volume_non_object_section_is_left_untouched() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.json");
-        let before = serde_json::json!({"ASHA": "not-an-object"}).to_string();
-        std::fs::write(&path, &before).unwrap();
-        let logger = Logger::new("TEST");
-        assert_eq!(
-            save_volume_to_config(&volume_settings(path.to_str().unwrap(), true), &logger, -24),
-            Ok(false)
-        );
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
-    }
-
-    #[test]
-    fn save_then_load_round_trip() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.json");
-        let logger = Logger::new("TEST");
-        assert_eq!(
-            save_latencies_to_config(&settings(path.to_str().unwrap()), &logger, 120, 40),
-            Ok(true)
-        );
-        let (lat1, lat2) = load_latencies_from_config(&settings(path.to_str().unwrap()), &logger);
-        assert_eq!((lat1, lat2), (Some(120), Some(40)));
-    }
-
-    #[test]
-    fn legacy_location_is_migrated_and_removed() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.json");
-        std::fs::write(
-            &path,
-            serde_json::json!({"AUDIO": {"LAT1": 10, "LAT2": 20, "LATENCY": {}}}).to_string(),
-        )
-        .unwrap();
-        let logger = Logger::new("TEST");
-        assert_eq!(
-            save_latencies_to_config(&settings(path.to_str().unwrap()), &logger, 100, 200),
-            Ok(true)
-        );
-        let body: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(body["AUDIO"]["LATENCY"]["LAT1"], json!(100));
-        assert_eq!(body["AUDIO"]["LATENCY"]["LAT2"], json!(200));
-        assert!(body["AUDIO"].get("LAT1").is_none());
-        assert!(body["AUDIO"].get("LAT2").is_none());
-    }
-
-    #[test]
-    fn invalid_file_is_left_untouched() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.json");
-        std::fs::write(&path, "not json").unwrap();
-        let logger = Logger::new("TEST");
-        assert_eq!(
-            save_latencies_to_config(&settings(path.to_str().unwrap()), &logger, 1, 2),
-            Ok(false)
-        );
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "not json");
-    }
-
-    #[test]
-    fn disabled_persistence_never_writes() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.json");
-        let mut s = settings(path.to_str().unwrap());
-        s.enabled = false;
-        let logger = Logger::new("TEST");
-        assert_eq!(save_latencies_to_config(&s, &logger, 1, 2), Ok(false));
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn saver_cooldown_and_force() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = settings(dir.path().join("config.json").to_str().unwrap());
-        s.cooldown = 60.0; // a real cooldown window
-        let mut saver = LatencyConfigSaver::new(s);
-        let logger = Logger::new("TEST");
-        assert!(saver.save(&logger, 5, 6, false));
-        assert!(!saver.save(&logger, 7, 8, false), "cooldown suppresses");
-        assert!(saver.flush(&logger, 7, 8), "force bypasses cooldown");
-    }
-}
+mod tests;

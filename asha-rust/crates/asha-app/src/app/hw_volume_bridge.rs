@@ -30,6 +30,7 @@
 //! real-time audio thread). Completions report back on the same
 //! worker through [`HardwareVolumeBridge::complete`].
 
+use asha_core::poison::PoisonPolicy;
 #[cfg(feature = "pipewire")]
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
@@ -388,8 +389,7 @@ impl BridgeHostDeps for AppHwVolumeHost {
         let perform = |_attempt: u32| {
             let result = self
                 .manager
-                .lock()
-                .unwrap()
+                .lock_recover()
                 .as_ref()
                 .map(|m| m.write_characteristic(mac, &uuid, &[byte], false, None));
             match result {
@@ -422,7 +422,7 @@ impl BridgeHostDeps for AppHwVolumeHost {
     }
 
     fn connection_generation(&self, mac: &str) -> u64 {
-        self.lifecycle.lock().unwrap().connection_generation(mac)
+        self.lifecycle.lock_recover().connection_generation(mac)
     }
 
     fn volume_applied(&self, byte: u8) {
@@ -441,8 +441,7 @@ impl AppHwVolumeHost {
     fn uuid_for(&self, mac: &str) -> String {
         let secondary = self
             .lifecycle
-            .lock()
-            .unwrap()
+            .lock_recover()
             .identity(mac)
             .map(|id| matches!(id.side, crate::app::device_lifecycle::Side::Right))
             .unwrap_or(false);
@@ -505,8 +504,7 @@ mod tests {
             // generation (1) for an unknown device and diverging
             // from the contract the adapter test pins.
             self.generations
-                .lock()
-                .unwrap()
+                .lock_recover()
                 .get(mac)
                 .copied()
                 .unwrap_or(0)

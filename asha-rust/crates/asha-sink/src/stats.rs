@@ -18,6 +18,7 @@
 //! * `Rssi:` prints `0, 0` — the Rust sink core has no RSSI source (the
 //!   c++ also printed `0, 0` whenever no side reported one).
 
+use asha_core::poison::PoisonPolicy;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -83,7 +84,7 @@ impl StatsReporter {
         let stop = Arc::new((Mutex::new(false), Condvar::new()));
         let running = Arc::new(AtomicBool::new(true));
         let (stop_t, running_t) = (Arc::clone(&stop), Arc::clone(&running));
-        let thread = std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("asha stats".into())
             .spawn(move || {
                 // `prev` advances only when a line is printed (the C++
@@ -92,10 +93,10 @@ impl StatsReporter {
                 loop {
                     {
                         let (lock, cv) = &*stop_t;
-                        let guard = lock.lock().unwrap();
+                        let guard = lock.lock_recover();
                         let (guard, _) = cv
                             .wait_timeout_while(guard, interval, |stopped| !*stopped)
-                            .unwrap();
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
                         if *guard {
                             break;
                         }
@@ -110,12 +111,19 @@ impl StatsReporter {
                     }
                 }
                 running_t.store(false, Ordering::SeqCst);
-            })
-            .expect("spawn stats reporter");
+            });
+        let thread = match spawned {
+            Ok(thread) => Some(thread),
+            Err(e) => {
+                running.store(false, Ordering::SeqCst);
+                tracing::error!("asha-sink: could not spawn stats reporter thread: {e}");
+                None
+            }
+        };
         Self {
             stop,
             running,
-            thread: Some(thread),
+            thread,
         }
     }
 
@@ -123,7 +131,7 @@ impl StatsReporter {
     pub fn stop(&mut self) {
         {
             let (lock, cv) = &*self.stop;
-            *lock.lock().unwrap() = true;
+            *lock.lock_recover() = true;
             cv.notify_all();
         }
         if let Some(t) = self.thread.take() {

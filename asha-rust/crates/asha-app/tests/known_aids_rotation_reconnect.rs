@@ -148,6 +148,7 @@ fn quick_backoff() -> ReconnectBackoff {
         retry_attempts: 1,
         retry_delay_s: 0.01,
         immediate_first: false,
+        ..asha_bluetooth::reconnect::ReconnectBackoff::default()
     }
 }
 
@@ -191,17 +192,13 @@ fn wait_connected(transport: &RotationTransport, mac: &str, ms: u64) -> bool {
     false
 }
 
-fn temp_store(tag: &str) -> (KnownAidsStore, std::path::PathBuf) {
-    let dir = std::env::temp_dir().join(format!(
-        "asha_rotation_{tag}_{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("known_hearing_aids.json");
-    (KnownAidsStore::open(&path).unwrap(), path)
+fn temp_store(tag: &str) -> (KnownAidsStore, tempfile::TempDir) {
+    let dir = tempfile::Builder::new()
+        .prefix(&format!("asha_rotation_{tag}_"))
+        .tempdir()
+        .unwrap();
+    let path = dir.path().join("known_hearing_aids.json");
+    (KnownAidsStore::open(&path).unwrap(), dir)
 }
 
 const LEFT_A: &str = "AA:00:00:00:00:01";
@@ -211,13 +208,13 @@ const RIGHT_D: &str = "DD:00:00:00:00:04";
 
 /// A store with BOTH aids of the pair verified at their original
 /// addresses (what two DeviceReady writes produced).
-fn pair_store(tag: &str) -> KnownAidsStore {
-    let (store, _path) = temp_store(tag);
+fn pair_store(tag: &str) -> (KnownAidsStore, tempfile::TempDir) {
+    let (store, dir) = temp_store(tag);
     let left = parse_asha_props(LEFT_A, &rop_blob(false, HI)).expect("left identity");
     let right = parse_asha_props(RIGHT_B, &rop_blob(true, HI)).expect("right identity");
     store.remember(&left);
     store.remember(&right);
-    store
+    (store, dir)
 }
 
 // ---------------------------------------------------------------------
@@ -260,7 +257,7 @@ fn malformed_or_short_rop_blobs_are_rejected() {
 
 #[test]
 fn both_aids_rotating_reconnects_at_the_new_addresses() {
-    let store = pair_store("both");
+    let (store, _dir) = pair_store("both");
     let resolver = Arc::new(KnownAidResolver::new(Some(Arc::new(store))));
     let transport = Arc::new(RotationTransport {
         resolver: Arc::clone(&resolver),
@@ -327,7 +324,7 @@ fn both_aids_rotating_reconnects_at_the_new_addresses() {
 
 #[test]
 fn only_left_rotating_keeps_right_on_its_own_address() {
-    let store = pair_store("leftonly");
+    let (store, _dir) = pair_store("leftonly");
     let resolver = Arc::new(KnownAidResolver::new(Some(Arc::new(store))));
     let transport = Arc::new(RotationTransport {
         resolver: Arc::clone(&resolver),
@@ -362,7 +359,7 @@ fn only_left_rotating_keeps_right_on_its_own_address() {
 
 #[test]
 fn several_consecutive_rotations_never_create_duplicate_identities() {
-    let store = pair_store("multi");
+    let (store, _dir) = pair_store("multi");
     let resolver = Arc::new(KnownAidResolver::new(Some(Arc::new(store))));
     // A sequence of rotations: C1 → C2 → C3, each claimed at a newer
     // generation (the observation hub's generation advances).
@@ -408,7 +405,8 @@ fn several_consecutive_rotations_never_create_duplicate_identities() {
 
 #[test]
 fn a_failed_connection_never_erases_the_saved_identity() {
-    let (store, path) = temp_store("failkeep");
+    let (store, dir) = temp_store("failkeep");
+    let path = dir.path().join("known_hearing_aids.json");
     let left = parse_asha_props(LEFT_A, &rop_blob(false, HI)).unwrap();
     store.remember(&left);
     drop(store);
@@ -423,7 +421,8 @@ fn a_failed_connection_never_erases_the_saved_identity() {
 
 #[test]
 fn the_identity_survives_an_application_restart() {
-    let (store, path) = temp_store("restart");
+    let (store, dir) = temp_store("restart");
+    let path = dir.path().join("known_hearing_aids.json");
     store.remember(&parse_asha_props(LEFT_A, &rop_blob(false, HI)).unwrap());
     store.remember(&parse_asha_props(RIGHT_B, &rop_blob(true, HI)).unwrap());
     drop(store);
@@ -442,7 +441,7 @@ fn the_identity_survives_an_application_restart() {
 
 #[test]
 fn the_same_hisync_opposite_ear_is_not_an_identity_collision() {
-    let store = pair_store("sides");
+    let (store, _dir) = pair_store("sides");
     let resolver = KnownAidResolver::new(Some(Arc::new(store)));
     // LEFT's prefix on the RIGHT side: the pair's OTHER aid — a
     // different identity key, not LEFT's.
@@ -462,7 +461,7 @@ fn the_same_hisync_opposite_ear_is_not_an_identity_collision() {
 
 #[test]
 fn the_same_ear_different_hisync_is_a_different_pair() {
-    let (store, _p) = temp_store("pairs");
+    let (store, _dir) = temp_store("pairs");
     store.remember(&parse_asha_props(LEFT_A, &rop_blob(false, HI)).unwrap());
     let resolver = KnownAidResolver::new(Some(Arc::new(store)));
     // A different pair advertises the same EAR with a different
@@ -482,7 +481,7 @@ fn the_same_ear_different_hisync_is_a_different_pair() {
 
 #[test]
 fn a_stale_discovery_cannot_overwrite_the_newer_address() {
-    let store = pair_store("stale");
+    let (store, _dir) = pair_store("stale");
     let resolver = Arc::new(KnownAidResolver::new(Some(Arc::new(store))));
     // The CURRENT generation (2) claims C (the newest observation).
     assert!(resolver.claim(HI, Side::Left, LEFT_C, 2));
@@ -502,7 +501,7 @@ fn a_stale_discovery_cannot_overwrite_the_newer_address() {
 
 #[test]
 fn reverse_discovery_order_matches_both_sides() {
-    let store = pair_store("reverse");
+    let (store, _dir) = pair_store("reverse");
     let resolver = Arc::new(KnownAidResolver::new(Some(Arc::new(store))));
     // RIGHT is rediscovered FIRST, LEFT second: order is irrelevant
     // to the (prefix, side) key.
@@ -526,7 +525,7 @@ fn reverse_discovery_order_matches_both_sides() {
 
 #[test]
 fn old_and_new_bluez_objects_coexisting_prefer_the_claimed_current() {
-    let store = pair_store("coexist");
+    let (store, _dir) = pair_store("coexist");
     let resolver = Arc::new(KnownAidResolver::new(Some(Arc::new(store))));
     // Both the OLD object (still in BlueZ) and the NEW one advertise:
     // the old address re-advertises (its object lingers), the new
@@ -543,7 +542,7 @@ fn old_and_new_bluez_objects_coexisting_prefer_the_claimed_current() {
 
 #[test]
 fn one_aid_rediscovered_before_the_other_stays_independent() {
-    let store = pair_store("onefirst");
+    let (store, _dir) = pair_store("onefirst");
     let resolver = Arc::new(KnownAidResolver::new(Some(Arc::new(store))));
     // Only LEFT is rediscovered; RIGHT's record is untouched.
     stage_c_on_advert(&resolver, LEFT_C, 1, false);
@@ -563,7 +562,7 @@ fn one_aid_rediscovered_before_the_other_stays_independent() {
 
 #[test]
 fn an_ambiguous_prefix_is_rejected_not_guessed() {
-    let (store, _p) = temp_store("ambig");
+    let (store, _dir) = temp_store("ambig");
     // Two saved aids share the 4-byte prefix on the SAME side (the
     // advertisement cannot distinguish them).
     store.remember(&parse_asha_props(LEFT_A, &rop_blob(false, HI)).unwrap());
@@ -585,7 +584,7 @@ fn the_worker_connects_the_old_address_only_before_the_rotation() {
     // The ORDERING proof: the recorded connect sequence for the LEFT
     // worker is [.. A attempts .., C attempts ..] — the stale address
     // appears only BEFORE the rediscovery, never after.
-    let store = pair_store("ordering");
+    let (store, _dir) = pair_store("ordering");
     let resolver = Arc::new(KnownAidResolver::new(Some(Arc::new(store))));
     let transport = Arc::new(RotationTransport {
         resolver: Arc::clone(&resolver),

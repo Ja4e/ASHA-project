@@ -272,11 +272,13 @@ pub fn parse_response(command: Command, line: &str) -> Result<Response, ControlE
                 && parts[5] == "DEVICES"
                 && STREAM_STATES.contains(&parts[2])
             {
-                if let (Ok(generation), Ok(devices)) =
-                    (parts[4].parse::<u64>(), parts[6].parse::<usize>())
-                {
+                if let (Some(state), Ok(generation), Ok(devices)) = (
+                    StreamViewState::from_wire(parts[2]),
+                    parts[4].parse::<u64>(),
+                    parts[6].parse::<usize>(),
+                ) {
                     return Ok(Response::Stream(StreamState {
-                        state: StreamViewState::from_wire(parts[2]).expect("validated above"),
+                        state,
                         generation,
                         devices,
                     }));
@@ -407,12 +409,15 @@ pub fn parse_event(line: &str) -> Result<StreamEvent, ControlError> {
         && parts[8] == "DEVICES"
         && STREAM_STATES.contains(&parts[5])
     {
-        if let (Ok(generation), Ok(devices)) = (parts[7].parse::<u64>(), parts[9].parse::<usize>())
-        {
+        if let (Some(state), Ok(generation), Ok(devices)) = (
+            StreamViewState::from_wire(parts[5]),
+            parts[7].parse::<u64>(),
+            parts[9].parse::<usize>(),
+        ) {
             return Ok(StreamEvent {
                 proto,
                 seq,
-                state: Some(StreamViewState::from_wire(parts[5]).expect("validated above")),
+                state: Some(state),
                 generation: Some(generation),
                 devices: Some(devices),
             });

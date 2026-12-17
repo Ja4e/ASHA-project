@@ -22,6 +22,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use asha_core::events::Event;
+use asha_core::poison::PoisonPolicy;
 use asha_core::state::EventFlag;
 use asha_core::{EventBus, Subscription};
 use gtk4::prelude::*;
@@ -89,6 +90,11 @@ struct Shared {
     show_latency_controls: bool,
     context_ready: EventFlag,
     window_ready: EventFlag,
+    /// r15 / PHASE78 §11: set by the GUI thread when the window has
+    /// actually come down (`clear_window`), so a restart/destroy does
+    /// not poll `window_open` at the widget-poll cadence — one
+    /// wake-up on the real close instead.
+    window_closed: EventFlag,
     window_open: AtomicBool,
     running: AtomicBool,
     stop_requested: AtomicBool,
@@ -125,6 +131,9 @@ impl Widgets {
         }
         self.host.window_open.store(false, Ordering::SeqCst);
         self.host.window_ready.clear();
+        // r15: the window is down — wake the restart_ui()/destroy()
+        // waiter at once instead of letting it poll to the deadline.
+        self.host.window_closed.set();
     }
 
     fn set_spins(&self, lat1: i64, lat2: i64) {
@@ -180,11 +189,15 @@ fn create_window(ui: &Rc<Widgets>) {
             // Restart in a background thread: the GTK main thread must
             // not block waiting for close/open to complete.
             let shared = Arc::clone(&shared);
-            let _ = std::thread::Builder::new()
+            match std::thread::Builder::new()
                 .name("gtk-ui-restart".to_owned())
                 .spawn(move || {
                     restart_ui(&shared);
-                });
+                }) {
+                Ok(_handle) => {}
+                // [T6] A failed spawn is an observable dead worker, never a silent drop.
+                Err(e) => tracing::error!("[WORKER-SPAWN-FAIL] gtk-ui-restart: {e}"),
+            }
         });
     }
 
@@ -461,11 +474,14 @@ fn gtk_main(shared: Arc<Shared>) {
     shared.window_ready.set();
     shared.running.store(false, Ordering::SeqCst);
     shared.window_open.store(false, Ordering::SeqCst);
+    // r15: the whole GUI thread is down (window included) — wake any
+    // restart_ui()/destroy() waiter still sleeping on the close.
+    shared.window_closed.set();
 }
 
 fn open_ui(shared: &Arc<Shared>) -> bool {
     let need_spawn = {
-        let mut thread = shared.thread.lock().unwrap();
+        let mut thread = shared.thread.lock_recover();
         let alive = thread.as_ref().is_some_and(|t| !t.is_finished());
         if alive
             && shared.running.load(Ordering::SeqCst)
@@ -489,13 +505,20 @@ fn open_ui(shared: &Arc<Shared>) -> bool {
             shared.stop_requested.store(false, Ordering::SeqCst);
             shared.window_ready.clear();
             let s = Arc::clone(shared);
-            *thread = Some(
-                std::thread::Builder::new()
-                    .name("gtk-ui".to_owned())
-                    .spawn(move || gtk_main(s))
-                    .expect("spawn gtk-ui"),
-            );
-            true
+            match std::thread::Builder::new()
+                .name("gtk-ui".to_owned())
+                .spawn(move || gtk_main(s))
+            {
+                Ok(handle) => {
+                    *thread = Some(handle);
+                    true
+                }
+                Err(e) => {
+                    GTK_THREAD_STARTED.store(false, Ordering::SeqCst);
+                    tracing::error!("could not spawn the GTK UI thread: {e}");
+                    return false;
+                }
+            }
         } else {
             false
         }
@@ -534,9 +557,23 @@ fn restart_ui(shared: &Arc<Shared>) -> bool {
     }
     close_ui(shared);
     let s = &shared.model.settings;
+    // r15 / PHASE78 §11: the close wait is EVENT-driven — the GUI
+    // thread sets `window_closed` inside `clear_window()` (and on GUI
+    // thread exit), so this wakes the moment the window is really
+    // down instead of polling `window_open` at the widget-poll
+    // cadence. The restart deadline (`GTK.RESTART_CLOSE_TIMEOUT`)
+    // still bounds the wait; short condvar slices (not sleep steps)
+    // keep a concurrent destroy() responsive.
+    shared.window_closed.clear();
     let deadline = Instant::now() + Duration::from_secs_f64(s.restart_close_timeout);
     while shared.window_open.load(Ordering::SeqCst) && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_secs_f64(s.widget_poll_interval));
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if shared
+            .window_closed
+            .wait_timeout(remaining.min(Duration::from_secs_f64(s.window_ready_poll_slice)))
+        {
+            break;
+        }
     }
     let opened = open_ui(shared);
     shared.restarting.store(false, Ordering::SeqCst);
@@ -559,6 +596,7 @@ impl GtkUiHost {
             show_latency_controls,
             context_ready: EventFlag::new(),
             window_ready: EventFlag::new(),
+            window_closed: EventFlag::new(),
             window_open: AtomicBool::new(false),
             running: AtomicBool::new(false),
             stop_requested: AtomicBool::new(false),
@@ -574,7 +612,7 @@ impl GtkUiHost {
     }
 
     fn subscribe(&self, events: &Arc<EventBus>) {
-        let mut subs = self.subscriptions.lock().unwrap();
+        let mut subs = self.subscriptions.lock_recover();
         let sh = &self.shared;
 
         // Manual GATT results: readiness refresh or the request status.
@@ -700,8 +738,7 @@ impl GtkUiHost {
         let alive = self
             .shared
             .thread
-            .lock()
-            .unwrap()
+            .lock_recover()
             .as_ref()
             .is_some_and(|t| !t.is_finished());
         self.shared.context_ready.is_set() && self.shared.running.load(Ordering::SeqCst) && alive
@@ -710,8 +747,7 @@ impl GtkUiHost {
     pub fn is_ui_thread(&self) -> bool {
         self.shared
             .thread
-            .lock()
-            .unwrap()
+            .lock_recover()
             .as_ref()
             .is_some_and(|t| t.thread().id() == std::thread::current().id())
     }
@@ -728,7 +764,7 @@ impl GtkUiHost {
         sh.model.services().window_closed();
         sh.stop_requested.store(true, Ordering::SeqCst);
         sh.window_ready.set(); // wake any open_ui() waiter
-        for sub in self.subscriptions.lock().unwrap().drain(..) {
+        for sub in self.subscriptions.lock_recover().drain(..) {
             sub.unsubscribe();
         }
         if sh.running.load(Ordering::SeqCst) {
@@ -737,7 +773,7 @@ impl GtkUiHost {
                 ui.app.quit();
             });
         }
-        let handle = sh.thread.lock().unwrap().take();
+        let handle = sh.thread.lock_recover().take();
         if let Some(handle) = handle {
             let deadline =
                 Instant::now() + Duration::from_secs_f64(sh.model.settings.thread_join_timeout);

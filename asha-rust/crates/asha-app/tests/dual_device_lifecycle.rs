@@ -28,13 +28,44 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
 }
 
 fn bin(name: &str) -> String {
-    // CARGO_TARGET_DIR overrides the workspace's default `target/`
-    // (CI and sandbox builds redirect it); the release binary lives
-    // under the OVERRIDE when set, the default path otherwise.
+    // The packaging verification points ASHA_BIN_DIR at an INSTALL prefix
+    // and puts it on PATH: the full device flow then runs against the
+    // INSTALLED binaries instead of the cargo target directory.
+    // Default: <workspace>/target/release.
+    if let Ok(dir) = std::env::var("ASHA_BIN_DIR") {
+        let p = format!("{dir}/{name}");
+        // The binary-to-PACKAGE mapping is the fix's core: the
+        // manager binary is called `asha-manager` but is built by the
+        // `asha-app` package — a bare `cargo build --release` hint
+        // sends the user hunting for a package that does not exist.
+        let pkg = match name {
+            "asha-manager" => "asha-app",
+            "asha-sink-app" => "asha-sink-app",
+            "mock_bluez" => "asha-mock-bluez",
+            other => other,
+        };
+        assert!(
+            Path::new(&p).exists(),
+            "{p} missing (ASHA_BIN_DIR={dir} was set, but the required \
+             test binary '{name}' is not in it). \
+             Fix (package-specific): build the package that produces it — \
+             `cargo build --release -p {pkg}` (from the asha-rust workspace \
+             root) — then either install into {dir} or unset ASHA_BIN_DIR \
+             so the test falls back to the workspace target/release."
+        );
+        return p;
+    }
     let target_root = std::env::var("CARGO_TARGET_DIR")
         .unwrap_or_else(|_| format!("{}/../../target", env!("CARGO_MANIFEST_DIR")));
     let p = format!("{target_root}/release/{name}");
-    assert!(Path::new(&p).exists(), "{p} missing; cargo build --release");
+    assert!(
+        Path::new(&p).exists(),
+        "{p} missing: this is a PROCESS-LEVEL test that drives the real \
+         release binaries, not the libtest binary. \
+         Fix: `cargo build --release -p asha-app -p asha-mock-bluez -p asha-sink-app` \
+         (or set ASHA_BIN_DIR to an installed prefix). \
+         (CARGO_TARGET_DIR={target_root} was the search root.)"
+    );
     p
 }
 
@@ -65,26 +96,21 @@ const RIGHT_MAC: &str = "AA:BB:CC:DD:EE:02";
 struct Harness {
     app: Child,
     bus: Child,
-    bus_stdin: std::process::ChildStdin,
+    bus_stdin: Option<std::process::ChildStdin>,
     lines: Receiver<String>,
     log: String,
-    root: std::path::PathBuf,
+    _root: tempfile::TempDir,
 }
 
 impl Harness {
     fn start(extra_config: serde_json::Value) -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "asha_dual_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = tempfile::Builder::new()
+            .prefix("asha_dual_")
+            .tempdir()
+            .unwrap();
 
         // Isolate routing from the host's PulseAudio/PipeWire session.
-        let pactl_path = root.join("pactl");
+        let pactl_path = root.path().join("pactl");
         std::fs::write(&pactl_path, "#!/bin/sh\nexit 0\n").unwrap();
         std::fs::set_permissions(&pactl_path, std::fs::Permissions::from_mode(0o755)).unwrap();
 
@@ -106,7 +132,7 @@ impl Harness {
         };
         let bus_stdin = bus.stdin.take().unwrap();
 
-        let config_path = root.join("config.json");
+        let config_path = root.path().join("config.json");
         let mut config = serde_json::json!({
             "APP": {
                 "PRIMARY_DEVICES": ["LeftAid"],
@@ -151,7 +177,7 @@ impl Harness {
                 "--config",
                 config_path.to_str().unwrap(),
                 "--lock-dir",
-                root.join("locks").to_str().unwrap(),
+                root.path().join("locks").to_str().unwrap(),
                 "--use-dbus",
                 "--no-gtk-ui",
             ])
@@ -179,10 +205,10 @@ impl Harness {
         let mut h = Self {
             app,
             bus,
-            bus_stdin,
+            bus_stdin: Some(bus_stdin),
             lines: rx,
             log: String::new(),
-            root,
+            _root: root,
         };
         h.wait_for_log("WIRING] Application runtime", 20_000);
         h
@@ -222,8 +248,9 @@ impl Harness {
     }
 
     fn mock_cmd(&mut self, cmd: &str) {
-        writeln!(self.bus_stdin, "{cmd}").unwrap();
-        self.bus_stdin.flush().unwrap();
+        let stdin = self.bus_stdin.as_mut().expect("bus stdin open");
+        writeln!(stdin, "{cmd}").unwrap();
+        stdin.flush().unwrap();
     }
 
     /// Add one ASHA device and seed its ReadOnlyProperties with the
@@ -276,9 +303,19 @@ impl Drop for Harness {
     fn drop(&mut self) {
         let _ = self.app.kill();
         let _ = self.app.wait();
+        // Closing stdin lets mock_bluez exit normally, so its own
+        // MockBus drop reaps the private dbus-daemon and removes the
+        // temp bus directory; kill only if it does not exit in time.
+        drop(self.bus_stdin.take());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if matches!(self.bus.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let _ = self.bus.kill();
         let _ = self.bus.wait();
-        std::fs::remove_dir_all(&self.root).ok();
     }
 }
 

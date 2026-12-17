@@ -120,10 +120,17 @@ KEY_NON_REGISTRY_NAMES = frozenset({'ASHA.TARGET_NAME'})
 # documented private-bus integration-test hook); ASHA_REQUIRE_LIVE_PW is the
 # live-graph verification switch read by the test harness
 # (asha-rust/crates/asha-sink/tests/common/live_graph.rs), documented in
-# docs/TESTING.md. Neither is a settings-loader variable.
+# docs/TESTING.md. ASHA_REQUIRE_DISPLAY is the display-gated GUI test
+# harness switch documented in docs/TESTING.md and read by the GUI test
+# suites. None is a settings-loader variable.
 # ASHA_SOAK_SECONDS scales the #[ignore]d live soak (a test-harness knob,
 # same class as ASHA_REQUIRE_LIVE_PW).
-ENV_NON_LOADER_NAMES = frozenset({'ASHA_DBUS_ADDRESS', 'ASHA_REQUIRE_LIVE_PW', 'ASHA_SOAK_SECONDS'})
+ENV_NON_LOADER_NAMES = frozenset({
+    'ASHA_DBUS_ADDRESS',
+    'ASHA_REQUIRE_LIVE_PW',
+    'ASHA_REQUIRE_DISPLAY',
+    'ASHA_SOAK_SECONDS',
+})
 INACTIVE_STATUS = ('PENDING', 'UNSUPPORTED')
 LABEL_PARAGRAPH = re.compile(r'^\**(?:RESERVED|USER-DEFERRED|UNWIRED|STORED ONLY)\b[/A-Z -]*:')
 INACTIVE_WORDING = re.compile(r'RESERVED/(?:UNWIRED|STORED ONLY)|USER-DEFERRED/UNWIRED|stored-only')

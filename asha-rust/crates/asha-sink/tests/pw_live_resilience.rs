@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use asha_sink::audio::RawS16;
 use asha_sink::buffer::{Buffer, BufferStats};
 use asha_sink::pw::PwRuntime;
-use live_graph::{wait_for, write_wav, LiveGraph};
+use live_graph::{wait_for, write_wav, EnvGuard, LiveGraph};
 
 struct CountingBuffer {
     slot: RawS16,
@@ -75,14 +75,11 @@ fn counting() -> (Arc<Mutex<Box<dyn Buffer>>>, Arc<AtomicU64>) {
 #[test]
 fn an_absent_daemon_never_panics_or_hangs() {
     // No PipeWire socket anywhere: a runtime dir that exists but is empty.
+    let mut env = EnvGuard::new();
     let dir = tempfile::tempdir().unwrap();
-    let saved: Vec<_> = ["XDG_RUNTIME_DIR", "PIPEWIRE_REMOTE", "PIPEWIRE_RUNTIME_DIR"]
-        .iter()
-        .map(|k| (*k, std::env::var(k).ok()))
-        .collect();
-    std::env::set_var("XDG_RUNTIME_DIR", dir.path());
-    std::env::remove_var("PIPEWIRE_REMOTE");
-    std::env::remove_var("PIPEWIRE_RUNTIME_DIR");
+    env.set("XDG_RUNTIME_DIR", dir.path().as_os_str());
+    env.remove("PIPEWIRE_REMOTE");
+    env.remove("PIPEWIRE_RUNTIME_DIR");
 
     let t = Instant::now();
     let mut rt = PwRuntime::start().expect("starting the runtime itself must not fail");
@@ -97,12 +94,6 @@ fn an_absent_daemon_never_panics_or_hangs() {
         t.elapsed()
     );
     assert_eq!(packets.load(Ordering::Relaxed), 0);
-    for (k, v) in saved {
-        match v {
-            Some(v) => std::env::set_var(k, v),
-            None => std::env::remove_var(k),
-        }
-    }
 }
 
 #[test]

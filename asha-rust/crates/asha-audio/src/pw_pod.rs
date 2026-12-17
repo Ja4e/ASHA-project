@@ -89,10 +89,6 @@ impl ParsedVolumes {
     }
 }
 
-/// Serialize one `Props` pod carrying `channel_volumes`.
-///
-/// `volume` (the scalar) is written as the first channel, matching
-/// the shape the reference session manager produces.
 /// The Props pod carrying the volumes AND the mute flag (the
 /// mirroring path's write shape: volumes preserved, mute set).
 pub fn props_pod_with_mute(channel_volumes: &[f32], muted: bool) -> Vec<u8> {
@@ -118,12 +114,27 @@ pub fn props_pod_with_mute(channel_volumes: &[f32], muted: bool) -> Vec<u8> {
             },
         ],
     };
+    serialize_props(obj)
+}
+
+/// Serialize one `Props` object into a pod buffer.
+///
+/// INVARIANT: every Props object built in this module carries only
+/// `Float`, `ValueArray(Float)` and `Bool` properties, all directly
+/// supported by `PodSerializer`; the target is a `Vec`-backed Cursor
+/// whose writes cannot fail with an I/O error.
+#[allow(clippy::expect_used)]
+fn serialize_props(obj: Object) -> Vec<u8> {
     PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &Value::Object(obj))
         .expect("serialize Props")
         .0
         .into_inner()
 }
 
+/// Serialize one `Props` pod carrying `channel_volumes`.
+///
+/// `volume` (the scalar) is written as the first channel, matching
+/// the shape the reference session manager produces.
 pub fn props_pod(channel_volumes: &[f32]) -> Vec<u8> {
     let scalar = channel_volumes.first().copied().unwrap_or(1.0);
     let obj = Object {
@@ -142,10 +153,7 @@ pub fn props_pod(channel_volumes: &[f32]) -> Vec<u8> {
             },
         ],
     };
-    PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &Value::Object(obj))
-        .expect("serialize Props")
-        .0
-        .into_inner()
+    serialize_props(obj)
 }
 
 /// The hardware-volume bridge's PUBLICATION pod: `channelVolumes`
@@ -185,10 +193,7 @@ pub fn hardware_props_pod(channel_volumes: &[f32], muted: bool) -> Vec<u8> {
             },
         ],
     };
-    PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &Value::Object(obj))
-        .expect("serialize Props")
-        .0
-        .into_inner()
+    serialize_props(obj)
 }
 
 /// Parse a `Props` pod into [`ParsedVolumes`].
@@ -259,45 +264,52 @@ fn read_bool(pod: &Pod) -> Option<bool> {
     pod.get_bool().ok()
 }
 
+/// Read one scalar `Float` pod (the `volume`/`volumeStep` shape). The
+/// bindings' `get_float` checks the pod type and body size before the
+/// C helper copies the value out.
 fn read_float(pod: &Pod) -> Option<f32> {
-    let raw = pod.as_raw_ptr();
-    unsafe {
-        if (*raw).type_ != spa_sys::SPA_TYPE_Float {
-            return None;
-        }
-        let body = raw.cast::<spa_sys::spa_pod_float>();
-        Some((*body).value)
-    }
+    pod.get_float().ok()
 }
 
 /// Read one `Float` array pod (the `channelVolumes` shape).
+///
+/// Parses through `Pod::as_bytes`, whose slice covers exactly the
+/// header plus the validated body, so every field read is bounds
+/// checked against the pod itself and no unaligned `f32` view is
+/// created: malformed or truncated arrays return `None`.
+// INVARIANT: MSRV 1.75 predates `usize::is_multiple_of` (stable 1.87);
+// the explicit remainder check is the portable equivalent.
+#[allow(clippy::manual_is_multiple_of)]
 fn read_float_array(pod: &Pod) -> Option<Vec<f32>> {
-    let raw = pod.as_raw_ptr();
-    unsafe {
-        if (*raw).type_ != spa_sys::SPA_TYPE_Array {
-            return None;
-        }
-        let arr = raw.cast::<spa_sys::spa_pod_array>();
-        if (*arr).body.child.type_ != spa_sys::SPA_TYPE_Float {
-            return None;
-        }
-        let child_size = (*arr).body.child.size as usize;
-        if child_size != std::mem::size_of::<f32>() {
-            return None;
-        }
-        // Layout: spa_pod header (8) + array body (8) + elements; the
-        // pod's `size` covers body + elements.
-        let body_size = std::mem::size_of::<spa_sys::spa_pod_array_body>();
-        let data_len = ((*raw).size as usize).checked_sub(body_size)?;
-        let n = data_len / child_size;
-        if n == 0 || data_len % child_size != 0 {
-            return None;
-        }
-        let data_off = std::mem::size_of::<spa_sys::spa_pod>() + body_size;
-        let base = arr.cast::<u8>().add(data_off) as *const f32;
-        let slice = std::slice::from_raw_parts(base, n);
-        Some(slice.to_vec())
+    if pod.type_() != SpaTypes::Array {
+        return None;
     }
+    const POD_HEADER: usize = 8;
+    const ARRAY_BODY: usize = 8; // `struct spa_pod child` = size + type
+    let bytes = pod.as_bytes();
+    if bytes.len() < POD_HEADER + ARRAY_BODY {
+        return None;
+    }
+    // `spa_pod_array_body.child`: `size` then `type`, native endian.
+    let child_size =
+        u32::from_ne_bytes(bytes[POD_HEADER..POD_HEADER + 4].try_into().ok()?) as usize;
+    let child_type = u32::from_ne_bytes(
+        bytes[POD_HEADER + 4..POD_HEADER + ARRAY_BODY]
+            .try_into()
+            .ok()?,
+    );
+    if child_type != spa_sys::SPA_TYPE_Float || child_size != std::mem::size_of::<f32>() {
+        return None;
+    }
+    let data = &bytes[POD_HEADER + ARRAY_BODY..];
+    if data.is_empty() || data.len() % child_size != 0 {
+        return None;
+    }
+    Some(
+        data.chunks_exact(child_size)
+            .map(|chunk| f32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+            .collect(),
+    )
 }
 
 // The percent<->linear mapping lives in routing.rs (always
@@ -416,6 +428,53 @@ mod tests {
                 .all(|v| (*v - 1.0).abs() < 1e-6),
             "muting must not touch the unity software gain"
         );
+    }
+
+    fn raw_pod(size: u32, type_: u32, body: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&size.to_ne_bytes());
+        bytes.extend_from_slice(&type_.to_ne_bytes());
+        bytes.extend_from_slice(body);
+        let padding = (8 - (size as usize % 8)) % 8;
+        let total = 8 + size as usize + padding;
+        if bytes.len() < total {
+            bytes.resize(total, 0);
+        }
+        bytes
+    }
+
+    #[test]
+    fn truncated_float_and_array_pods_are_rejected() {
+        // Float tag with a body shorter than sizeof(float): the typed
+        // getter rejects it instead of reading past the pod.
+        let bytes = raw_pod(0, spa_sys::SPA_TYPE_Float, &[]);
+        let pod = Pod::from_bytes(&bytes).expect("header-only pod fits");
+        assert_eq!(read_float(pod), None);
+
+        // Array whose body is smaller than spa_pod_array_body.
+        let bytes = raw_pod(4, spa_sys::SPA_TYPE_Array, &[0u8; 8]);
+        let pod = Pod::from_bytes(&bytes).expect("short array pod fits");
+        assert_eq!(read_float_array(pod), None);
+
+        // Array with a Float child but element bytes not a whole f32.
+        let mut body = Vec::new();
+        body.extend_from_slice(&4u32.to_ne_bytes()); // child.size
+        body.extend_from_slice(&spa_sys::SPA_TYPE_Float.to_ne_bytes());
+        body.extend_from_slice(&[0u8; 3]); // 3 != multiple of 4
+        let size = body.len() as u32;
+        let bytes = raw_pod(size, spa_sys::SPA_TYPE_Array, &body);
+        let pod = Pod::from_bytes(&bytes).expect("malformed array pod fits");
+        assert_eq!(read_float_array(pod), None);
+
+        // Array with a non-Float child type.
+        let mut body = Vec::new();
+        body.extend_from_slice(&4u32.to_ne_bytes());
+        body.extend_from_slice(&spa_sys::SPA_TYPE_Int.to_ne_bytes());
+        body.extend_from_slice(&1u32.to_ne_bytes());
+        let size = body.len() as u32;
+        let bytes = raw_pod(size, spa_sys::SPA_TYPE_Array, &body);
+        let pod = Pod::from_bytes(&bytes).expect("array pod fits");
+        assert_eq!(read_float_array(pod), None);
     }
 
     #[test]

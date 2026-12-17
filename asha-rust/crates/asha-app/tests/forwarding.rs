@@ -201,18 +201,11 @@ fn gate_for(sink: &MockSink) -> ForwardingGate {
     )
 }
 
-fn temp_dir(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "p121_fwd_{}_{}_{}",
-        tag,
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn temp_dir(tag: &str) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("p121_fwd_{tag}_"))
+        .tempdir()
+        .unwrap()
 }
 
 // 1. Acknowledged HOLD / RELEASE / STATE / PING round trips; the
@@ -220,7 +213,7 @@ fn temp_dir(tag: &str) -> std::path::PathBuf {
 #[test]
 fn hold_release_state_ping_are_acknowledged() {
     let dir = temp_dir("ack");
-    let sink = MockSink::start(&dir);
+    let sink = MockSink::start(dir.path());
     let gate = gate_for(&sink);
 
     assert!(gate.ping(), "PING acknowledged");
@@ -246,7 +239,7 @@ fn hold_release_state_ping_are_acknowledged() {
 #[test]
 fn unacknowledged_hold_is_not_successful() {
     let dir = temp_dir("unack");
-    let sink = MockSink::start(&dir);
+    let sink = MockSink::start(dir.path());
     *sink.script.lock().unwrap() = Some(vec!["HOLD->ERR BUSY".into()]);
     let gate = gate_for(&sink);
 
@@ -260,7 +253,7 @@ fn unacknowledged_hold_is_not_successful() {
 #[test]
 fn release_is_stale_after_a_newer_hold() {
     let dir = temp_dir("stale");
-    let sink = MockSink::start(&dir);
+    let sink = MockSink::start(dir.path());
     let gate = gate_for(&sink);
 
     assert!(gate.hold("first"));
@@ -294,7 +287,7 @@ fn release_is_stale_after_a_newer_hold() {
 #[test]
 fn release_guard_refusal_sends_nothing() {
     let dir = temp_dir("guard");
-    let sink = MockSink::start(&dir);
+    let sink = MockSink::start(dir.path());
     let gate = gate_for(&sink);
 
     assert!(gate.hold("recovery-stop"));
@@ -315,7 +308,11 @@ fn release_guard_refusal_sends_nothing() {
 fn reconnect_cooldown_bounds_the_retry_rate() {
     let dir = temp_dir("cooldown");
     // No server yet: the socket path does not exist.
-    let missing = dir.join("not-there.sock").to_string_lossy().into_owned();
+    let missing = dir
+        .path()
+        .join("not-there.sock")
+        .to_string_lossy()
+        .into_owned();
     let gate = ForwardingGate::new(
         settings_for(&missing),
         asha_app::logging::Logger::new("FORWARDING-HOLD"),
@@ -331,7 +328,7 @@ fn reconnect_cooldown_bounds_the_retry_rate() {
     // The server appears; the cooldown expires and the next hold
     // succeeds.
     std::thread::sleep(Duration::from_millis(120));
-    let sink = MockSink::start(&dir);
+    let sink = MockSink::start(dir.path());
     // settings point at the missing path: make a gate for the real one
     let mut s = settings_for(&sink.path);
     s.reconnect_cooldown = 0.05;
@@ -344,7 +341,7 @@ fn reconnect_cooldown_bounds_the_retry_rate() {
 #[test]
 fn no_duplicate_control_connections() {
     let dir = temp_dir("dup");
-    let sink = MockSink::start(&dir);
+    let sink = MockSink::start(dir.path());
     let gate = gate_for(&sink);
     for i in 0..5 {
         assert!(gate.ping(), "ping {i}");
@@ -364,7 +361,7 @@ fn no_duplicate_control_connections() {
 #[test]
 fn timeout_drops_the_connection() {
     let dir = temp_dir("timeout");
-    let sink = MockSink::start(&dir);
+    let sink = MockSink::start(dir.path());
     // Script: the first request gets NO answer.
     *sink.script.lock().unwrap() = Some(vec!["HOLD->__NO_REPLY__".into()]);
     let mut s = settings_for(&sink.path);
@@ -387,7 +384,7 @@ fn timeout_drops_the_connection() {
 #[test]
 fn wait_ready_events_honors_the_generation_baseline() {
     let dir = temp_dir("events");
-    let sink = MockSink::start(&dir);
+    let sink = MockSink::start(dir.path());
     // Events after the snapshot: a STALE STREAMING view first, then a
     // newer-generation STREAMING.
     *sink.events.lock().unwrap() = vec![
@@ -413,7 +410,7 @@ fn wait_ready_events_honors_the_generation_baseline() {
 #[test]
 fn a_stale_streaming_generation_alone_is_never_readiness() {
     let dir = temp_dir("stale-gen");
-    let sink = MockSink::start(&dir);
+    let sink = MockSink::start(dir.path());
     // Only a stale STREAMING view (generation == baseline 3) arrives.
     *sink.events.lock().unwrap() = vec!["STREAMING GEN 3 DEVICES 2".into()];
     let mut s = settings_for(&sink.path);
@@ -430,7 +427,7 @@ fn a_stale_streaming_generation_alone_is_never_readiness() {
 #[test]
 fn wait_ready_times_out_without_a_new_generation() {
     let dir = temp_dir("ready-timeout");
-    let sink = MockSink::start(&dir);
+    let sink = MockSink::start(dir.path());
     // No events after the snapshot.
     *sink.events.lock().unwrap() = vec![];
     let gate = gate_for(&sink);
@@ -444,7 +441,7 @@ fn wait_ready_times_out_without_a_new_generation() {
 #[test]
 fn wait_ready_is_cancellable() {
     let dir = temp_dir("ready-cancel");
-    let sink = MockSink::start(&dir);
+    let sink = MockSink::start(dir.path());
     *sink.events.lock().unwrap() = vec![];
     let gate = gate_for(&sink);
     let flag = Arc::new(AtomicBool::new(false));
@@ -463,7 +460,7 @@ fn wait_ready_is_cancellable() {
 #[test]
 fn wait_ready_unsupported_is_explicit() {
     let dir = temp_dir("ready-unsup");
-    let sink = MockSink::start(&dir);
+    let sink = MockSink::start(dir.path());
     sink.subscribe_supported.store(false, Ordering::SeqCst);
     let gate = gate_for(&sink);
     assert_eq!(
@@ -476,7 +473,7 @@ fn wait_ready_unsupported_is_explicit() {
 #[test]
 fn wait_ready_poll_mode_queries_the_stream() {
     let dir = temp_dir("ready-poll");
-    let sink = MockSink::start(&dir);
+    let sink = MockSink::start(dir.path());
     // The server always reports STOPPED: the poll never becomes ready.
     let _gate = gate_for(&sink);
     let mut s = settings_for(&sink.path);
@@ -500,7 +497,7 @@ fn wait_ready_poll_mode_queries_the_stream() {
 #[test]
 fn restart_mode_resolution() {
     let dir = temp_dir("mode");
-    let sink = MockSink::start(&dir);
+    let sink = MockSink::start(dir.path());
     let mut s = settings_for(&sink.path);
     s.restart_via = "gatt".into();
     assert_eq!(
@@ -538,7 +535,7 @@ fn shutdown_releases_only_a_ready_held_gate() {
     let dir = temp_dir("shutdown");
     // Case A: the sink reports STOPPED (not ready) — the release is
     // skipped and the gate stays held.
-    let sink = MockSink::start(&dir);
+    let sink = MockSink::start(dir.path());
     let gate = gate_for(&sink);
     assert!(gate.hold("recovery-stop"));
     gate.shutdown();
@@ -549,7 +546,7 @@ fn shutdown_releases_only_a_ready_held_gate() {
 
     // Case B: a ready stream (STREAMING) — the release is sent.
     let dir2 = temp_dir("shutdown-ready");
-    let sink2 = MockSink::start(&dir2);
+    let sink2 = MockSink::start(dir2.path());
     // Make STREAM answer STREAMING by scripting around the grammar:
     // the server's STREAM reply is fixed; script one STREAMING reply
     // for the shutdown's stream check.
@@ -576,7 +573,7 @@ fn shutdown_releases_only_a_ready_held_gate() {
 #[test]
 fn process_restart_resets_state_knowledge() {
     let dir = temp_dir("restart");
-    let sink = MockSink::start(&dir);
+    let sink = MockSink::start(dir.path());
     let gate = gate_for(&sink);
     assert!(gate.hold("stop"));
     assert_eq!(gate.held_by_us(), Some(true));
@@ -603,7 +600,7 @@ fn process_restart_resets_state_knowledge() {
 #[test]
 fn subscription_sequence_violation_is_never_trusted() {
     let dir = temp_dir("seq");
-    let sink = MockSink::start(&dir);
+    let sink = MockSink::start(dir.path());
     // A scripted event with a seq jump: the subscriber's next_event
     // must reject it. The event lines use SEQ * replacement; craft a
     // raw EVENT with a wrong sequence directly.

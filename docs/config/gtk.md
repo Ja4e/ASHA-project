@@ -255,7 +255,7 @@ The original design's slider-write coalescing window in milliseconds (the refere
 
 ### `GTK.ENABLED`
 
-True enables the GTK control UI when GTK is available; False keeps normal startup headless. Headless startup with both target lists empty exits using APP.EXIT_CODE_NO_DEVICES before resources. Does not imply audio/Bluetooth success.
+True enables the GTK control UI when GTK is available; False keeps normal startup headless. With no configured devices a missing default config is generated and startup continues (GUI setup view or headless `[FIRST-RUN]` diagnostics); the historical no-devices exit-3 path was removed. Does not imply audio/Bluetooth success.
 
 **Default:**
 

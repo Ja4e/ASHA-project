@@ -136,6 +136,7 @@ fn original_window_maps_closes_and_reopens_on_a_real_display() {
         combiner: None,
         volume_throttle_ms: 500,
         session: None,
+        setup: None,
     });
     let baseline = viewable_root_children();
 

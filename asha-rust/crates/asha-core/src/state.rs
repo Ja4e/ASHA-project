@@ -6,6 +6,7 @@
 //! session latencies, with the same two-lock split (`_lock` for
 //! devices/latencies, `asha_lock` for the ASHA handle).
 
+use crate::poison::PoisonPolicy;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
@@ -24,29 +25,32 @@ impl EventFlag {
     }
 
     pub fn set(&self) {
-        *self.set.lock().unwrap() = true;
+        *self.set.lock_recover() = true;
         self.cv.notify_all();
     }
 
     pub fn clear(&self) {
-        *self.set.lock().unwrap() = false;
+        *self.set.lock_recover() = false;
     }
 
     pub fn is_set(&self) -> bool {
-        *self.set.lock().unwrap()
+        *self.set.lock_recover()
     }
 
     /// Block until set or the timeout (seconds) elapses; returns whether
     /// the flag is set.
     pub fn wait_timeout(&self, timeout: std::time::Duration) -> bool {
         let deadline = Instant::now() + timeout;
-        let mut guard = self.set.lock().unwrap();
+        let mut guard = self.set.lock_recover();
         while !*guard {
             let now = Instant::now();
             if now >= deadline {
                 break;
             }
-            let (new_guard, _) = self.cv.wait_timeout(guard, deadline - now).unwrap();
+            let (new_guard, _) = self
+                .cv
+                .wait_timeout(guard, deadline - now)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard = new_guard;
         }
         *guard
@@ -121,7 +125,7 @@ impl RuntimeState {
         connected: Option<bool>,
         paired: Option<bool>,
     ) -> DeviceState {
-        let mut inner = self.devices_inner.lock().unwrap();
+        let mut inner = self.devices_inner.lock_recover();
         let entry = inner
             .devices
             .entry(mac.to_string())
@@ -142,14 +146,13 @@ impl RuntimeState {
     }
 
     pub fn remove_device(&self, mac: &str) {
-        self.devices_inner.lock().unwrap().devices.remove(mac);
+        self.devices_inner.lock_recover().devices.remove(mac);
     }
 
     /// A snapshot of the device table (readers must never hold internals).
     pub fn devices(&self) -> Vec<DeviceState> {
         self.devices_inner
-            .lock()
-            .unwrap()
+            .lock_recover()
             .devices
             .values()
             .cloned()
@@ -157,28 +160,28 @@ impl RuntimeState {
     }
 
     pub fn device_count(&self) -> usize {
-        self.devices_inner.lock().unwrap().devices.len()
+        self.devices_inner.lock_recover().devices.len()
     }
 
     pub fn set_latencies(&self, lat1: i64, lat2: i64) {
-        let mut inner = self.devices_inner.lock().unwrap();
+        let mut inner = self.devices_inner.lock_recover();
         inner.lat1 = lat1;
         inner.lat2 = lat2;
     }
 
     pub fn get_latencies(&self) -> (i64, i64) {
-        let inner = self.devices_inner.lock().unwrap();
+        let inner = self.devices_inner.lock_recover();
         (inner.lat1, inner.lat2)
     }
 
     /// The ASHA handle + started flag, read under `asha_lock` semantics.
     pub fn asha(&self) -> (Option<AshaHandle>, bool) {
-        let inner = self.asha_inner.lock().unwrap();
+        let inner = self.asha_inner.lock_recover();
         (inner.handle.clone(), inner.started)
     }
 
     pub fn set_asha(&self, handle: Option<AshaHandle>, started: bool) {
-        let mut inner = self.asha_inner.lock().unwrap();
+        let mut inner = self.asha_inner.lock_recover();
         inner.handle = handle;
         inner.started = started;
     }

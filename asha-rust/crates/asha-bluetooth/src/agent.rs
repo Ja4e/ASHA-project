@@ -24,6 +24,7 @@
 //!   registration is refused by the manager state, not retried
 //!   blindly.
 
+use asha_core::poison::PoisonPolicy;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -226,7 +227,7 @@ impl Agent {
         detail: &str,
         via_policy: impl FnOnce(&dyn AgentPolicy) -> Result<T, String>,
     ) -> Result<T, AgentCancelError> {
-        let policy = self.policy.lock().unwrap().clone();
+        let policy = self.policy.lock_recover().clone();
         match policy {
             None => {
                 tracing::warn!(
@@ -404,11 +405,8 @@ impl AgentRegistration {
             self.settings.agent_manager_path.as_str(),
             self.settings.agent_manager_iface.clone(),
         );
-        if let Ok(am) = am {
-            let _ = am.call_method(
-                "UnregisterAgent",
-                &(ObjectPath::try_from(self.path.as_str()).unwrap(),),
-            );
+        if let (Ok(am), Ok(path)) = (am, ObjectPath::try_from(self.path.as_str())) {
+            let _ = am.call_method("UnregisterAgent", &(path,));
         }
         if let Ok(path) = ObjectPath::try_from(self.path.as_str()) {
             let async_conn = self.async_conn.clone();

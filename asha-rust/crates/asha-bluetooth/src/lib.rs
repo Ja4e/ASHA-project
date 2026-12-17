@@ -42,10 +42,13 @@
 //!   [`asha_sink::side`] — no second ASHA protocol implementation
 //!   exists here, and the control socket stays [`asha_protocol`].
 
+pub mod adapter_power;
 pub mod adv_monitor;
 pub mod advertise;
 pub mod agent;
 pub mod bluez;
+pub mod connect_failure;
+mod connect_gate;
 pub mod control;
 pub mod controller;
 pub mod discovery;

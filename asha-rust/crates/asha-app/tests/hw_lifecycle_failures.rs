@@ -126,6 +126,7 @@ impl GattScript {
         // STICKY gate, default CLOSED: a write blocks until released
         // (a release stays open — a notify issued before the pair's
         // second member starts is never lost).
+        // [Task 10-C justification] 30 s outer bound for a condition that completes in well under a second on this hardware (see docs/TESTING.md); generous because CI runners stall, never to mask slowness — a real regression trips this at 30 s and the suite stays RED.
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
         loop {
             if *self.gates.lock().unwrap().get(mac).unwrap_or(&false) {
@@ -304,6 +305,7 @@ fn p15_departure_isolates_the_survivor() {
     st.script.release("aa:aa:aa:aa:aa:02");
     assert!(st
         .serializer
+        // [Task 10-C justification] 30 s bound for the write lane to drain (queues here are a handful of ops); generous for CI jitter, not to hide a wedge — a stuck lane fails the assert.
         .wait_lane_idle("asha_2", Duration::from_secs(30)));
     let o2 = state_of(&st.controller, "asha_2");
     assert_eq!(
@@ -344,6 +346,7 @@ fn p15_failed_refresh_keeps_survivors() {
     st.script.release("aa:aa:aa:aa:aa:01");
     assert!(st
         .serializer
+        // [Task 10-C justification] 30 s bound for the write lane to drain (queues here are a handful of ops); generous for CI jitter, not to hide a wedge — a stuck lane fails the assert.
         .wait_lane_idle("asha_1", Duration::from_secs(30)));
     // A "failed discovery" (no note change): the state survives.
     let o = state_of(&st.controller, "asha_1");
@@ -368,6 +371,7 @@ fn p15_pw_restart_drops_probe_keeps_state() {
     st.script.release("aa:aa:aa:aa:aa:01");
     assert!(st
         .serializer
+        // [Task 10-C justification] 30 s bound for the write lane to drain (queues here are a handful of ops); generous for CI jitter, not to hide a wedge — a stuck lane fails the assert.
         .wait_lane_idle("asha_1", Duration::from_secs(30)));
     let o = state_of(&st.controller, "asha_1");
     assert_eq!(
@@ -397,6 +401,7 @@ fn p16_system_mode_seven_steps() {
     // Synchronize: the lane worker must have TAKEN the job (the op is
     // genuinely in flight) before the mode transition lands — the
     // invalidation must have a pending op to invalidate.
+    // [Task 10-C justification] 30 s outer bound for a condition that completes in well under a second on this hardware (see docs/TESTING.md); generous because CI runners stall, never to mask slowness — a real regression trips this at 30 s and the suite stays RED.
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while !st.serializer.lane_executing("asha_1") && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(2));
@@ -429,6 +434,7 @@ fn p16_system_mode_seven_steps() {
     st.script.release("aa:aa:aa:aa:aa:01");
     assert!(st
         .serializer
+        // [Task 10-C justification] 30 s bound for the write lane to drain (queues here are a handful of ops); generous for CI jitter, not to hide a wedge — a stuck lane fails the assert.
         .wait_lane_idle("asha_1", Duration::from_secs(30)));
     assert_eq!(
         st.script.record().len(),
@@ -451,6 +457,7 @@ fn p16_system_mode_seven_steps() {
     st.script.release("aa:aa:aa:aa:aa:01");
     assert!(st
         .serializer
+        // [Task 10-C justification] 30 s bound for the write lane to drain (queues here are a handful of ops); generous for CI jitter, not to hide a wedge — a stuck lane fails the assert.
         .wait_lane_idle("asha_1", Duration::from_secs(30)));
     let o = state_of(&st.controller, "asha_1");
     // The exit apply re-dispatched (the write landed on the device).
@@ -488,6 +495,7 @@ fn p17_reconnect_takes_the_latest_logical_volume() {
     st.script.release("aa:aa:aa:aa:aa:01");
     assert!(st
         .serializer
+        // [Task 10-C justification] 30 s bound for the write lane to drain (queues here are a handful of ops); generous for CI jitter, not to hide a wedge — a stuck lane fails the assert.
         .wait_lane_idle("asha_1", Duration::from_secs(30)));
     let o = state_of(&st.controller, "asha_1");
     assert_eq!(
@@ -521,6 +529,7 @@ fn p17_one_sided_reconnect_survivor_untouched() {
     st.script.release("aa:aa:aa:aa:aa:02");
     assert!(st
         .serializer
+        // [Task 10-C justification] 30 s bound for the write lane to drain (queues here are a handful of ops); generous for CI jitter, not to hide a wedge — a stuck lane fails the assert.
         .wait_lane_idle("asha_9", Duration::from_secs(30)));
     let o = state_of(&st.controller, "asha_9");
     assert_eq!(o.confirmed_raw, Some(-51));
@@ -555,6 +564,7 @@ fn p18_failure_matrix_details_are_kept() {
     st.script.release("aa:aa:aa:aa:aa:01");
     assert!(st
         .serializer
+        // [Task 10-C justification] 30 s bound for the write lane to drain (queues here are a handful of ops); generous for CI jitter, not to hide a wedge — a stuck lane fails the assert.
         .wait_lane_idle("asha_1", Duration::from_secs(30)));
     assert_eq!(state_of(&st.controller, "asha_1").confirmed_raw, Some(-51));
     // 2. The GATT write fails (uncertainty exhausted): FAILED, never
@@ -568,6 +578,7 @@ fn p18_failure_matrix_details_are_kept() {
     st.script.release("aa:aa:aa:aa:aa:01");
     assert!(st
         .serializer
+        // [Task 10-C justification] 30 s bound for the write lane to drain (queues here are a handful of ops); generous for CI jitter, not to hide a wedge — a stuck lane fails the assert.
         .wait_lane_idle("asha_1", Duration::from_secs(30)));
     let o = state_of(&st.controller, "asha_1");
     assert_eq!(
@@ -586,6 +597,7 @@ fn p18_failure_matrix_details_are_kept() {
     st.script.release("aa:aa:aa:aa:aa:01");
     assert!(st
         .serializer
+        // [Task 10-C justification] 30 s bound for the write lane to drain (queues here are a handful of ops); generous for CI jitter, not to hide a wedge — a stuck lane fails the assert.
         .wait_lane_idle("asha_1", Duration::from_secs(30)));
     let o = state_of(&st.controller, "asha_1");
     assert_eq!(
@@ -695,6 +707,7 @@ fn p18_ownership_refusal_is_explicit() {
     // attempted and the completion carries OwnershipRefused.
     assert!(
         st.serializer
+            // [Task 10-C justification] 30 s bound for the write lane to drain (queues here are a handful of ops); generous for CI jitter, not to hide a wedge — a stuck lane fails the assert.
             .wait_lane_idle("spk_a", Duration::from_secs(30)),
         "the lane drained"
     );
@@ -745,9 +758,11 @@ fn p18_no_global_success_over_unverified_output() {
     st.script.release("aa:aa:aa:aa:aa:02");
     assert!(st
         .serializer
+        // [Task 10-C justification] 30 s bound for the write lane to drain (queues here are a handful of ops); generous for CI jitter, not to hide a wedge — a stuck lane fails the assert.
         .wait_lane_idle("asha_1", Duration::from_secs(30)));
     assert!(st
         .serializer
+        // [Task 10-C justification] 30 s bound for the write lane to drain (queues here are a handful of ops); generous for CI jitter, not to hide a wedge — a stuck lane fails the assert.
         .wait_lane_idle("asha_2", Duration::from_secs(30)));
     let o1 = state_of(&st.controller, "asha_1");
     let o2 = state_of(&st.controller, "asha_2");

@@ -35,18 +35,70 @@ const TITLE: &str = "ASHA GUI Reopen LiveGraph";
 const LEFT_MAC: &str = "11:22:33:44:55:66";
 
 fn bin(name: &str) -> String {
-    // CARGO_TARGET_DIR overrides the workspace's default `target/`
-    // (CI and sandbox builds redirect it); the release binary lives
-    // under the OVERRIDE when set, the default path otherwise.
+    // The packaging verification points ASHA_BIN_DIR at an INSTALL prefix
+    // and puts it on PATH: the full device flow then runs against the
+    // INSTALLED binaries instead of the cargo target directory.
+    // Default: <workspace>/target/release.
+    if let Ok(dir) = std::env::var("ASHA_BIN_DIR") {
+        let p = format!("{dir}/{name}");
+        // The binary-to-PACKAGE mapping is the fix's core: the
+        // manager binary is called `asha-manager` but is built by the
+        // `asha-app` package — a bare `cargo build --release` hint
+        // sends the user hunting for a package that does not exist.
+        let pkg = match name {
+            "asha-manager" => "asha-app",
+            "asha-sink-app" => "asha-sink-app",
+            "mock_bluez" => "asha-mock-bluez",
+            other => other,
+        };
+        assert!(
+            Path::new(&p).exists(),
+            "{p} missing (ASHA_BIN_DIR={dir} was set, but the required \
+             test binary '{name}' is not in it). \
+             Fix (package-specific): build the package that produces it — \
+             `cargo build --release -p {pkg}` (from the asha-rust workspace \
+             root) — then either install into {dir} or unset ASHA_BIN_DIR \
+             so the test falls back to the workspace target/release."
+        );
+        return p;
+    }
     let target_root = std::env::var("CARGO_TARGET_DIR")
         .unwrap_or_else(|_| format!("{}/../../target", env!("CARGO_MANIFEST_DIR")));
     let p = format!("{target_root}/release/{name}");
-    assert!(Path::new(&p).exists(), "{p} missing; cargo build --release");
+    assert!(
+        Path::new(&p).exists(),
+        "{p} missing: this is a PROCESS-LEVEL test that drives the real \
+         release binaries, not the libtest binary. \
+         Fix: `cargo build --release -p asha-app -p asha-mock-bluez -p asha-sink-app` \
+         (or set ASHA_BIN_DIR to an installed prefix). \
+         (CARGO_TARGET_DIR={target_root} was the search root.)"
+    );
     p
 }
 
 fn have_display() -> bool {
     std::env::var_os("DISPLAY").is_some()
+}
+
+/// Task 10-B: skip-vs-run must be VISIBLE, never a silent pass.
+/// - Without a display the test SKIPS (headless dev flows keep
+///   working) and prints a machine-greppable marker.
+/// - With ASHA_REQUIRE_DISPLAY=1 (the GUI-capable CI steps) a missing
+///   display FAILS the test loudly: the CI job that promises a
+///   display can never report skipped-GUI coverage as green.
+fn require_display() {
+    if have_display() {
+        return;
+    }
+    if std::env::var_os("ASHA_REQUIRE_DISPLAY").is_some_and(|v| v == "1") {
+        panic!(
+            "GUI test requires a display (ASHA_REQUIRE_DISPLAY=1): \
+             this CI step promises a GUI-capable environment (xvfb-run); \
+             the display is missing, so the suite must fail RED here \
+             instead of skipping silently."
+        );
+    }
+    eprintln!("SKIPPED_GUI: no display (run under xvfb-run)");
 }
 
 /// The mock BlueZ bus (same contract as gui_reopen_lifecycle.rs).
@@ -89,7 +141,17 @@ impl MockBus {
 
 impl Drop for MockBus {
     fn drop(&mut self) {
+        // Closing stdin lets mock_bluez exit normally, so its own
+        // MockBus drop reaps the private dbus-daemon and removes the
+        // temp bus directory; kill only if it does not exit in time.
         self.stdin.take();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -261,18 +323,20 @@ fn poll_until(ms: u64, what: &str, ok: impl Fn() -> bool) {
 fn gui_close_reopen_never_touches_the_sink_process() {
     let _x_serial = common::XSerial::acquire();
     if !have_display() {
-        eprintln!("SKIPPED: no display (run under xvfb-run)");
+        require_display();
         return;
     }
     let Some(graph) = LiveGraph::start(16_000, 1024) else {
-        eprintln!("SKIPPED: no live PipeWire graph (set ASHA_REQUIRE_LIVE_PW=1 to fail)");
+        require_display();
         return;
     };
     let _serial = PROCESS_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
 
-    let root = std::env::temp_dir().join(format!("gui_reopen_pw_{}", std::process::id()));
-    std::fs::create_dir_all(&root).unwrap();
-    let config = root.join("config.json");
+    let root = tempfile::Builder::new()
+        .prefix("gui_reopen_pw_")
+        .tempdir()
+        .unwrap();
+    let config = root.path().join("config.json");
     std::fs::write(
         &config,
         serde_json::json!({
@@ -284,7 +348,7 @@ fn gui_close_reopen_never_touches_the_sink_process() {
     )
     .unwrap();
     let (mut bus, addr) = MockBus::start();
-    let locks = root.join("locks");
+    let locks = root.path().join("locks");
 
     // The app — and through it the sink child — runs inside the graph.
     let mut app = Instance::spawn(&config, &locks, &addr);
@@ -354,6 +418,4 @@ fn gui_close_reopen_never_touches_the_sink_process() {
         app.log
     );
     app.wait_for_log("Application shutdown complete", 10_000);
-
-    let _ = std::fs::remove_dir_all(&root);
 }

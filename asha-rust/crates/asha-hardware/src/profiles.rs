@@ -435,8 +435,9 @@ fn valid_profile_name(name: &str) -> bool {
     if name.is_empty() || name.len() > MAX_NAME_LEN {
         return false;
     }
-    let mut chars = name.chars();
-    let first = chars.next().unwrap();
+    let Some(first) = name.chars().next() else {
+        return false;
+    };
     if !(first.is_ascii_alphanumeric()) {
         return false;
     }
@@ -614,9 +615,7 @@ pub fn match_profile(
         if entry.bluetooth.is_some() && bluetooth.as_ref().map(|b| b.is_empty()).unwrap_or(true) {
             continue;
         }
-        if entry.wifi.is_some() && entry.bluetooth.is_some() {
-            let wifi = wifi.unwrap();
-            let bluetooth = bluetooth.unwrap();
+        if let (Some(wifi), Some(bluetooth)) = (wifi.as_ref(), bluetooth.as_ref()) {
             if wifi.len() > 1 || bluetooth.len() > 1 {
                 notes.push(format!(
                     "profile {} match_any[{index}] skipped: ambiguous pairing ({} Wi-Fi and {} Bluetooth candidates; physical association cannot be verified)",
@@ -662,7 +661,13 @@ pub fn select_profile(
             messages,
         };
     }
-    let top = matched.iter().map(|p| p.priority).max().unwrap();
+    let Some(top) = matched.iter().map(|p| p.priority).max() else {
+        return Selection {
+            selected: None,
+            matched: names,
+            messages,
+        };
+    };
     let leaders: Vec<&&HardwareProfile> = matched.iter().filter(|p| p.priority == top).collect();
     if matched.len() > 1 && leaders.len() > 1 {
         messages.push((

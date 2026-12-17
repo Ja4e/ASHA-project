@@ -24,6 +24,7 @@
 //! Canonical `ASHA.VOLUME.SINK.SINK_VOLUME` path, the latency save's
 //! Atomic machinery) so the NEXT manager start seeds from it.
 
+use asha_core::poison::PoisonPolicy;
 use std::sync::{Arc, Mutex};
 
 use crate::coordinator::Coordinator;
@@ -105,9 +106,9 @@ impl VolumeSync {
         if let Some(coordinator) = self.coordinator.get() {
             coordinator.note_applied_volume(byte);
         }
-        if self.persist.enabled && *self.persisted.lock().unwrap() != Some(v) {
+        if self.persist.enabled && *self.persisted.lock_recover() != Some(v) {
             match save_volume_to_config(&self.persist, &self.logger, v) {
-                Ok(true) => *self.persisted.lock().unwrap() = Some(v),
+                Ok(true) => *self.persisted.lock_recover() = Some(v),
                 Ok(false) => {}
                 Err(e) => self
                     .logger

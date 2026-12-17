@@ -12,6 +12,7 @@
 //! [`Aggregator::on_remove_device`]; the PipeWire node creation belongs
 //! To the `pipewire` integration and feeds [`Aggregator::buffer_of`].
 
+use asha_core::poison::PoisonPolicy;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -84,28 +85,28 @@ impl Aggregator {
     }
 
     pub fn set_device_added(&self, f: impl FnMut(u64, &Device) + Send + 'static) {
-        *self.device_added.lock().unwrap() = Some(Box::new(f));
+        *self.device_added.lock_recover() = Some(Box::new(f));
     }
 
     pub fn set_device_updated(&self, f: impl FnMut(u64, &Device) + Send + 'static) {
-        *self.device_updated.lock().unwrap() = Some(Box::new(f));
+        *self.device_updated.lock_recover() = Some(Box::new(f));
     }
 
     pub fn set_device_removed(&self, f: impl FnMut(u64) + Send + 'static) {
-        *self.device_removed.lock().unwrap() = Some(Box::new(f));
+        *self.device_removed.lock_recover() = Some(Box::new(f));
     }
 
     /// The aggregated stream-changed callback (device transitions and
     /// Device-set changes funnel through here).
     pub fn set_stream_changed(&self, f: impl Fn() + Send + Sync + 'static) {
-        *self.stream_changed.lock().unwrap() = Some(Arc::new(f));
+        *self.stream_changed.lock_recover() = Some(Arc::new(f));
     }
 
     /// `OnStreamChanged`: publish after a real aggregated change.
     fn notify_stream_changed(&self) {
         // Copy the slot out under the lock, invoke outside it; the
         // Registration stays (the C++ publishes on every transition).
-        let cb = self.stream_changed.lock().unwrap().clone();
+        let cb = self.stream_changed.lock_recover().clone();
         if let Some(cb) = cb {
             cb();
         }
@@ -126,7 +127,7 @@ impl Aggregator {
         props: AshaProps,
         transport: Box<dyn SideTransport>,
     ) {
-        self.pending.lock().unwrap().push(PendingSide {
+        self.pending.lock_recover().push(PendingSide {
             path: path.to_owned(),
             name: name.to_owned(),
             props,
@@ -139,7 +140,7 @@ impl Aggregator {
     /// Device's state-changed callback) for a new hi_sync_id.
     pub fn side_ready(self: &Arc<Self>, path: &str) {
         let side = {
-            let mut pending = self.pending.lock().unwrap();
+            let mut pending = self.pending.lock_recover();
             match pending.iter().position(|s| s.path == path) {
                 Some(idx) => pending.remove(idx),
                 None => return,
@@ -147,7 +148,7 @@ impl Aggregator {
         };
         let hisync = side.props.hi_sync_id;
 
-        let mut devices = self.devices.lock().unwrap();
+        let mut devices = self.devices.lock_recover();
         let (device, added) = if let Some(p) = devices.get(&hisync) {
             (Arc::clone(&p.device), false)
         } else {
@@ -161,7 +162,7 @@ impl Aggregator {
                 Arc::clone(&self.config),
             );
             let buffer = Arc::new(Mutex::new(create_buffer(
-                self.config.lock().unwrap().buffer_algorithm,
+                self.config.lock_recover().buffer_algorithm,
                 Arc::clone(&device),
                 Arc::clone(&self.gate),
             )));
@@ -185,10 +186,10 @@ impl Aggregator {
         device.add_side(path, side.transport);
 
         if added {
-            if let Some(f) = self.device_added.lock().unwrap().as_mut() {
+            if let Some(f) = self.device_added.lock_recover().as_mut() {
                 f(hisync, &device);
             }
-        } else if let Some(f) = self.device_updated.lock().unwrap().as_mut() {
+        } else if let Some(f) = self.device_updated.lock_recover().as_mut() {
             f(hisync, &device);
         }
     }
@@ -210,7 +211,7 @@ impl Aggregator {
         // With `devices` held would self-deadlock the notifying thread
         // (non-reentrant mutex) and freeze every aggregator user.
         let devices: Vec<Arc<Device>> = {
-            let devices = self.devices.lock().unwrap();
+            let devices = self.devices.lock_recover();
             devices.values().map(|p| Arc::clone(&p.device)).collect()
         };
         for device in devices {
@@ -225,7 +226,7 @@ impl Aggregator {
             Updated(u64, Arc<Device>),
         }
         let after = {
-            let mut devices = self.devices.lock().unwrap();
+            let mut devices = self.devices.lock_recover();
             let hisyncs: Vec<u64> = devices.keys().copied().collect();
             hisyncs.into_iter().find_map(|hisync| {
                 let pipeline = devices.get(&hisync)?;
@@ -235,7 +236,7 @@ impl Aggregator {
                 Some(if pipeline.device.side_count() == 0 {
                     // Both sides disconnected: erase the device (this
                     // Also removes it from the set of pipewire sinks).
-                    let gens = &mut *self.removed_stream_generations.lock().unwrap();
+                    let gens = &mut *self.removed_stream_generations.lock_recover();
                     *gens += pipeline.device.stream_generation();
                     devices.remove(&hisync);
                     After::Removed(hisync)
@@ -249,7 +250,7 @@ impl Aggregator {
         if let Some(after) = after {
             match after {
                 After::Removed(h) => {
-                    if let Some(f) = self.device_removed.lock().unwrap().as_mut() {
+                    if let Some(f) = self.device_removed.lock_recover().as_mut() {
                         f(h);
                     }
                 }
@@ -258,7 +259,7 @@ impl Aggregator {
                     // Chain under the device-map lock; deliver the write
                     // Completions now that it is released.
                     d.flush_stop_completions();
-                    if let Some(f) = self.device_updated.lock().unwrap().as_mut() {
+                    if let Some(f) = self.device_updated.lock_recover().as_mut() {
                         f(h, &d);
                     }
                 }
@@ -267,7 +268,7 @@ impl Aggregator {
             self.notify_stream_changed();
         }
         // Also drop a parked (not yet ready) side.
-        self.pending.lock().unwrap().retain(|s| s.path != path);
+        self.pending.lock_recover().retain(|s| s.path != path);
     }
 
     // ------------------------------------------------------------------
@@ -275,10 +276,10 @@ impl Aggregator {
     // ------------------------------------------------------------------
 
     pub fn view_stream(&self) -> StreamView {
-        let devices = self.devices.lock().unwrap();
+        let devices = self.devices.lock_recover();
         let mut view = StreamView {
             state: StreamViewState::None,
-            generation: *self.removed_stream_generations.lock().unwrap(),
+            generation: *self.removed_stream_generations.lock_recover(),
             devices: devices.len(),
         };
         let mut streaming = 0usize;
@@ -316,8 +317,7 @@ impl Aggregator {
     pub fn note_volume_all(&self, v: i8) {
         let devices: Vec<Arc<Device>> = self
             .devices
-            .lock()
-            .unwrap()
+            .lock_recover()
             .values()
             .map(|p| Arc::clone(&p.device))
             .collect();
@@ -334,8 +334,7 @@ impl Aggregator {
         // Would deadlock.
         let devices: Vec<Arc<Device>> = self
             .devices
-            .lock()
-            .unwrap()
+            .lock_recover()
             .values()
             .map(|p| Arc::clone(&p.device))
             .collect();
@@ -361,7 +360,7 @@ impl Aggregator {
     /// Variants pace their dry-ring silence; the others need the hold
     /// Ticker to feed zero packets).
     pub fn silence_policy(&self) -> crate::config::SilencePolicy {
-        self.config.lock().unwrap().silence_policy()
+        self.config.lock_recover().silence_policy()
     }
 
     /// The buffer a PipeWire node feeds for `hisync`. The frontend
@@ -369,8 +368,7 @@ impl Aggregator {
     /// `pw::Stream::Process` did.
     pub fn buffer_of(&self, hisync: u64) -> Option<Arc<Mutex<Box<dyn Buffer>>>> {
         self.devices
-            .lock()
-            .unwrap()
+            .lock_recover()
             .get(&hisync)
             .map(|p| Arc::clone(&p.buffer))
     }
@@ -378,8 +376,7 @@ impl Aggregator {
     /// The device for `hisync` (left/right side props, RSSI, volumes).
     pub fn device_of(&self, hisync: u64) -> Option<Arc<Device>> {
         self.devices
-            .lock()
-            .unwrap()
+            .lock_recover()
             .get(&hisync)
             .map(|p| Arc::clone(&p.device))
     }
@@ -395,8 +392,7 @@ impl Aggregator {
         // With the audio data path; keep that hold minimal).
         let buffers: Vec<Arc<Mutex<Box<dyn Buffer>>>> = self
             .devices
-            .lock()
-            .unwrap()
+            .lock_recover()
             .values()
             .map(|p| Arc::clone(&p.buffer))
             .collect();
@@ -406,7 +402,7 @@ impl Aggregator {
             ..Default::default()
         };
         for buffer in buffers {
-            let buffer = buffer.lock().unwrap();
+            let buffer = buffer.lock_recover();
             let st = buffer.stats();
             totals.occupancy += st.occupancy.load(Relaxed);
             totals.occupancy_high = totals.occupancy_high.max(st.high_occupancy.load(Relaxed));
@@ -420,13 +416,13 @@ impl Aggregator {
 
     /// Number of live device pipelines.
     pub fn device_count(&self) -> usize {
-        self.devices.lock().unwrap().len()
+        self.devices.lock_recover().len()
     }
 
     /// Names of the live pipelines, sorted by hi_sync_id (sink
     /// Registration order is deterministic).
     pub fn device_names(&self) -> Vec<(u64, String)> {
-        let devices = self.devices.lock().unwrap();
+        let devices = self.devices.lock_recover();
         let mut names: Vec<(u64, String)> = devices
             .iter()
             .map(|(k, p)| (*k, p.device.name().to_owned()))
@@ -442,5 +438,21 @@ impl asha_protocol::gate::StreamControl for Aggregator {
     }
     fn restart_stream(&self) -> RestartResult {
         Aggregator::restart_stream(self)
+    }
+    /// Read-only per-device detail (Task 5): each device's
+    /// `detail_diagnostic()` — side identity/state/pending ACP
+    /// epoch/verified socket generation/live CoC facts — snapshotted
+    /// under the devices lock, key-stable order. Never a write, never
+    /// an invented value.
+    fn view_detail(&self) -> String {
+        let devices = self.devices.lock_recover();
+        if devices.is_empty() {
+            return "no devices".to_string();
+        }
+        let parts: Vec<String> = devices
+            .values()
+            .map(|p| p.device.detail_diagnostic())
+            .collect();
+        format!("devices={}; {}", parts.len(), parts.join(" || "))
     }
 }

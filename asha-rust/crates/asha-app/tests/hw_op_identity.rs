@@ -113,6 +113,7 @@ impl GattScript {
         while *held {
             // Bounded: the deadlock safeguard only — the durable
             // armed flag makes the normal path deterministic.
+            // [Task 10-C justification] 30 s condvar bound: the release arrives on the normal path in microseconds; the long bound exists for loaded CI runners, never to hide a missed notify (which fails).
             let (guard, timeout) = gate.1.wait_timeout(held, Duration::from_secs(30)).unwrap();
             held = guard;
             if timeout.timed_out() {
@@ -271,6 +272,7 @@ fn a_superseded_by_b_rejects_a_late_completion() {
     // The identity gate rejected A's completion: B is STILL pending.
     assert!(
         st.serializer
+            // [Task 10-C justification] 30 s bound for the write lane to drain (queues here are a handful of ops); generous for CI jitter, not to hide a wedge — a stuck lane fails the assert.
             .wait_lane_idle("asha_1", Duration::from_secs(30)),
         "the lane drained"
     );
@@ -302,6 +304,7 @@ fn aba_sequence_rejects_the_first_a() {
     st.script.release("aa:bb:cc:dd:ee:ff");
     assert!(st
         .serializer
+        // [Task 10-C justification] 30 s bound for the write lane to drain (queues here are a handful of ops); generous for CI jitter, not to hide a wedge — a stuck lane fails the assert.
         .wait_lane_idle("asha_1", Duration::from_secs(30)));
     let report = st.controller.output_report();
     let o = report.iter().find(|o| o.output.sink == "asha_1").unwrap();
@@ -516,6 +519,7 @@ fn the_completion_carries_the_exact_original_identity() {
     ));
     controller.install_hardware_dispatcher(routed, Box::new(|_o, _r| {}));
     controller.apply(40);
+    // [Task 10-C justification] 30 s bound for the write lane to drain (queues here are a handful of ops); generous for CI jitter, not to hide a wedge — a stuck lane fails the assert.
     assert!(serializer.wait_lane_idle("asha_7", Duration::from_secs(30)));
     let v = observed.lock().unwrap().clone();
     assert_eq!(v.len(), 1, "exactly one completion");
@@ -559,9 +563,11 @@ fn outputs_keep_independent_states() {
     st.script.release("11:22:33:44:55:66");
     assert!(st
         .serializer
+        // [Task 10-C justification] 30 s bound for the write lane to drain (queues here are a handful of ops); generous for CI jitter, not to hide a wedge — a stuck lane fails the assert.
         .wait_lane_idle("asha_1", Duration::from_secs(30)));
     assert!(st
         .serializer
+        // [Task 10-C justification] 30 s bound for the write lane to drain (queues here are a handful of ops); generous for CI jitter, not to hide a wedge — a stuck lane fails the assert.
         .wait_lane_idle("asha_2", Duration::from_secs(30)));
     let report = st.controller.output_report();
     let o1 = report.iter().find(|o| o.output.sink == "asha_1").unwrap();

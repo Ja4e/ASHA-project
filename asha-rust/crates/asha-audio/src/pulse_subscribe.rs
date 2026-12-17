@@ -20,6 +20,7 @@
 //! Sinks report their NAME in the event line; modules report their
 //! INDEX (`on module #42`) — module events therefore carry the index
 //! And consumers treat ANY module event as a reconciliation trigger.
+use asha_core::poison::PoisonPolicy;
 use std::io::BufRead;
 use std::os::unix::process::CommandExt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -160,7 +161,7 @@ struct Inner {
 
 impl Inner {
     fn broadcast(&self, ev: PulseEvent) {
-        let mut txs = self.txs.lock().unwrap();
+        let mut txs = self.txs.lock_recover();
         txs.retain(|tx| tx.send(ev.clone()).is_ok());
     }
 }
@@ -174,7 +175,7 @@ impl PulseSubscriber {
     /// Start the reader thread (the child spawns on the thread; a
     /// Missing binary or a down server just retries with backoff —
     /// `alive` stays false and callers keep the poll fallback).
-    pub fn start(program: impl Into<String>) -> Arc<Self> {
+    pub fn start_with_backoff_cap(program: impl Into<String>, cap: Duration) -> Arc<Self> {
         let inner = Arc::new(Inner {
             txs: Mutex::new(Vec::new()),
             stop: AtomicBool::new(false),
@@ -182,23 +183,34 @@ impl PulseSubscriber {
             started_ok: AtomicBool::new(false),
             join: Mutex::new(None),
         });
-        let handle = std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("asha-pulse-subscribe".into())
             .spawn({
                 let inner = Arc::clone(&inner);
                 let program: String = program.into();
-                move || reader(inner, program)
-            })
-            .expect("pulse subscribe reader thread");
-        *inner.join.lock().unwrap() = Some(handle);
+                move || reader(inner, program, cap)
+            });
+        match spawned {
+            Ok(handle) => *inner.join.lock_recover() = Some(handle),
+            Err(e) => {
+                // No reader thread: `alive` stays false and callers keep
+                // their polling fallback, exactly as when spawns fail later.
+                eprintln!("asha-audio: could not spawn pulse subscribe reader thread: {e}");
+            }
+        }
         Arc::new(PulseSubscriber { inner })
+    }
+
+    /// [`Self::start_with_backoff_cap`] with the r16 cap (8 s).
+    pub fn start(program: impl Into<String>) -> Arc<Self> {
+        Self::start_with_backoff_cap(program, BACKOFF_CAP)
     }
 
     /// Register a listener; events after this point are delivered on
     /// The returned channel (each listener gets its own copy).
     pub fn listen(&self) -> PulseChannel {
         let (tx, rx) = std::sync::mpsc::channel();
-        self.inner.txs.lock().unwrap().push(tx);
+        self.inner.txs.lock_recover().push(tx);
         PulseChannel { rx }
     }
 
@@ -212,7 +224,7 @@ impl PulseSubscriber {
     /// Stop-sliced).
     pub fn stop(&self) {
         self.inner.stop.store(true, Ordering::SeqCst);
-        if let Some(pid) = self.inner.child_pid.lock().unwrap().take() {
+        if let Some(pid) = self.inner.child_pid.lock_recover().take() {
             // SAFETY: kill(2) on the child's own process group (the
             // Negative pid); ESRCH (already gone) is fine to ignore.
             // The group kill reaps the whole tree — the direct child
@@ -221,7 +233,7 @@ impl PulseSubscriber {
                 libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
             }
         }
-        if let Some(h) = self.inner.join.lock().unwrap().take() {
+        if let Some(h) = self.inner.join.lock_recover().take() {
             let _ = h.join();
         }
     }
@@ -237,7 +249,7 @@ impl Drop for PulseSubscriber {
 const BACKOFF_BASE: Duration = Duration::from_millis(500);
 const BACKOFF_CAP: Duration = Duration::from_secs(8);
 
-fn reader(inner: Arc<Inner>, program: String) {
+fn reader(inner: Arc<Inner>, program: String, cap: Duration) {
     let mut backoff = BACKOFF_BASE;
     while !inner.stop.load(Ordering::SeqCst) {
         // Own process group : stop must be able to kill
@@ -257,11 +269,40 @@ fn reader(inner: Arc<Inner>, program: String) {
                 // Pactl missing or the server socket down: retry at
                 // The backoff pace (stop-sliced).
                 backoff_sleep(&inner, backoff);
-                backoff = backoff.saturating_mul(2).min(BACKOFF_CAP);
+                // r17 (AUDIO.PULSE_BACKOFF_CAP_S): 0 = unbounded —
+                // the doubling never stops (stop still slices it).
+                backoff = if cap.is_zero() {
+                    backoff.saturating_mul(2)
+                } else {
+                    backoff.saturating_mul(2).min(cap)
+                };
                 continue;
             }
         };
-        *inner.child_pid.lock().unwrap() = Some(child.id());
+        // Store the live child pid and honor a stop that already
+        // arrived under the SAME lock `stop()` uses: without this
+        // check, a stop racing the spawn could set the flag and observe
+        // child_pid=None, join the reader, and then the reader would
+        // block on a silent child's stdout pipe forever.
+        let stopped_before_read = {
+            let mut slot = inner.child_pid.lock_recover();
+            if inner.stop.load(Ordering::SeqCst) {
+                true
+            } else {
+                *slot = Some(child.id());
+                false
+            }
+        };
+        if stopped_before_read {
+            // SAFETY: kill(2) on the child's own process group (the
+            // negative pid) — the child was just spawned by this
+            // reader and is not yet exposed anywhere else.
+            unsafe {
+                libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+            }
+            let _ = child.wait();
+            break;
+        }
         inner.started_ok.store(true, Ordering::SeqCst);
         backoff = BACKOFF_BASE;
         if let Some(stdout) = child.stdout.take() {
@@ -280,7 +321,7 @@ fn reader(inner: Arc<Inner>, program: String) {
             }
         }
         let _ = child.wait();
-        *inner.child_pid.lock().unwrap() = None;
+        *inner.child_pid.lock_recover() = None;
         if inner.stop.load(Ordering::SeqCst) {
             break;
         }
@@ -291,7 +332,11 @@ fn reader(inner: Arc<Inner>, program: String) {
         // Event flow.
         inner.broadcast(PulseEvent::ServerRestarted);
         backoff_sleep(&inner, backoff);
-        backoff = backoff.saturating_mul(2).min(BACKOFF_CAP);
+        backoff = if cap.is_zero() {
+            backoff.saturating_mul(2)
+        } else {
+            backoff.saturating_mul(2).min(cap)
+        };
     }
 }
 
@@ -420,6 +465,24 @@ mod tests {
             .expect("restart marker");
         assert_eq!(marker, PulseEvent::ServerRestarted);
         sub.stop();
+    }
+
+    #[test]
+    fn immediate_stop_racing_the_child_spawn_never_hangs() {
+        let dir = tempfile::tempdir().unwrap();
+        // A silent subscriber (no output) is the worst case: if stop
+        // misses the child pid, the reader blocks on the pipe forever.
+        let cmd = script(dir.path(), "sleep 30");
+        for _ in 0..25 {
+            let sub = PulseSubscriber::start(&cmd);
+            let t0 = std::time::Instant::now();
+            sub.stop();
+            assert!(
+                t0.elapsed() < Duration::from_secs(2),
+                "stop raced the spawn and hung for {:?}",
+                t0.elapsed()
+            );
+        }
     }
 
     #[test]

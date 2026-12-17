@@ -131,7 +131,9 @@
       "GATT_SELECT_ATTR_CMD": "gatt.select-attribute",
       "GATT_WRITE_CMD": "gatt.write",
       "ECHO_CMD": "echo",
-      "EXIT_CMD": "exit"
+      "EXIT_CMD": "exit",
+      "CONNECT_FAILURE_RECHECK_S": 2.0,
+      "CONNECT_IN_PROGRESS_RECHECK_S": 6.0
     },
     "CMD": {
       "DEFAULT_TIMEOUT": "random:8.0,12.0",
@@ -247,7 +249,9 @@
       "COMBINER_ENABLED": false,
       "COMBINER_TAKE_DEFAULT": true,
       "SHARING_ENABLED": true,
-      "SHARING_COUNT": 2
+      "SHARING_COUNT": 2,
+      "PULSE_BACKOFF_CAP_S": 8.0,
+      "PIPEWIRE_CALL_TIMEOUT_S": 30.0
     },
     "REGEX": {
       "RING_PATTERN": "Ring Occupancy:\\s*(\\d+)\\s+High:\\s*(\\d+)\\s+Ring Dropped:\\s*(\\d+)\\s+Total:\\s*(\\d+)\\s+Adapter Dropped:\\s*(\\d+)\\s+Total:\\s*(\\d+)\\s+Silence:\\s*(\\d+)\\s+Total:\\s*(\\d+)(?:\\s+Rssi:\\s*(\\d+),\\s*(\\d+))?",
@@ -372,7 +376,11 @@
         "AudioStream Adapter DFU"
       ],
       "FIRST_ATTEMPT_NO_DELAY": true,
-      "DEVICE_LIFECYCLE_LOG": false
+      "DEVICE_LIFECYCLE_LOG": false,
+      "CONNECT_ADAPTER_WAIT_BUDGET_S": 120.0,
+      "CONNECT_IN_PROGRESS_FREE_RETRIES": 3,
+      "CONNECT_REFUSED_BACKOFF_MULTIPLIER": 1.5,
+      "CONNECT_REFUSED_BACKOFF_CAP_X": 4.0
     },
     "ENV": {
       "PRI_O_KEY": "PRI_O",
@@ -415,7 +423,10 @@
       "PERSISTENT_RECOVERY": true,
       "PRESENCE_POKE_MIN_INTERVAL": 3.0,
       "MGMT_OBSERVER": true,
-      "BOND_RECOVERY_ENABLED": false
+      "BOND_RECOVERY_ENABLED": false,
+      "ADAPTER_OFF_BUDGET_S": 600.0,
+      "IN_PROGRESS_FREE_RETRIES": 3,
+      "WAIT_SAFETY_SLICE_S": 30.0
     },
     "DELAY": {
       "CONNECTION_ENABLED": false,
@@ -482,8 +493,8 @@
       "GATT_BOOKKEEPING_ERROR_PREFIX": "Backend confirmed; bookkeeping error",
       "GATT_NOT_ATTEMPTED_PREFIX": "Not attempted",
       "GATT_UNCONFIRMED_PREFIX": "Write not confirmed",
-      "WINDOW_WIDTH": 300,
-      "WINDOW_HEIGHT": 200,
+      "WINDOW_WIDTH": -1,
+      "WINDOW_HEIGHT": -1,
       "LATENCY_MIN": 0,
       "LATENCY_MAX": 500,
       "LATENCY_STEP": 1,
@@ -681,7 +692,8 @@
       "SHOW_CMD": "show",
       "CONNECTED_MARKER": "Connected: yes",
       "CONNECTED_NOT_MARKER": "Connected: no",
-      "AD_THREAD_JOIN_TIMEOUT": 2.0
+      "AD_THREAD_JOIN_TIMEOUT": 2.0,
+      "RPA_FRESHNESS_S": 300
     },
     "SCAN": {
       "ENCODING": "utf-8",
@@ -972,7 +984,8 @@
       "AGENT_CANCEL_ERROR": "org.bluez.Error.Canceled",
       "PROPERTIES_IFACE": "org.freedesktop.DBus.Properties",
       "UUID_BASE_FMT": "0000%s-0000-1000-8000-00805f9b34fb",
-      "SHORT_UUID_PATTERN": "^[0-9a-f]{4}$"
+      "SHORT_UUID_PATTERN": "^[0-9a-f]{4}$",
+      "WAIT_SAFETY_SLICE_S": 1.0
     },
     "SNAP": {
       "THREAD_ROLE_MAP": {
@@ -1726,7 +1739,20 @@
     "BT.RSSI_UNPAIRED": "BLUETOOTH.DEVICE.RSSI.UNPAIRED",
     "RECONN.IMMEDIATE_FIRST": "RECONNECT.WORKER.IMMEDIATE.FIRST",
     "ASHA.TERMINATE_WAIT": "ASHA.SINK.TERMINATE.WAIT",
-    "ASHA.L2CAP_PENDING_BOUND_MS": "ASHA.SINK.L2CAP.PENDING.BOUND.MS"
+    "ASHA.L2CAP_PENDING_BOUND_MS": "ASHA.SINK.L2CAP.PENDING.BOUND.MS",
+    "APP.CONNECT_ADAPTER_WAIT_BUDGET_S": "BLUETOOTH.CONNECTION.ATTEMPT.CONNECT_ADAPTER_WAIT_BUDGET_S",
+    "APP.CONNECT_IN_PROGRESS_FREE_RETRIES": "BLUETOOTH.CONNECTION.ATTEMPT.CONNECT_IN_PROGRESS_FREE_RETRIES",
+    "APP.CONNECT_REFUSED_BACKOFF_MULTIPLIER": "BLUETOOTH.CONNECTION.ATTEMPT.CONNECT_REFUSED_BACKOFF_MULTIPLIER",
+    "APP.CONNECT_REFUSED_BACKOFF_CAP_X": "BLUETOOTH.CONNECTION.ATTEMPT.CONNECT_REFUSED_BACKOFF_CAP_X",
+    "RECONN.ADAPTER_OFF_BUDGET_S": "BLUETOOTH.CONNECTION.RECONNECT.ADAPTER_OFF_BUDGET_S",
+    "RECONN.IN_PROGRESS_FREE_RETRIES": "BLUETOOTH.CONNECTION.RECONNECT.IN_PROGRESS_FREE_RETRIES",
+    "RECONN.WAIT_SAFETY_SLICE_S": "BLUETOOTH.CONNECTION.RECONNECT.WAIT_SAFETY_SLICE_S",
+    "BTP.CONNECT_FAILURE_RECHECK_S": "BLUETOOTH.GATT.TRANSPORT.CONNECT_FAILURE_RECHECK_S",
+    "BTP.CONNECT_IN_PROGRESS_RECHECK_S": "BLUETOOTH.GATT.TRANSPORT.CONNECT_IN_PROGRESS_RECHECK_S",
+    "DBUS.WAIT_SAFETY_SLICE_S": "BLUETOOTH.DBUS.WAIT_SAFETY_SLICE_S",
+    "BT.RPA_FRESHNESS_S": "BLUETOOTH.DEVICE.RPA_FRESHNESS_S",
+    "AUDIO.PULSE_BACKOFF_CAP_S": "AUDIO.PULSE_BACKOFF_CAP_S",
+    "AUDIO.PIPEWIRE_CALL_TIMEOUT_S": "AUDIO.PIPEWIRE_CALL_TIMEOUT_S"
   },
   "pinned_change_class": {
     "APP.ALLOW_MAC_REPLACEMENT": "session_restart",
@@ -2449,7 +2475,20 @@
     "BT.RSSI_UNPAIRED": "backend_restart",
     "RECONN.IMMEDIATE_FIRST": "session_restart",
     "ASHA.TERMINATE_WAIT": "session_restart",
-    "ASHA.L2CAP_PENDING_BOUND_MS": "session_restart"
+    "ASHA.L2CAP_PENDING_BOUND_MS": "session_restart",
+    "APP.CONNECT_ADAPTER_WAIT_BUDGET_S": "session_restart",
+    "APP.CONNECT_IN_PROGRESS_FREE_RETRIES": "session_restart",
+    "APP.CONNECT_REFUSED_BACKOFF_MULTIPLIER": "session_restart",
+    "APP.CONNECT_REFUSED_BACKOFF_CAP_X": "session_restart",
+    "RECONN.ADAPTER_OFF_BUDGET_S": "session_restart",
+    "RECONN.IN_PROGRESS_FREE_RETRIES": "session_restart",
+    "RECONN.WAIT_SAFETY_SLICE_S": "session_restart",
+    "BTP.CONNECT_FAILURE_RECHECK_S": "session_restart",
+    "BTP.CONNECT_IN_PROGRESS_RECHECK_S": "session_restart",
+    "DBUS.WAIT_SAFETY_SLICE_S": "session_restart",
+    "BT.RPA_FRESHNESS_S": "session_restart",
+    "AUDIO.PULSE_BACKOFF_CAP_S": "session_restart",
+    "AUDIO.PIPEWIRE_CALL_TIMEOUT_S": "session_restart"
   },
   "status": {
     "APP.DEFAULT_RETRY_INTERVAL": "reserved",
@@ -8407,7 +8446,7 @@
     },
     {
       "key": "GTK.WINDOW_WIDTH",
-      "default": 300,
+      "default": -1,
       "source_keys": [
         "UI.GTK.WINDOW_WIDTH",
         "GTK.WINDOW_WIDTH"
@@ -8422,7 +8461,7 @@
     },
     {
       "key": "GTK.WINDOW_HEIGHT",
-      "default": 200,
+      "default": -1,
       "source_keys": [
         "UI.GTK.WINDOW_HEIGHT",
         "GTK.WINDOW_HEIGHT"
@@ -13690,6 +13729,199 @@
       "canonical_cli_dest": "asha_sink_l2cap_pending_bound_ms",
       "canonical_cli_flag": "--asha-sink-l2cap-pending-bound-ms",
       "canonical_env_name": "ASHA_ASHA_SINK_L2CAP_PENDING_BOUND_MS"
+    },
+    {
+      "key": "APP.CONNECT_ADAPTER_WAIT_BUDGET_S",
+      "default": 120.0,
+      "source_keys": [
+        "BLUETOOTH.CONNECTION.ATTEMPT.CONNECT_ADAPTER_WAIT_BUDGET_S",
+        "APP.CONNECT_ADAPTER_WAIT_BUDGET_S"
+      ],
+      "cli_dest": "app_connect_adapter_wait_budget_s",
+      "cli_flag": "--app-connect-adapter-wait-budget-s",
+      "env_name": "ASHA_APP_CONNECT_ADAPTER_WAIT_BUDGET_S",
+      "canonical_key": "BLUETOOTH.CONNECTION.ATTEMPT.CONNECT_ADAPTER_WAIT_BUDGET_S",
+      "canonical_cli_dest": "bluetooth_connection_attempt_connect_adapter_wait_budget_s",
+      "canonical_cli_flag": "--bluetooth-connection-attempt-connect-adapter-wait-budget-s",
+      "canonical_env_name": "ASHA_BLUETOOTH_CONNECTION_ATTEMPT_CONNECT_ADAPTER_WAIT_BUDGET_S"
+    },
+    {
+      "key": "APP.CONNECT_IN_PROGRESS_FREE_RETRIES",
+      "default": 3,
+      "source_keys": [
+        "BLUETOOTH.CONNECTION.ATTEMPT.CONNECT_IN_PROGRESS_FREE_RETRIES",
+        "APP.CONNECT_IN_PROGRESS_FREE_RETRIES"
+      ],
+      "cli_dest": "app_connect_in_progress_free_retries",
+      "cli_flag": "--app-connect-in-progress-free-retries",
+      "env_name": "ASHA_APP_CONNECT_IN_PROGRESS_FREE_RETRIES",
+      "canonical_key": "BLUETOOTH.CONNECTION.ATTEMPT.CONNECT_IN_PROGRESS_FREE_RETRIES",
+      "canonical_cli_dest": "bluetooth_connection_attempt_connect_in_progress_free_retries",
+      "canonical_cli_flag": "--bluetooth-connection-attempt-connect-in-progress-free-retries",
+      "canonical_env_name": "ASHA_BLUETOOTH_CONNECTION_ATTEMPT_CONNECT_IN_PROGRESS_FREE_RETRIES"
+    },
+    {
+      "key": "APP.CONNECT_REFUSED_BACKOFF_MULTIPLIER",
+      "default": 1.5,
+      "source_keys": [
+        "BLUETOOTH.CONNECTION.ATTEMPT.CONNECT_REFUSED_BACKOFF_MULTIPLIER",
+        "APP.CONNECT_REFUSED_BACKOFF_MULTIPLIER"
+      ],
+      "cli_dest": "app_connect_refused_backoff_multiplier",
+      "cli_flag": "--app-connect-refused-backoff-multiplier",
+      "env_name": "ASHA_APP_CONNECT_REFUSED_BACKOFF_MULTIPLIER",
+      "canonical_key": "BLUETOOTH.CONNECTION.ATTEMPT.CONNECT_REFUSED_BACKOFF_MULTIPLIER",
+      "canonical_cli_dest": "bluetooth_connection_attempt_connect_refused_backoff_multiplier",
+      "canonical_cli_flag": "--bluetooth-connection-attempt-connect-refused-backoff-multiplier",
+      "canonical_env_name": "ASHA_BLUETOOTH_CONNECTION_ATTEMPT_CONNECT_REFUSED_BACKOFF_MULTIPLIER"
+    },
+    {
+      "key": "APP.CONNECT_REFUSED_BACKOFF_CAP_X",
+      "default": 4.0,
+      "source_keys": [
+        "BLUETOOTH.CONNECTION.ATTEMPT.CONNECT_REFUSED_BACKOFF_CAP_X",
+        "APP.CONNECT_REFUSED_BACKOFF_CAP_X"
+      ],
+      "cli_dest": "app_connect_refused_backoff_cap_x",
+      "cli_flag": "--app-connect-refused-backoff-cap-x",
+      "env_name": "ASHA_APP_CONNECT_REFUSED_BACKOFF_CAP_X",
+      "canonical_key": "BLUETOOTH.CONNECTION.ATTEMPT.CONNECT_REFUSED_BACKOFF_CAP_X",
+      "canonical_cli_dest": "bluetooth_connection_attempt_connect_refused_backoff_cap_x",
+      "canonical_cli_flag": "--bluetooth-connection-attempt-connect-refused-backoff-cap-x",
+      "canonical_env_name": "ASHA_BLUETOOTH_CONNECTION_ATTEMPT_CONNECT_REFUSED_BACKOFF_CAP_X"
+    },
+    {
+      "key": "RECONN.ADAPTER_OFF_BUDGET_S",
+      "default": 600.0,
+      "source_keys": [
+        "BLUETOOTH.CONNECTION.RECONNECT.ADAPTER_OFF_BUDGET_S",
+        "RECONN.ADAPTER_OFF_BUDGET_S"
+      ],
+      "cli_dest": "reconn_adapter_off_budget_s",
+      "cli_flag": "--reconn-adapter-off-budget-s",
+      "env_name": "ASHA_RECONN_ADAPTER_OFF_BUDGET_S",
+      "canonical_key": "BLUETOOTH.CONNECTION.RECONNECT.ADAPTER_OFF_BUDGET_S",
+      "canonical_cli_dest": "bluetooth_connection_reconnect_adapter_off_budget_s",
+      "canonical_cli_flag": "--bluetooth-connection-reconnect-adapter-off-budget-s",
+      "canonical_env_name": "ASHA_BLUETOOTH_CONNECTION_RECONNECT_ADAPTER_OFF_BUDGET_S"
+    },
+    {
+      "key": "RECONN.IN_PROGRESS_FREE_RETRIES",
+      "default": 3,
+      "source_keys": [
+        "BLUETOOTH.CONNECTION.RECONNECT.IN_PROGRESS_FREE_RETRIES",
+        "RECONN.IN_PROGRESS_FREE_RETRIES"
+      ],
+      "cli_dest": "reconn_in_progress_free_retries",
+      "cli_flag": "--reconn-in-progress-free-retries",
+      "env_name": "ASHA_RECONN_IN_PROGRESS_FREE_RETRIES",
+      "canonical_key": "BLUETOOTH.CONNECTION.RECONNECT.IN_PROGRESS_FREE_RETRIES",
+      "canonical_cli_dest": "bluetooth_connection_reconnect_in_progress_free_retries",
+      "canonical_cli_flag": "--bluetooth-connection-reconnect-in-progress-free-retries",
+      "canonical_env_name": "ASHA_BLUETOOTH_CONNECTION_RECONNECT_IN_PROGRESS_FREE_RETRIES"
+    },
+    {
+      "key": "RECONN.WAIT_SAFETY_SLICE_S",
+      "default": 30.0,
+      "source_keys": [
+        "BLUETOOTH.CONNECTION.RECONNECT.WAIT_SAFETY_SLICE_S",
+        "RECONN.WAIT_SAFETY_SLICE_S"
+      ],
+      "cli_dest": "reconn_wait_safety_slice_s",
+      "cli_flag": "--reconn-wait-safety-slice-s",
+      "env_name": "ASHA_RECONN_WAIT_SAFETY_SLICE_S",
+      "canonical_key": "BLUETOOTH.CONNECTION.RECONNECT.WAIT_SAFETY_SLICE_S",
+      "canonical_cli_dest": "bluetooth_connection_reconnect_wait_safety_slice_s",
+      "canonical_cli_flag": "--bluetooth-connection-reconnect-wait-safety-slice-s",
+      "canonical_env_name": "ASHA_BLUETOOTH_CONNECTION_RECONNECT_WAIT_SAFETY_SLICE_S"
+    },
+    {
+      "key": "BTP.CONNECT_FAILURE_RECHECK_S",
+      "default": 2.0,
+      "source_keys": [
+        "BLUETOOTH.GATT.TRANSPORT.CONNECT_FAILURE_RECHECK_S",
+        "BTP.CONNECT_FAILURE_RECHECK_S"
+      ],
+      "cli_dest": "btp_connect_failure_recheck_s",
+      "cli_flag": "--btp-connect-failure-recheck-s",
+      "env_name": "ASHA_BTP_CONNECT_FAILURE_RECHECK_S",
+      "canonical_key": "BLUETOOTH.GATT.TRANSPORT.CONNECT_FAILURE_RECHECK_S",
+      "canonical_cli_dest": "bluetooth_gatt_transport_connect_failure_recheck_s",
+      "canonical_cli_flag": "--bluetooth-gatt-transport-connect-failure-recheck-s",
+      "canonical_env_name": "ASHA_BLUETOOTH_GATT_TRANSPORT_CONNECT_FAILURE_RECHECK_S"
+    },
+    {
+      "key": "BTP.CONNECT_IN_PROGRESS_RECHECK_S",
+      "default": 6.0,
+      "source_keys": [
+        "BLUETOOTH.GATT.TRANSPORT.CONNECT_IN_PROGRESS_RECHECK_S",
+        "BTP.CONNECT_IN_PROGRESS_RECHECK_S"
+      ],
+      "cli_dest": "btp_connect_in_progress_recheck_s",
+      "cli_flag": "--btp-connect-in-progress-recheck-s",
+      "env_name": "ASHA_BTP_CONNECT_IN_PROGRESS_RECHECK_S",
+      "canonical_key": "BLUETOOTH.GATT.TRANSPORT.CONNECT_IN_PROGRESS_RECHECK_S",
+      "canonical_cli_dest": "bluetooth_gatt_transport_connect_in_progress_recheck_s",
+      "canonical_cli_flag": "--bluetooth-gatt-transport-connect-in-progress-recheck-s",
+      "canonical_env_name": "ASHA_BLUETOOTH_GATT_TRANSPORT_CONNECT_IN_PROGRESS_RECHECK_S"
+    },
+    {
+      "key": "DBUS.WAIT_SAFETY_SLICE_S",
+      "default": 1.0,
+      "source_keys": [
+        "BLUETOOTH.DBUS.WAIT_SAFETY_SLICE_S",
+        "DBUS.WAIT_SAFETY_SLICE_S"
+      ],
+      "cli_dest": "dbus_wait_safety_slice_s",
+      "cli_flag": "--dbus-wait-safety-slice-s",
+      "env_name": "ASHA_DBUS_WAIT_SAFETY_SLICE_S",
+      "canonical_key": "BLUETOOTH.DBUS.WAIT_SAFETY_SLICE_S",
+      "canonical_cli_dest": "bluetooth_dbus_wait_safety_slice_s",
+      "canonical_cli_flag": "--bluetooth-dbus-wait-safety-slice-s",
+      "canonical_env_name": "ASHA_BLUETOOTH_DBUS_WAIT_SAFETY_SLICE_S"
+    },
+    {
+      "key": "BT.RPA_FRESHNESS_S",
+      "default": 300,
+      "source_keys": [
+        "BLUETOOTH.DEVICE.RPA_FRESHNESS_S",
+        "BT.RPA_FRESHNESS_S"
+      ],
+      "cli_dest": "bt_rpa_freshness_s",
+      "cli_flag": "--bt-rpa-freshness-s",
+      "env_name": "ASHA_BT_RPA_FRESHNESS_S",
+      "canonical_key": "BLUETOOTH.DEVICE.RPA_FRESHNESS_S",
+      "canonical_cli_dest": "bluetooth_device_rpa_freshness_s",
+      "canonical_cli_flag": "--bluetooth-device-rpa-freshness-s",
+      "canonical_env_name": "ASHA_BLUETOOTH_DEVICE_RPA_FRESHNESS_S"
+    },
+    {
+      "key": "AUDIO.PULSE_BACKOFF_CAP_S",
+      "default": 8.0,
+      "source_keys": [
+        "AUDIO.PULSE_BACKOFF_CAP_S"
+      ],
+      "cli_dest": "audio_pulse_backoff_cap_s",
+      "cli_flag": "--audio-pulse-backoff-cap-s",
+      "env_name": "ASHA_AUDIO_PULSE_BACKOFF_CAP_S",
+      "canonical_key": "AUDIO.PULSE_BACKOFF_CAP_S",
+      "canonical_cli_dest": "audio_pulse_backoff_cap_s",
+      "canonical_cli_flag": "--audio-pulse-backoff-cap-s",
+      "canonical_env_name": "ASHA_AUDIO_PULSE_BACKOFF_CAP_S"
+    },
+    {
+      "key": "AUDIO.PIPEWIRE_CALL_TIMEOUT_S",
+      "default": 30.0,
+      "source_keys": [
+        "AUDIO.PIPEWIRE_CALL_TIMEOUT_S"
+      ],
+      "cli_dest": "audio_pipewire_call_timeout_s",
+      "cli_flag": "--audio-pipewire-call-timeout-s",
+      "env_name": "ASHA_AUDIO_PIPEWIRE_CALL_TIMEOUT_S",
+      "canonical_key": "AUDIO.PIPEWIRE_CALL_TIMEOUT_S",
+      "canonical_cli_dest": "audio_pipewire_call_timeout_s",
+      "canonical_cli_flag": "--audio-pipewire-call-timeout-s",
+      "canonical_env_name": "ASHA_AUDIO_PIPEWIRE_CALL_TIMEOUT_S"
     }
   ],
   "schema": {
@@ -16715,6 +16947,58 @@
       "type": "int",
       "min": 100,
       "max": 60000
+    },
+    "APP.CONNECT_ADAPTER_WAIT_BUDGET_S": {
+      "type": "float",
+      "min": 0.0
+    },
+    "APP.CONNECT_IN_PROGRESS_FREE_RETRIES": {
+      "type": "int",
+      "min": 0
+    },
+    "APP.CONNECT_REFUSED_BACKOFF_MULTIPLIER": {
+      "type": "float",
+      "min": 0.0
+    },
+    "APP.CONNECT_REFUSED_BACKOFF_CAP_X": {
+      "type": "float",
+      "min": 0.0
+    },
+    "RECONN.ADAPTER_OFF_BUDGET_S": {
+      "type": "float",
+      "min": 0.0
+    },
+    "RECONN.IN_PROGRESS_FREE_RETRIES": {
+      "type": "int",
+      "min": 0
+    },
+    "RECONN.WAIT_SAFETY_SLICE_S": {
+      "type": "float",
+      "min": 0.0
+    },
+    "BTP.CONNECT_FAILURE_RECHECK_S": {
+      "type": "float",
+      "min": 0.0
+    },
+    "BTP.CONNECT_IN_PROGRESS_RECHECK_S": {
+      "type": "float",
+      "min": 0.0
+    },
+    "DBUS.WAIT_SAFETY_SLICE_S": {
+      "type": "float",
+      "min": 0.0
+    },
+    "BT.RPA_FRESHNESS_S": {
+      "type": "int",
+      "min": 0
+    },
+    "AUDIO.PULSE_BACKOFF_CAP_S": {
+      "type": "float",
+      "min": 0.0
+    },
+    "AUDIO.PIPEWIRE_CALL_TIMEOUT_S": {
+      "type": "float",
+      "min": 0.0
     }
   },
   "int_strict_keys": [

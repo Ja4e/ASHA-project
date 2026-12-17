@@ -308,6 +308,8 @@
                         "SUSTAINED_LOSS_SECONDS": 5.0,
                         "THRESHOLD": 3
                 },
+                "PIPEWIRE_CALL_TIMEOUT_S": 30.0,
+                "PULSE_BACKOFF_CAP_S": 8.0,
                 "ROUTING": {
                         "CHAN1": "both",
                         "CHAN2": "both",
@@ -484,15 +486,19 @@
                                 "AUDIO_START_MIN_PRIMARY": 1,
                                 "AUDIO_START_MIN_SECONDARY": 1,
                                 "AUDIO_START_POOL_SIZE": 1,
+                                "CONNECT_ADAPTER_WAIT_BUDGET_S": 120.0,
                                 "CONNECT_ASYNC_TIMEOUT_BUFFER": 2.0,
                                 "CONNECT_ATTEMPT_TIMEOUT": "random:25.0,45.0",
                                 "CONNECT_FAILURE_COOLDOWN": 30.0,
                                 "CONNECT_FAILURE_COOLDOWN_THRESHOLD": 1,
                                 "CONNECT_FAILURE_HISTORY_MAX": 512,
+                                "CONNECT_IN_PROGRESS_FREE_RETRIES": 3,
                                 "CONNECT_MARKER": "Connection successful",
                                 "CONNECT_MAX_RETRIES": 2,
                                 "CONNECT_PROC_KILL_WAIT": 0.4,
                                 "CONNECT_RAW_SNIPPET_CHARS": 120,
+                                "CONNECT_REFUSED_BACKOFF_CAP_X": 4.0,
+                                "CONNECT_REFUSED_BACKOFF_MULTIPLIER": 1.5,
                                 "CONNECT_SEMAPHORE_TIMEOUT": 5.0,
                                 "CONNECT_WORKER_POOL_SIZE": 4,
                                 "DBUS_PROBE_TIMEOUT": 1.0,
@@ -526,9 +532,11 @@
                                 "VERIFY_CONNECTED_CMD": "info"
                         },
                         "RECONNECT": {
+                                "ADAPTER_OFF_BUDGET_S": 600.0,
                                 "APPLY_GATT_ON_RECONNECT": true,
                                 "ASYNC_TIMEOUT_BUFFER": 5.0,
                                 "BOND_RECOVERY_ENABLED": false,
+                                "IN_PROGRESS_FREE_RETRIES": 3,
                                 "MGMT_OBSERVER": true,
                                 "PARTIAL_RESTART_CLEAR_DEVICES": true,
                                 "PARTIAL_RESTART_CLEAR_PROCESSED": true,
@@ -542,7 +550,8 @@
                                 "SECONDARY_MAX_DELAY": 60.0,
                                 "SECONDARY_MODE": "incremental",
                                 "SECONDARY_RETRY_ATTEMPTS": 2,
-                                "TOTAL_TIMEOUT": 30.0
+                                "TOTAL_TIMEOUT": 30.0,
+                                "WAIT_SAFETY_SLICE_S": 30.0
                         },
                         "REMOVAL": {
                                 "DISCONNECT_CMD": "disconnect",
@@ -647,9 +656,11 @@
                         "TRACE": "",
                         "USE_DBUS": false,
                         "UUID_BASE_FMT": "0000%s-0000-1000-8000-00805f9b34fb",
+                        "WAIT_SAFETY_SLICE_S": 1.0,
                         "WORKER_JOIN_TIMEOUT": 5.0
                 },
                 "DEVICE": {
+                        "RPA_FRESHNESS_S": 300,
                         "RSSI": {
                                 "PAIRED": -127,
                                 "UNPAIRED": -127
@@ -718,6 +729,8 @@
                                 "VOLUME_UNLIMITED": false
                         },
                         "TRANSPORT": {
+                                "CONNECT_FAILURE_RECHECK_S": 2.0,
+                                "CONNECT_IN_PROGRESS_RECHECK_S": 6.0,
                                 "SERVICES_RESOLVED_POLL_INTERVAL": 0.2,
                                 "SERVICES_RESOLVED_TIMEOUT": "",
                                 "SERVICES_RESOLVED_UUID_HINT": "0000fdf0-0000-1000-8000-00805f9b34fb"
@@ -1118,10 +1131,10 @@
                         "UI_POLL_INTERVAL": 0.1,
                         "WIDGET_CREATE_TIMEOUT": 5.0,
                         "WIDGET_POLL_INTERVAL": 0.05,
-                        "WINDOW_HEIGHT": 200,
+                        "WINDOW_HEIGHT": -1,
                         "WINDOW_READY_POLL_SLICE": 0.1,
                         "WINDOW_TITLE": "ASHA Manager",
-                        "WINDOW_WIDTH": 300
+                        "WINDOW_WIDTH": -1
                 }
         }
 }

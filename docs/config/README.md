@@ -1,6 +1,6 @@
 # Configuration Reference
 
-Navigation and shared rules for **721 registered settings across 36 section pages**.
+Navigation and shared rules for **734 registered settings across 36 section pages**.
 Counts below reflect the current the generated registry (`asha-rust/crates/asha-config/src/registry.json`) catalog. Every
 per-key entry's description, Values line, default, CLI flag and environment name
 matches the generated registry (`tools/doc_check.py` and
@@ -15,10 +15,14 @@ Each section now has its own page; the full setting blocks are not duplicated he
 ## Quick start
 
 Normally edit **`~/.config/asha_manager/config.json`**. Override only the settings
-you need. The repository's `config.json` is a personalized example, **not factory
-defaults**, and the application does not automatically discover `./config.json`.
-Select another file with `--config /path/config.json` (or `--app-config-path`).
-`ASHA_APP_CONFIG_PATH` takes precedence over that command-line selection.
+you need. A missing default file is generated on first run as a minimal valid
+canonical config; existing/malformed files are never replaced. The repository's
+[`config.minimal.example.json`](../../config.minimal.example.json) is a short
+canonical example, [`config.example.json`](../../config.example.json) is the full
+generated reference, and the application does not automatically discover
+`./config.json`. Select another file with `--config /path/config.json` (or
+`--app-config-path`). `ASHA_APP_CONFIG_PATH` takes precedence over that
+command-line selection.
 
 Example: enable the GTK controls and native D-Bus connection-scoped manual GATT
 resolution, retaining all other resolved settings:
@@ -62,7 +66,8 @@ Setting [`ENV.CLI_OVER_ENV`](env.md) to `true` swaps only the first two tiers
 Session overlays are separate runtime edits, not a second file-loading system.
 
 - The reference lists canonical CLI flags and environment names. Existing short
-  and legacy CLI aliases remain available through `--help`.
+  and legacy CLI aliases remain available through `--help-advanced` (normal
+  `--help` is the concise common-option view).
 - Nested legacy GATT JSON aliases take priority over corresponding flat uppercase
   spellings **within the JSON tier only**; ENV and CLI still win. Prefer one
   spelling per setting rather than conflicting duplicates.

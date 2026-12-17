@@ -179,11 +179,15 @@ pub fn build_document(
 /// (change detection).
 fn payload(document: &Value) -> String {
     let mut copy = document.clone();
-    if let Some(map) = copy.as_object_mut() {
-        map.remove("created");
-    }
+    let Some(map) = copy.as_object_mut() else {
+        return serde_json::to_string(&copy).unwrap_or_default();
+    };
+    map.remove("created");
+    let Some(map) = copy.as_object() else {
+        return String::new();
+    };
     let mut sorted = BTreeMap::new();
-    for (key, value) in copy.as_object().unwrap() {
+    for (key, value) in map {
         sorted.insert(key.clone(), value.clone());
     }
     serde_json::to_string(&Value::Object(sorted.into_iter().collect())).unwrap_or_default()
@@ -394,7 +398,7 @@ fn check_usb_observation(name: &str, value: &Value) -> Result<(), CacheInvalid> 
     };
     let mut ok = a.len() == 4 && a[0].is_string() && a[1].is_string() && a[2].is_array();
     if let Some(triplet) = a[3].as_array() {
-        ok = ok && triplet.iter().all(|v| v.is_string());
+        ok = ok && triplet.len() == 3 && triplet.iter().all(|v| v.is_string());
     } else {
         ok = false;
     }
@@ -408,7 +412,7 @@ fn check_usb_observation(name: &str, value: &Value) -> Result<(), CacheInvalid> 
                             && e[0].is_string()
                             && e[1]
                                 .as_array()
-                                .map(|t| t.iter().all(|v| v.is_string()))
+                                .map(|t| t.len() == 3 && t.iter().all(|v| v.is_string()))
                                 .unwrap_or(false)
                             && text_or_null(&e[2])
                     })
@@ -457,17 +461,33 @@ fn entry_change(
 /// The cached inventory when (and only when) it is still true of
 /// `root`; otherwise `CacheInvalid`. Never partially trusts a cache.
 pub fn validate(document: &Value, root: &Path) -> Result<HardwareInventory, CacheInvalid> {
+    decode_document(document)?;
     let root_text = root.to_string_lossy();
-    let map = document.as_object().unwrap();
-    if map["sysfs_root"].as_str().unwrap_or_default() != root_text {
+    let Some(map) = document.as_object() else {
+        return Err(CacheInvalid::malformed("the cache root must be an object"));
+    };
+    if map
+        .get("sysfs_root")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        != root_text
+    {
         return Err(CacheInvalid::stale(format!(
             "built for sysfs root {:?}, not {root_text:?}",
-            map["sysfs_root"].as_str().unwrap_or_default()
+            map.get("sysfs_root")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
         )));
     }
-    let evidence = map["evidence"].as_object().unwrap();
-    let pci_evidence = evidence["pci"].as_object().unwrap();
-    let usb_evidence = evidence["usb"].as_object().unwrap();
+    let Some(evidence) = map.get("evidence").and_then(Value::as_object) else {
+        return Err(CacheInvalid::malformed("evidence must be an object"));
+    };
+    let Some(pci_evidence) = evidence.get("pci").and_then(Value::as_object) else {
+        return Err(CacheInvalid::malformed("evidence.pci must be an object"));
+    };
+    let Some(usb_evidence) = evidence.get("usb").and_then(Value::as_object) else {
+        return Err(CacheInvalid::malformed("evidence.usb must be an object"));
+    };
 
     let current_pci: std::collections::BTreeSet<String> =
         sysfs::pci_entries(root).into_iter().collect();
@@ -498,7 +518,7 @@ pub fn validate(document: &Value, root: &Path) -> Result<HardwareInventory, Cach
     }
     for (name, entry) in usb_evidence {
         let interfaces = current_usb[name].clone();
-        if entry.get("interfaces") != Some(&serde_json::to_value(&interfaces).unwrap()) {
+        if serde_json::to_value(&interfaces).ok().as_ref() != entry.get("interfaces") {
             return Err(CacheInvalid::stale(format!(
                 "USB {name} interface entries changed"
             )));
@@ -526,8 +546,18 @@ pub fn validate(document: &Value, root: &Path) -> Result<HardwareInventory, Cach
         .map(|(name, _)| name.clone())
         .collect();
 
+    let wifi_raw = map
+        .get("inventory")
+        .and_then(Value::as_object)
+        .and_then(|inventory| inventory.get("wifi"))
+        .ok_or_else(|| CacheInvalid::malformed("inventory.wifi must be a list"))?;
+    let bluetooth_raw = map
+        .get("inventory")
+        .and_then(Value::as_object)
+        .and_then(|inventory| inventory.get("bluetooth"))
+        .ok_or_else(|| CacheInvalid::malformed("inventory.bluetooth must be a list"))?;
     let wifi = validated_side(
-        &map["inventory"]["wifi"],
+        wifi_raw,
         "wifi",
         "pci",
         root,
@@ -535,7 +565,7 @@ pub fn validate(document: &Value, root: &Path) -> Result<HardwareInventory, Cach
         &relevant_pci,
     )?;
     let bluetooth = validated_side(
-        &map["inventory"]["bluetooth"],
+        bluetooth_raw,
         "bluetooth",
         "usb",
         root,
@@ -552,43 +582,58 @@ pub fn validate(document: &Value, root: &Path) -> Result<HardwareInventory, Cach
 
 fn observation_to_pci(value: &Value) -> Option<PciObservation> {
     let a = value.as_array()?;
+    let [vendor, device, class, driver, has_ieee80211] = a.as_slice() else {
+        return None;
+    };
     Some((
-        a[0].as_str()?.to_owned(),
-        a[1].as_str()?.to_owned(),
-        a[2].as_str().map(str::to_owned),
-        a[3].as_str().map(str::to_owned),
-        a[4].as_bool()?,
+        vendor.as_str()?.to_owned(),
+        device.as_str()?.to_owned(),
+        class.as_str().map(str::to_owned),
+        driver.as_str().map(str::to_owned),
+        has_ieee80211.as_bool()?,
     ))
 }
 
 fn observation_to_usb(value: &Value) -> Option<sysfs::UsbObservation> {
     let a = value.as_array()?;
-    let interfaces = a[2]
+    let [vendor, device, interfaces_raw, triplet] = a.as_slice() else {
+        return None;
+    };
+    let interfaces = interfaces_raw
         .as_array()?
         .iter()
         .map(|e| {
             let e = e.as_array()?;
-            let t = e[1].as_array()?;
+            let [interface, triplet, driver] = e.as_slice() else {
+                return None;
+            };
+            let t = triplet.as_array()?;
+            let [t0, t1, t2] = t.as_slice() else {
+                return None;
+            };
             Some((
-                e[0].as_str()?.to_owned(),
+                interface.as_str()?.to_owned(),
                 (
-                    t[0].as_str()?.to_owned(),
-                    t[1].as_str()?.to_owned(),
-                    t[2].as_str()?.to_owned(),
+                    t0.as_str()?.to_owned(),
+                    t1.as_str()?.to_owned(),
+                    t2.as_str()?.to_owned(),
                 ),
-                e[2].as_str().map(str::to_owned),
+                driver.as_str().map(str::to_owned),
             ))
         })
         .collect::<Option<Vec<_>>>()?;
-    let triplet = a[3].as_array()?;
+    let triplet = triplet.as_array()?;
+    let [t0, t1, t2] = triplet.as_slice() else {
+        return None;
+    };
     Some((
-        a[0].as_str()?.to_owned(),
-        a[1].as_str()?.to_owned(),
+        vendor.as_str()?.to_owned(),
+        device.as_str()?.to_owned(),
         interfaces,
         (
-            triplet[0].as_str()?.to_owned(),
-            triplet[1].as_str()?.to_owned(),
-            triplet[2].as_str()?.to_owned(),
+            t0.as_str()?.to_owned(),
+            t1.as_str()?.to_owned(),
+            t2.as_str()?.to_owned(),
         ),
     ))
 }
@@ -604,7 +649,12 @@ fn validated_side(
     let prefix = format!("{}/bus/{bus}/devices/", root.to_string_lossy());
     let mut devices = Vec::new();
     let mut names = Vec::new();
-    for (index, raw_device) in raw.as_array().unwrap().iter().enumerate() {
+    let Some(raw_devices) = raw.as_array() else {
+        return Err(CacheInvalid::malformed(format!(
+            "inventory.{side} must be a list"
+        )));
+    };
+    for (index, raw_device) in raw_devices.iter().enumerate() {
         let device = decode_device(raw_device, &format!("inventory.{side}[{index}]"))?;
         if device.bus != bus
             || !device.path.starts_with(&prefix)
@@ -728,6 +778,9 @@ fn store(path: &Path, document: &Value) -> Result<(bool, String), String> {
         Ok(file) => file,
         Err(e) => return Err(format!("cannot lock the cache directory ({e})")),
     };
+    // SAFETY: the File guard `descriptor` is alive (the fd is valid
+    // for the call); flock is advisory and single-argument — no
+    // memory — and the (possibly -1) return is checked immediately.
     let lock = unsafe { libc::flock(descriptor.as_raw_fd_fd(), libc::LOCK_EX | libc::LOCK_NB) };
     if lock != 0 {
         return Ok((
@@ -741,10 +794,15 @@ fn store(path: &Path, document: &Value) -> Result<(bool, String), String> {
                 return Ok((false, "cache already current; not rewritten".to_owned()));
             }
         }
-        let text = serde_json::to_string_pretty(document).unwrap_or_default() + "\n";
+        let text = serde_json::to_string_pretty(document)
+            .map_err(|e| format!("cannot serialize the cache ({e})"))?
+            + "\n";
         write_atomic(path, &text).map_err(|e| format!("cannot write the cache ({e})"))?;
         Ok((true, String::new()))
     })();
+    // SAFETY: the same live guard (the fd still open, owned by this
+    // function); LOCK_UN releases the advisory lock exactly once
+    // before the guard drops; no memory is passed.
     unsafe { libc::flock(descriptor.as_raw_fd_fd(), libc::LOCK_UN) };
     result
 }

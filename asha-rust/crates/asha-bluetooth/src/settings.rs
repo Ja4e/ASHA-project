@@ -32,6 +32,18 @@ pub struct DbusSettings {
     pub connect_timeout_s: f64,
     /// `DBUS.PAIR_TIMEOUT` (10.0): the Pair reply deadline.
     pub pair_timeout_s: f64,
+    /// `DBUS.MANUAL_PAIR_WIRE_TIMEOUT` (60.0): the reply deadline for
+    /// one explicit manual Pair/Connect submission.
+    pub manual_pair_wire_timeout_s: f64,
+    /// `DBUS.MANUAL_PAIR_RETRYABLE_ERRORS` / `_REJECTED_ERRORS` /
+    /// `_ABORT_ERROR` / `_ABORT_DETAIL`: the known-outcome
+    /// classification of a manual Pair/Connect failure. A failure
+    /// outside these lists is an UNKNOWN outcome (the workflow fails
+    /// closed).
+    pub manual_pair_retryable_errors: Vec<String>,
+    pub manual_pair_rejected_errors: Vec<String>,
+    pub manual_pair_abort_error: String,
+    pub manual_pair_abort_detail: String,
     /// `DBUS.DISCOVERY_TIMEOUT` (5.0): the StartDiscovery /
     /// StopDiscovery reply deadline.
     pub discovery_timeout_s: f64,
@@ -151,6 +163,28 @@ pub struct DbusSettings {
     /// (pool.py:56's wait loop — the BTP family key, consumed by the
     /// Rust DBus backend per the Python's own fallback chain).
     pub services_resolved_poll_interval_s: f64,
+    /// `BTP.SERVICES_RESOLVED_TIMEOUT` (15.0): the deadline of the
+    /// ServicesResolved wait after a fresh Connect (gatt.rs). `0` is
+    /// the UNBOUNDED sentinel: no deadline and no safety poll — the
+    /// wait is purely event-driven (one condvar wake per Device1
+    /// PropertiesChanged), still ended by shutdown at once.
+    pub services_resolved_timeout_s: f64,
+    /// `BTP.CONNECT_FAILURE_RECHECK_S` (2.0): after a Connect reply
+    /// says failed, how long the authoritative Connected state is
+    /// re-checked before the failure is allowed to escalate
+    /// (monitor.rs). `0` disables the re-check (the reply is taken at
+    /// face value).
+    pub connect_failure_recheck_s: f64,
+    /// `BTP.CONNECT_IN_PROGRESS_RECHECK_S` (6.0): the same window for
+    /// an `InProgress` reply (the settling is longer). `0` disables.
+    pub connect_in_progress_recheck_s: f64,
+    /// `DBUS.WAIT_SAFETY_SLICE_S` (1.0): the missed-signal safety
+    /// slice of the event-driven adapter wait (monitor.rs) — every
+    /// slice re-reads the authoritative Powered state in case a
+    /// signal was lost. `0` = pure event-driven: no slice, no
+    /// polling at all (a lost wake-up is then only healed by the
+    /// NEXT signal). The default keeps the r16 pacing.
+    pub wait_safety_slice_s: f64,
     // ----.1: toggles.
     /// `DBUS.AGENT` (false): register this manager's pairing agent at
     /// Startup (the backend's own gate; the application's
@@ -193,6 +227,20 @@ impl Default for DbusSettings {
             call_timeout_s: 15.0,
             connect_timeout_s: 30.0,
             pair_timeout_s: 10.0,
+            manual_pair_wire_timeout_s: 60.0,
+            manual_pair_retryable_errors: vec!["org.bluez.Error.ConnectionAttemptFailed".to_owned()],
+            manual_pair_rejected_errors: vec![
+                "org.bluez.Error.AuthenticationRejected".to_owned(),
+                "org.bluez.Error.AuthenticationCanceled".to_owned(),
+                "org.bluez.Error.AuthenticationFailed".to_owned(),
+                "org.bluez.Error.AuthenticationTimeout".to_owned(),
+                "org.bluez.Error.NotReady".to_owned(),
+                "org.bluez.Error.NotSupported".to_owned(),
+                "org.bluez.Error.AlreadyExists".to_owned(),
+                "org.freedesktop.DBus.Error.UnknownObject".to_owned(),
+            ],
+            manual_pair_abort_error: "org.bluez.Error.Failed".to_owned(),
+            manual_pair_abort_detail: "le-connection-abort-by-local".to_owned(),
             // DBUS.DISCOVERY/POWER_OFF/AGENT_WIRE/ADAPTER_PROPERTY
             // Timeouts (defaults.py).
             discovery_timeout_s: 5.0,
@@ -246,6 +294,10 @@ impl Default for DbusSettings {
             interface_wait_poll_interval_s: 0.01,
             worker_join_timeout_s: 5.0,
             services_resolved_poll_interval_s: 0.2,
+            services_resolved_timeout_s: 15.0,
+            connect_failure_recheck_s: 2.0,
+            connect_in_progress_recheck_s: 6.0,
+            wait_safety_slice_s: 1.0,
             //.1 toggles (registry defaults).
             agent_enabled: false,
             agent_proceed_on_failure: false,
@@ -337,6 +389,15 @@ impl DbusSettings {
             pair_timeout_s: getf("DBUS.PAIR_TIMEOUT")
                 .unwrap_or(d.pair_timeout_s)
                 .max(0.001),
+            manual_pair_wire_timeout_s: getf("DBUS.MANUAL_PAIR_WIRE_TIMEOUT")
+                .unwrap_or(d.manual_pair_wire_timeout_s)
+                .max(0.001),
+            manual_pair_retryable_errors: get_list("DBUS.MANUAL_PAIR_RETRYABLE_ERRORS"),
+            manual_pair_rejected_errors: get_list("DBUS.MANUAL_PAIR_REJECTED_ERRORS"),
+            manual_pair_abort_error: gets("DBUS.MANUAL_PAIR_ABORT_ERROR")
+                .unwrap_or(d.manual_pair_abort_error),
+            manual_pair_abort_detail: gets("DBUS.MANUAL_PAIR_ABORT_DETAIL")
+                .unwrap_or(d.manual_pair_abort_detail),
             discovery_timeout_s: getf("DBUS.DISCOVERY_TIMEOUT")
                 .unwrap_or(d.discovery_timeout_s)
                 .max(0.001),
@@ -431,6 +492,64 @@ impl DbusSettings {
                     .unwrap_or(d.services_resolved_poll_interval_s)
                     .max(0.01)
             },
+            //.1 r17: the wait bounds, each with an unbounded/0
+            //.1 sentinel where the semantics allow it.
+            services_resolved_timeout_s: {
+                // BTP family key (registered, previously unwired).
+                let registered = resolver
+                    .registry()
+                    .default_of("BTP.SERVICES_RESOLVED_TIMEOUT")
+                    .cloned();
+                // 0 = unbounded (event-only); negatives fold to it.
+                resolver
+                    .get(
+                        "BTP.SERVICES_RESOLVED_TIMEOUT",
+                        TypeHint::Float,
+                        registered,
+                        None,
+                        None,
+                    )
+                    .as_f64()
+                    .unwrap_or(d.services_resolved_timeout_s)
+                    .max(0.0)
+            },
+            connect_failure_recheck_s: {
+                let registered = resolver
+                    .registry()
+                    .default_of("BTP.CONNECT_FAILURE_RECHECK_S")
+                    .cloned();
+                resolver
+                    .get(
+                        "BTP.CONNECT_FAILURE_RECHECK_S",
+                        TypeHint::Float,
+                        registered,
+                        None,
+                        None,
+                    )
+                    .as_f64()
+                    .unwrap_or(d.connect_failure_recheck_s)
+                    .max(0.0)
+            },
+            connect_in_progress_recheck_s: {
+                let registered = resolver
+                    .registry()
+                    .default_of("BTP.CONNECT_IN_PROGRESS_RECHECK_S")
+                    .cloned();
+                resolver
+                    .get(
+                        "BTP.CONNECT_IN_PROGRESS_RECHECK_S",
+                        TypeHint::Float,
+                        registered,
+                        None,
+                        None,
+                    )
+                    .as_f64()
+                    .unwrap_or(d.connect_in_progress_recheck_s)
+                    .max(0.0)
+            },
+            wait_safety_slice_s: getf("DBUS.WAIT_SAFETY_SLICE_S")
+                .unwrap_or(d.wait_safety_slice_s)
+                .max(0.0),
             //.1 toggles.
             agent_enabled: getb("DBUS.AGENT").unwrap_or(d.agent_enabled),
             agent_proceed_on_failure: getb("DBUS.AGENT_PROCEED_ON_FAILURE")

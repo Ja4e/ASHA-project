@@ -111,7 +111,7 @@ fn read_pid(dir: &std::path::Path, name: &str) -> Option<u32> {
 struct Harness {
     manager: Arc<AshaProcessManager>,
     control: Arc<ProcessControl>,
-    marker_dir: std::path::PathBuf,
+    marker_dir: tempfile::TempDir,
 }
 
 impl Harness {
@@ -120,15 +120,17 @@ impl Harness {
     /// respawn gate wired to the shared ProcessControl (exactly the
     /// Application's wiring: suspend holds the gate closed).
     fn new(tag: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("asha-kill-all-{tag}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("marker dir");
-        let sink = write_mock_sink(&dir);
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("asha-kill-all-{tag}-"))
+            .tempdir()
+            .expect("tempdir");
+        let sink = write_mock_sink(dir.path());
         // The file tier is hierarchical: ASHA.TARGET_DIR is
         // {"ASHA": {"TARGET_DIR": ...}} (the canonical layout).
         let file = json!({
             "ASHA": {
                 "EXECUTABLE_CANDIDATES": [sink.to_str().unwrap()],
-                "TARGET_DIR": dir.to_str().unwrap(),
+                "TARGET_DIR": dir.path().to_str().unwrap(),
                 // Fast bounds: the graceful phase gets 2 s, the
                 // terminate chain 2 s, the settle delay ~0 (the
                 // default 1 s only pads the run time).
@@ -167,21 +169,32 @@ impl Harness {
     /// on startup; reading a stale file would race the spawn).
     fn sink_pid_after(&self, previous: u32) -> Option<u32> {
         wait_until(5000, || {
-            read_pid(&self.marker_dir, "sink.pid").is_some_and(|p| p != previous)
+            read_pid(self.marker_dir.path(), "sink.pid").is_some_and(|p| p != previous)
         });
-        read_pid(&self.marker_dir, "sink.pid").filter(|p| *p != previous)
+        read_pid(self.marker_dir.path(), "sink.pid").filter(|p| *p != previous)
     }
 
     fn grandchild_pid(&self) -> Option<u32> {
         wait_until(5000, || {
-            read_pid(&self.marker_dir, "grandchild.pid").is_some()
+            read_pid(self.marker_dir.path(), "grandchild.pid").is_some()
         });
-        read_pid(&self.marker_dir, "grandchild.pid")
+        read_pid(self.marker_dir.path(), "grandchild.pid")
     }
 
     fn sink_pid(&self) -> Option<u32> {
-        wait_until(5000, || read_pid(&self.marker_dir, "sink.pid").is_some());
-        read_pid(&self.marker_dir, "sink.pid")
+        wait_until(5000, || {
+            read_pid(self.marker_dir.path(), "sink.pid").is_some()
+        });
+        read_pid(self.marker_dir.path(), "sink.pid")
+    }
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        // A panicking assertion must not orphan the mock sink or its
+        // grandchild: close the respawn gate and take the tree down.
+        self.control.suspend();
+        self.manager.stop_exclusive();
     }
 }
 

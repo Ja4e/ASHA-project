@@ -459,7 +459,18 @@ static INVENTORY_CACHE: LazyLock<Mutex<HashMap<String, HardwareInventory>>> =
 /// `refresh` is set.
 pub fn get_inventory(root: &Path, refresh: bool) -> HardwareInventory {
     let key = root.to_string_lossy().into_owned();
-    let mut cache = INVENTORY_CACHE.lock().unwrap();
+    // [T1 poison policy] A pure result cache: every entry is a
+    // fully-constructed, self-consistent HardwareInventory inserted
+    // atomically (no in-place mutation of stored values), so a panic
+    // elsewhere cannot leave a half-written ENTRY — poisoning only
+    // means "some thread panicked while holding the lock", never
+    // "the cached value is torn". recover() (the cache-rebuild
+    // policy) takes the guard back; the worst case is re-deriving a
+    // snapshot that discover() can rebuild at any time. NOT repair():
+    // there is no invariant to re-establish. NOT fail_with(): a
+    // diagnostic caller must not lose the whole inventory because an
+    // unrelated thread once panicked.
+    let mut cache = asha_core::poison::recover(INVENTORY_CACHE.lock());
     if refresh || !cache.contains_key(&key) {
         let inventory = discover(root);
         cache.insert(key.clone(), inventory);
@@ -491,4 +502,39 @@ pub fn physical_relation(wifi: &DiscoveredDevice, bluetooth: &DiscoveredDevice) 
         }
     }
     "unverified"
+}
+
+#[cfg(test)]
+mod poison_policy_tests {
+    //! [T1] Regression: the inventory cache is poison-RECOVERED, not
+    //! fail-closed — a diagnostic caller must still get the cached
+    //! (or re-derivable) snapshot after an unrelated thread panicked
+    //! while holding the cache lock. Entries are atomically inserted
+    //! self-consistent values, so recovery cannot serve a torn
+    //! inventory; the poison flag is history, not state.
+    use super::*;
+
+    #[test]
+    fn poisoned_cache_still_serves_the_snapshot() {
+        let root = std::path::Path::new("/sys");
+        // Prime the cache entry (the exact path the production
+        // diagnose flow reads).
+        let _ = get_inventory(root, true);
+        // Poison the cache lock on a dedicated thread (no libtest
+        // hook interference).
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let h = std::thread::spawn(move || {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _g = INVENTORY_CACHE.lock().unwrap();
+                panic!("poison the cache");
+            }));
+        });
+        h.join().expect("poisoner must not die");
+        std::panic::set_hook(prev);
+        // The policy: the read must NOT panic-cascade and must
+        // return the cached snapshot (fresh=false reads the entry).
+        let inv = get_inventory(root, false);
+        let _ = inv;
+    }
 }

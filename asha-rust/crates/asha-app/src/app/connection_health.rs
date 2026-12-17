@@ -42,6 +42,7 @@
 //! BlueZ-reported disconnect (the ACL-recovery engine's
 //! Expects-disconnect gate and the removal policy apply unchanged).
 
+use asha_core::poison::PoisonPolicy;
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -229,7 +230,7 @@ impl ConnectionHealthMonitor {
     /// Running, when pacing is disabled (both sleeps zero), or when
     /// The thread cannot spawn. A failed spawn clears the session.
     pub fn start(self: &Arc<Self>) -> bool {
-        let mut lc = self.lifecycle.lock().unwrap();
+        let mut lc = self.lifecycle.lock_recover();
         if lc.worker.as_ref().is_some_and(|w| !w.is_finished()) {
             return false;
         }
@@ -409,9 +410,9 @@ impl ConnectionHealthMonitor {
     /// Disconnect while active). The next pass re-evaluates the
     /// Active-vs-idle pacing; the monitor is otherwise unchanged.
     pub fn poke(&self) {
-        let wake = Arc::clone(&self.lifecycle.lock().unwrap().wake);
+        let wake = Arc::clone(&self.lifecycle.lock_recover().wake);
         let (flag, cv) = &*wake;
-        *flag.lock().unwrap() = true;
+        *flag.lock_recover() = true;
         cv.notify_all();
     }
 
@@ -420,7 +421,7 @@ impl ConnectionHealthMonitor {
     /// Returns true when the worker exited within the timeout.
     pub fn stop(&self) -> bool {
         let (stop, wake, worker) = {
-            let mut lc = self.lifecycle.lock().unwrap();
+            let mut lc = self.lifecycle.lock_recover();
             (Arc::clone(&lc.stop), Arc::clone(&lc.wake), lc.worker.take())
         };
         // Request cancellation: the stop flag plus BOTH condvars —
@@ -429,7 +430,7 @@ impl ConnectionHealthMonitor {
         // Current window and break the bounded-join contract.
         {
             let (flag, cv) = &*stop;
-            *flag.lock().unwrap() = true;
+            *flag.lock_recover() = true;
             cv.notify_all();
         }
         {
@@ -445,10 +446,16 @@ impl ConnectionHealthMonitor {
         // Only ever returns on the stop flag or its own weak-upgrade
         // Failure, so nothing is left blocking indefinitely).
         let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
-        std::thread::spawn(move || {
-            let _ = worker.join();
-            let _ = done_tx.send(());
-        });
+        // Named + failure-logged (Task 6): a join-race helper failing
+        // to spawn makes the join look wedged forever; it must be loud.
+        let _join_race = asha_core::worker::spawn_worker_or_log(
+            "asha-connhealth-join-race",
+            "report the connection-health worker's exit within the join budget",
+            move || {
+                let _ = worker.join();
+                let _ = done_tx.send(());
+            },
+        );
         let joined = done_rx
             .recv_timeout(Duration::from_secs_f64(self.settings.join_timeout_s))
             .is_ok();
@@ -467,7 +474,7 @@ impl ConnectionHealthMonitor {
 }
 
 fn is_stopped(stop: &Arc<(Mutex<bool>, Condvar)>) -> bool {
-    *stop.0.lock().unwrap()
+    *stop.0.lock_recover()
 }
 
 /// Python `stop.wait(sleep_time)`: interruptible sleep, `false` when
@@ -492,7 +499,7 @@ fn pacing_sleep(
             return Some(false);
         }
         let (flag, cv) = &**wake;
-        let mut guard = flag.lock().unwrap();
+        let mut guard = flag.lock_recover();
         if *guard {
             *guard = false;
             return Some(true);
@@ -500,7 +507,9 @@ fn pacing_sleep(
         let bound = deadline
             .saturating_duration_since(now)
             .min(Duration::from_millis(250));
-        let (g, _timed_out) = cv.wait_timeout(guard, bound).unwrap();
+        let (g, _timed_out) = cv
+            .wait_timeout(guard, bound)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         drop(g);
     }
 }

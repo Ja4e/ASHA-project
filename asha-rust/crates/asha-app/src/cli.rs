@@ -117,6 +117,11 @@ impl Cli {
 
         // ---- hand-written application flags (cli.py order) ----
         add("--config", &["-c"], "config_file", Kind::Str);
+        // The read-only diagnostic dump (Task 5): exits after
+        // collecting/printing; never touches Bluetooth, PipeWire or
+        // ASHA state.
+        add("--diagnose", &["-diag"], "diagnose", Kind::StoreTrue);
+        add("--diagnose-json", &[], "diagnose_json", Kind::StoreTrue);
         add("--manual-pairing", &[], "manual_pairing", Kind::StoreTrue);
         add(
             "--enable-bluetooth",
@@ -524,6 +529,9 @@ impl Cli {
             if arg == "--help" || arg == "-h" {
                 return Err(CliError("__help__".to_string()));
             }
+            if arg == "--help-advanced" {
+                return Err(CliError("__help_advanced__".to_string()));
+            }
             if !arg.starts_with('-') || arg == "-" {
                 return Err(CliError(format!("unrecognized arguments: {arg}")));
             }
@@ -642,7 +650,12 @@ impl Cli {
                         .values
                         .entry(spec.dest.clone())
                         .or_insert_with(|| json!([]));
-                    entry.as_array_mut().unwrap().push(json!(raw));
+                    let Some(list) = entry.as_array_mut() else {
+                        return Err(CliError(format!(
+                            "argument {name}: destination is not a list"
+                        )));
+                    };
+                    list.push(json!(raw));
                     i += 1;
                 }
                 Kind::NargsAny => {
@@ -693,17 +706,53 @@ impl Cli {
             .and_then(|c| c.first().cloned())
     }
 
-    /// The argparse-style help text (compact: every registered flag,
-    /// grouped like cli.py's argument groups are only cosmetic there).
+    /// Concise normal `--help` text: the common workflow flags and where
+    /// to find the complete advanced/compatibility surface.
     pub fn help(&self) -> String {
         let mut s = String::new();
+        s.push_str(&format!("usage: {} [options]\n\n", self.prog));
+        s.push_str("ASHA Bluetooth Manager — ENV > CLI > installed JSON > defaults\n");
+        s.push_str("First run: with no config, a minimal default is created at\n");
+        s.push_str("~/.config/asha_manager/config.json. Use '--gtk-ui' for the guided\n");
+        s.push_str("discovery, selection and pairing setup.\n\n");
+        s.push_str("Common options:\n");
+        s.push_str("  -h, --help                 Show this concise help\n");
+        s.push_str("  --help-advanced            Show every setting/compatibility flag\n");
+        s.push_str("  --version                  Print the version\n");
+        s.push_str("  -c, --config PATH          Use PATH instead of the default config\n");
+        s.push_str("  --use-dbus                 Use the native BlueZ D-Bus backend\n");
+        s.push_str("  --gtk-ui | --no-gtk-ui     Enable or disable the GTK4 window\n");
+        s.push_str("  --primary-device NAME      Configure a primary/left aid (repeatable)\n");
+        s.push_str("  --secondary-device NAME    Configure a secondary/right aid (repeatable)\n");
+        s.push_str(
+            "  --manual-pairing           Pair/connect through the bounded manual workflow\n",
+        );
+        s.push_str("  --diagnose                 Print a read-only diagnostic report\n");
+        s.push_str("  --diagnose-json            Print the diagnostic report as JSON\n");
+        s.push_str("  --enable-bluetooth         Run the Bluetooth enable preflight\n");
+        s.push_str("  --lock-dir DIR             Override the single-instance lock directory\n");
+        s.push_str("  --lat1 MS --lat2 MS        Set the combiner latencies\n");
+        s.push_str("  --audio-combiner           Enable the audio combiner\n\n");
+        s.push_str("All registered settings also have a canonical hierarchical flag.\n");
+        s.push_str("Run 'asha-manager --help-advanced' for the full option surface\n");
+        s.push_str("(including every compatibility alias); see docs/CONFIGURATION.md\n");
+        s.push_str("for persistence, restart requirements and examples.\n");
+        s
+    }
+
+    /// The complete argparse-style flag surface (advanced/compatibility
+    /// options included; available through `--help-advanced`).
+    pub fn help_advanced(&self) -> String {
+        let mut s = String::new();
         s.push_str(&format!(
-            "usage: {} [-h] [--config CONFIG] ...\n\n",
+            "usage: {} [-h] [--help-advanced] [--config CONFIG] ...\n\n",
             self.prog
         ));
-        s.push_str("ASHA Bluetooth Manager — ENV > CLI > installed JSON > defaults\n");
-        s.push_str("  (ENV.CLI_OVER_ENV selects CLI > ENV)\n\n");
-        s.push_str("application flags:\n");
+        s.push_str("ASHA Bluetooth Manager — complete option surface\n");
+        s.push_str(
+            "  (ENV > CLI > installed JSON > defaults; ENV.CLI_OVER_ENV selects CLI > ENV)\n\n",
+        );
+        s.push_str("application and compatibility flags:\n");
         for spec in &self.specs {
             let neg = if spec.kind == Kind::OptionalBool {
                 format!(" | --no-{}", &spec.flag[2..])
@@ -712,10 +761,9 @@ impl Cli {
             };
             s.push_str(&format!("  {}{}\n", spec.flag, neg));
         }
-        s.push_str("\nEvery registered setting also accepts its canonical hierarchical\n");
-        s.push_str("flag (see the configuration catalog). Start with Normal user\n");
-        s.push_str("configuration. See CONFIGURATION.md for persistence, restart\n");
-        s.push_str("requirements and compatibility aliases.\n");
+        s.push_str("\nEvery registered setting also accepts its canonical hierarchical flag\n");
+        s.push_str("(see the configuration catalog). See CONFIGURATION.md for persistence,\n");
+        s.push_str("restart requirements and compatibility aliases.\n");
         s
     }
 }
@@ -905,5 +953,36 @@ mod tests {
             Kind::Float => Some("1.5".to_string()),
             _ => Some("value".to_string()),
         }
+    }
+
+    #[test]
+    fn normal_help_is_concise_and_advanced_help_keeps_every_flag() {
+        let cli = Cli::new();
+        let concise = cli.help();
+        assert!(
+            concise.lines().count() < 40,
+            "normal help must stay concise"
+        );
+        assert!(concise.contains("--gtk-ui"));
+        assert!(concise.contains("--manual-pairing"));
+        assert!(concise.contains("--help-advanced"));
+        assert!(!concise.contains("--audio-backend"));
+        let advanced = cli.help_advanced();
+        assert!(advanced.contains("--app-session-devices-primary-devices"));
+        assert!(advanced.contains("--audio-backend"));
+        assert!(advanced.contains("--manual-pairing"));
+        // Every parsed spec is still listed in the advanced help.
+        for spec in &cli.specs {
+            assert!(
+                advanced.contains(&spec.flag),
+                "advanced help omitted {}",
+                spec.flag
+            );
+        }
+        assert_eq!(cli.parse(["--help"]).unwrap_err().0, "__help__");
+        assert_eq!(
+            cli.parse(["--help-advanced"]).unwrap_err().0,
+            "__help_advanced__"
+        );
     }
 }

@@ -82,6 +82,11 @@ impl ServiceContainer {
     pub fn shutdown(&self) {
         for (name, service) in self.services.iter().rev() {
             if let Some(stoppable) = service.downcast_ref::<Stoppable>() {
+                // Intentional localized recovery (containment::exempt_scope):
+                // a panicking `stop` is logged and the shutdown continues —
+                // this panic is HANDLED, so a process-wide panic-termination
+                // policy (the sink's containment) must not exit for it.
+                let _exempt = crate::containment::exempt_scope();
                 if let Err(panic) = catch_unwind(AssertUnwindSafe(|| stoppable.stop())) {
                     tracing::error!("Failed to stop service {name}: {panic:?}");
                 }

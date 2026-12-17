@@ -13,7 +13,9 @@
 //! a skipped test can never be mistaken for a passed one).
 #![allow(dead_code)]
 
+use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -27,13 +29,140 @@ fn serial() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-pub struct LiveGraph {
+/// Serializes process-environment changes against the other tests in
+/// this binary and restores every touched variable on drop (including
+/// panic unwind).
+pub struct EnvGuard {
     _serial: MutexGuard<'static, ()>,
+    saved: Vec<(String, Option<OsString>)>,
+}
+
+impl EnvGuard {
+    pub fn new() -> Self {
+        Self {
+            _serial: serial().lock().unwrap_or_else(|e| e.into_inner()),
+            saved: Vec::new(),
+        }
+    }
+
+    pub fn set(&mut self, key: &str, value: impl AsRef<OsStr>) {
+        self.remember(key);
+        std::env::set_var(key, value);
+    }
+
+    pub fn remove(&mut self, key: &str) {
+        self.remember(key);
+        std::env::remove_var(key);
+    }
+
+    fn remember(&mut self, key: &str) {
+        if !self.saved.iter().any(|(k, _)| k == key) {
+            self.saved.push((key.to_owned(), std::env::var_os(key)));
+        }
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        for (key, value) in self.saved.drain(..).rev() {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+    }
+}
+
+/// A spawned helper process that is killed and reaped on drop, so a
+/// panicking assertion cannot leave the child running.
+pub struct ChildGuard(Option<Child>);
+
+impl ChildGuard {
+    pub fn new(child: Child) -> Self {
+        Self(Some(child))
+    }
+}
+
+impl Deref for ChildGuard {
+    type Target = Child;
+
+    fn deref(&self) -> &Child {
+        self.0.as_ref().expect("live child")
+    }
+}
+
+impl DerefMut for ChildGuard {
+    fn deref_mut(&mut self) -> &mut Child {
+        self.0.as_mut().expect("live child")
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+pub struct LiveGraph {
+    _env: EnvGuard,
     dir: tempfile::TempDir,
     children: Vec<Child>,
     pub runtime_dir: PathBuf,
     env: Vec<(String, String)>,
-    saved_env: Vec<(String, Option<String>)>,
+}
+
+/// Kill and reap every child, reverse order, so no process leaks even
+/// if the harness is dropped during startup or on panic unwind.
+fn terminate_children(children: &mut [Child]) {
+    for child in children.iter_mut().rev() {
+        unsafe { libc::kill(-(child.id() as i32), libc::SIGTERM) };
+    }
+    let end = Instant::now() + Duration::from_secs(3);
+    for child in children.iter_mut().rev() {
+        while Instant::now() < end && child.try_wait().ok().flatten().is_none() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if child.try_wait().ok().flatten().is_none() {
+            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+            let _ = child.wait();
+        }
+    }
+}
+
+/// Arms child cleanup during startup; disarmed when the children move
+/// into a constructed `LiveGraph`.
+struct SpawnedChildren {
+    children: Vec<Child>,
+    armed: bool,
+}
+
+impl SpawnedChildren {
+    fn new() -> Self {
+        Self {
+            children: Vec::new(),
+            armed: true,
+        }
+    }
+
+    fn push(&mut self, child: Child) {
+        self.children.push(child);
+    }
+
+    fn into_children(mut self) -> Vec<Child> {
+        self.armed = false;
+        std::mem::take(&mut self.children)
+    }
+}
+
+impl Drop for SpawnedChildren {
+    fn drop(&mut self) {
+        if self.armed {
+            terminate_children(&mut self.children);
+        }
+    }
 }
 
 fn have(binary: &str) -> bool {
@@ -67,7 +196,7 @@ impl LiveGraph {
                 return None;
             }
         }
-        let guard = serial().lock().unwrap_or_else(|e| e.into_inner());
+        let mut env_guard = EnvGuard::new();
         let dir = tempfile::Builder::new()
             .prefix("asha-live-pw.")
             .tempdir()
@@ -107,48 +236,60 @@ impl LiveGraph {
             ),
             ("DBUS_SESSION_BUS_ADDRESS".into(), bus.clone()),
         ];
+        // ASHA_PW_EXTRA_ENV="K1=V1;K2=V2": extra environment for the
+        // spawned graph processes (a sandbox that runs PipeWire from a
+        // private prefix; empty in CI and in the field).
+        let extra: Vec<(String, String)> = std::env::var("ASHA_PW_EXTRA_ENV")
+            .unwrap_or_default()
+            .split(';')
+            .filter(|kv| !kv.is_empty())
+            .filter_map(|kv| {
+                kv.split_once('=')
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+            })
+            .collect();
         let spawn = |prog: &str, args: &[&str], log: &str| -> Child {
             use std::os::unix::process::CommandExt;
             let mut c = Command::new(prog);
             c.args(args)
                 .envs(env.iter().cloned())
+                .envs(extra.iter().cloned())
                 .stdin(Stdio::null())
                 .stdout(fs::File::create(root.join(log)).unwrap())
                 .stderr(fs::File::create(root.join(format!("{log}.err"))).unwrap())
                 .process_group(0);
             c.spawn().unwrap_or_else(|e| panic!("spawn {prog}: {e}"))
         };
-        let mut children = Vec::new();
+        let mut children = SpawnedChildren::new();
         children.push(spawn(
             "dbus-daemon",
             &["--session", "--nofork", &format!("--address={bus}")],
             "dbus.log",
         ));
-        wait_for(
+        wait_for_with_tail(
             || run.join("bus").exists(),
             Duration::from_secs(10),
             "dbus socket",
+            &[root.join("dbus.log"), root.join("dbus.log.err")],
         );
         children.push(spawn("pipewire", &[], "pipewire.log"));
-        wait_for(
+        wait_for_with_tail(
             || run.join("pipewire-0").exists(),
             Duration::from_secs(10),
             "pipewire socket",
+            &[root.join("pipewire.log"), root.join("pipewire.log.err")],
         );
         children.push(spawn("wireplumber", &[], "wireplumber.log"));
 
-        let mut saved_env = Vec::new();
         for (k, v) in &env {
-            saved_env.push((k.clone(), std::env::var(k).ok()));
-            std::env::set_var(k, v);
+            env_guard.set(k, v.as_str());
         }
         let graph = Self {
-            _serial: guard,
+            _env: env_guard,
             dir,
-            children,
+            children: children.into_children(),
             runtime_dir: run,
             env,
-            saved_env,
         };
         // WirePlumber is ready when its main client and auxiliary
         // client are registered. The auxiliary connection is named
@@ -193,6 +334,16 @@ impl LiveGraph {
     pub fn command(&self, prog: &str) -> Command {
         let mut c = Command::new(prog);
         c.envs(self.env.iter().cloned());
+        c.envs(
+            std::env::var("ASHA_PW_EXTRA_ENV")
+                .unwrap_or_default()
+                .split(';')
+                .filter(|kv| !kv.is_empty())
+                .filter_map(|kv| {
+                    kv.split_once('=')
+                        .map(|(k, v)| (k.to_string(), v.to_string()))
+                }),
+        );
         c
     }
 
@@ -281,26 +432,7 @@ impl LiveGraph {
 
 impl Drop for LiveGraph {
     fn drop(&mut self) {
-        // Reverse order; SIGTERM then SIGKILL, and reap (no orphans).
-        for child in self.children.iter_mut().rev() {
-            unsafe { libc::kill(-(child.id() as i32), libc::SIGTERM) };
-        }
-        let end = Instant::now() + Duration::from_secs(3);
-        for child in self.children.iter_mut().rev() {
-            while Instant::now() < end && child.try_wait().ok().flatten().is_none() {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            if child.try_wait().ok().flatten().is_none() {
-                unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
-                let _ = child.wait();
-            }
-        }
-        for (k, v) in &self.saved_env {
-            match v {
-                Some(v) => std::env::set_var(k, v),
-                None => std::env::remove_var(k),
-            }
-        }
+        terminate_children(&mut self.children);
     }
 }
 
@@ -313,6 +445,57 @@ pub fn wait_for(mut cond: impl FnMut() -> bool, timeout: Duration, what: &str) {
         std::thread::sleep(Duration::from_millis(50));
     }
     panic!("timed out waiting for {what}");
+}
+
+/// `wait_for` with an actionable failure tail: on timeout, the panic
+/// carries the last lines of the spawned service's captured log/err
+/// (the TempDir is removed when the test process exits, so the tail
+/// is the ONLY surviving evidence of why the service died — e.g. a
+/// disk-full PipeWire that never creates its socket). The bound and
+/// the polling cadence are IDENTICAL to `wait_for`: no loosening,
+/// no extra waits; this only turns a bare "timed out" into a
+/// diagnosable one.
+pub fn wait_for_with_tail(
+    mut cond: impl FnMut() -> bool,
+    timeout: Duration,
+    what: &str,
+    log_paths: &[PathBuf],
+) {
+    let end = Instant::now() + timeout;
+    while Instant::now() < end {
+        if cond() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let mut tail = String::new();
+    for p in log_paths {
+        match fs::read_to_string(p) {
+            Ok(txt) => {
+                let lines: Vec<&str> = txt.lines().collect();
+                let take: Vec<String> = lines
+                    .iter()
+                    .rev()
+                    .take(5)
+                    .rev()
+                    .map(|l| (*l).to_string())
+                    .collect();
+                tail.push_str(&format!(
+                    "\n  --- tail of {}: ---\n    {}\n",
+                    p.display(),
+                    take.join("\n    ")
+                ));
+            }
+            Err(e) => tail.push_str(&format!(
+                "\n  --- {}: unreadable ({e}; empty log = the process died before writing) ---",
+                p.display()
+            )),
+        }
+    }
+    panic!(
+        "timed out waiting for {what} (the service died or stalled; captured tails follow — \
+         these are the last surviving lines before the TempDir cleanup):{tail}"
+    );
 }
 
 /// Write a 16-bit stereo PCM WAV (`rate` Hz).

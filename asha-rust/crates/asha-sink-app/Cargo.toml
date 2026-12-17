@@ -5,6 +5,13 @@ edition.workspace = true
 license.workspace = true
 description = "The native ASHA PipeWire sink binary: the composition root wiring the asha-sink core (gate/aggregator/buffers/G.722 pipelines) to the PipeWire frontend and the BlueZ manager"
 
+[features]
+default = []
+# Test-only panic fault injection (ASHA_SINK_TEST_PANIC). Never enabled
+# in production/release builds; the panic-containment integration test
+# opts in explicitly.
+fault-injection = []
+
 [dependencies]
 asha-sink = { workspace = true, features = ["pipewire"] }
 asha-bluetooth = { workspace = true, features = ["side"] }
@@ -26,3 +33,12 @@ tracing.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 serde_json.workspace = true
+
+# The panic-containment integration suite drives test-only fault
+# injection (ASHA_SINK_TEST_PANIC), which is compiled out of the
+# production default build. Requiring the feature keeps a plain
+# `cargo test -p asha-sink-app` from running a suite whose injection
+# is correctly ignored by that build.
+[[test]]
+name = "panic_containment"
+required-features = ["fault-injection"]

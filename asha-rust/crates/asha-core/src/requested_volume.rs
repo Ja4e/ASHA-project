@@ -10,6 +10,7 @@
 //! config file, and it does not touch the per-device remembered volumes
 //! or the configured GATT.VOLUME_* settings.
 
+use crate::poison::PoisonPolicy;
 use std::sync::Mutex;
 
 use regex::Regex;
@@ -25,9 +26,15 @@ pub const INT8_MODULUS: i64 = 256;
 
 /// The manual-GATT volume grammar (`ManualGattSettings.VOLUME_PATTERN`):
 /// one hex byte, optional 0x/0X prefix.
+// INVARIANT: the pattern is a fixed compile-time literal; Regex::new cannot
+// fail at runtime.
+#[allow(clippy::expect_used)]
 fn volume_pattern() -> &'static Regex {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
-    PATTERN.get_or_init(|| Regex::new(r"^(?:0[xX])?[0-9a-fA-F]{2}$").unwrap())
+    PATTERN.get_or_init(|| {
+        Regex::new(r"^(?:0[xX])?[0-9a-fA-F]{2}$")
+            .expect("the volume pattern literal is a valid regex")
+    })
 }
 
 /// Convert a hex byte (e.g. `"0xC0"`) to the signed `--volume` value:
@@ -115,13 +122,13 @@ impl RequestedVolumeState {
         } else {
             format!("0x{value:02x}")
         };
-        *self.inner.lock().unwrap() = Some(normalized);
+        *self.inner.lock_recover() = Some(normalized);
         true
     }
 
     /// The last requested byte as canonical hex (`"0xC0"`), or `None`.
     pub fn volume(&self) -> Option<String> {
-        self.inner.lock().unwrap().clone()
+        self.inner.lock_recover().clone()
     }
 
     /// The last requested byte decoded for the sink's `--volume` flag.
@@ -129,7 +136,7 @@ impl RequestedVolumeState {
     /// override is skipped (`None`) and the configured launch value
     /// stands.
     pub fn signed_volume(&self) -> Option<i64> {
-        let volume = self.inner.lock().unwrap().clone()?;
+        let volume = self.inner.lock_recover().clone()?;
         let digits = volume
             .strip_prefix("0x")
             .or_else(|| volume.strip_prefix("0X"))
@@ -144,7 +151,7 @@ impl RequestedVolumeState {
 
     /// Forget the request (shutdown/test isolation).
     pub fn clear(&self) {
-        *self.inner.lock().unwrap() = None;
+        *self.inner.lock_recover() = None;
     }
 }
 

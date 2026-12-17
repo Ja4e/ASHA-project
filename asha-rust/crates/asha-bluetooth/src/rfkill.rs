@@ -222,6 +222,12 @@ fn change_all_bluetooth_with(path: &Path, block: bool, open: &NodeOpener) -> Rfk
         soft: u8::from(block),
         hard: 0,
     };
+    // SAFETY: `event` is a plain local struct (repr(C), no padding —
+    // every field is an integer at a fixed kernel ABI offset); the
+    // pointer is derived from that live local and the slice covers
+    // exactly size_of::<RfkillEvent>() bytes — no aliasing (the local
+    // is not borrowed again until the write consumes the slice).
+    // SAFETY: see the detailed invariants above; this block holds.
     let bytes = unsafe {
         std::slice::from_raw_parts(
             (&event as *const RfkillEvent).cast::<u8>(),

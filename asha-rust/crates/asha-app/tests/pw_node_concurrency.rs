@@ -301,6 +301,7 @@ fn wait_writes(st: &Stack, sink: &str, count: usize) {
     // controller (the op no longer pending). Waiting only on the
     // write races the completion consumer under parallel load — the
     // write happens on the lane worker before the completion hop.
+    // [Task 10-C justification] 30 s outer bound for a condition that completes in well under a second on this hardware (see docs/TESTING.md); generous because CI runners stall, never to mask slowness — a real regression trips this at 30 s and the suite stays RED.
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     loop {
         let writes_done = st.pw.sink(sink).len() >= count;
@@ -355,6 +356,7 @@ fn remote_change_during_pending_write_does_not_feedback() {
     st.pw.arm();
     st.controller.apply(50);
     // The op is pending while the lane executes (the write is held).
+    // [Task 10-C justification] 30 s outer bound for a condition that completes in well under a second on this hardware (see docs/TESTING.md); generous because CI runners stall, never to mask slowness — a real regression trips this at 30 s and the suite stays RED.
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     let op = loop {
         if let Some(op) = state_of(&st.controller, "bt_a2dp").pending_op {
@@ -465,6 +467,7 @@ fn asha_and_pw_mediated_a2dp_operate_side_by_side() {
     let st = stack();
     st.controller.apply(50);
     wait_writes(&st, "bt_a2dp", 1);
+    // [Task 10-C justification] 30 s outer bound for a condition that completes in well under a second on this hardware (see docs/TESTING.md); generous because CI runners stall, never to mask slowness — a real regression trips this at 30 s and the suite stays RED.
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while st.gatt.lock().unwrap().is_empty() && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
@@ -514,6 +517,7 @@ fn bluez_restart_rejects_late_completions() {
     // the test releases the gate — no polling race with the lane.
     st.pw.arm();
     st.controller.apply(50);
+    // [Task 10-C justification] 30 s outer bound for a condition that completes in well under a second on this hardware (see docs/TESTING.md); generous because CI runners stall, never to mask slowness — a real regression trips this at 30 s and the suite stays RED.
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     let op = loop {
         if let Some(op) = state_of(&st.controller, "bt_a2dp").pending_op {
@@ -561,6 +565,7 @@ fn asha_outputs_never_carry_the_pw_node_protocol() {
     // whole pending window under load).
     st.arm_all();
     st.controller.apply(50);
+    // [Task 10-C justification] 30 s outer bound for a condition that completes in well under a second on this hardware (see docs/TESTING.md); generous because CI runners stall, never to mask slowness — a real regression trips this at 30 s and the suite stays RED.
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while state_of(&st.controller, "asha_1").pending_op.is_none()
         && std::time::Instant::now() < deadline
@@ -613,6 +618,7 @@ fn pending_observation_when_operation_completes_immediately() {
     // Wait for BOTH completions (deterministic: the writes run to
     // done, no observation window needed).
     wait_writes(&st, "bt_a2dp", 1);
+    // [Task 10-C justification] 30 s outer bound for a condition that completes in well under a second on this hardware (see docs/TESTING.md); generous because CI runners stall, never to mask slowness — a real regression trips this at 30 s and the suite stays RED.
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while st.gatt.lock().unwrap().is_empty() && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(2));
@@ -644,6 +650,7 @@ fn pending_observation_while_operation_is_held() {
     let st = stack();
     st.arm_all();
     st.controller.apply(50);
+    // [Task 10-C justification] 30 s outer bound for a condition that completes in well under a second on this hardware (see docs/TESTING.md); generous because CI runners stall, never to mask slowness — a real regression trips this at 30 s and the suite stays RED.
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while state_of(&st.controller, "asha_1").pending_op.is_none()
         && std::time::Instant::now() < deadline
@@ -666,6 +673,7 @@ fn pending_observation_while_operation_is_held() {
     );
     st.release_all();
     wait_writes(&st, "bt_a2dp", 1);
+    // [Task 10-C justification] 30 s outer bound for a condition that completes in well under a second on this hardware (see docs/TESTING.md); generous because CI runners stall, never to mask slowness — a real regression trips this at 30 s and the suite stays RED.
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while st.gatt.lock().unwrap().is_empty() && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(2));
@@ -690,6 +698,7 @@ fn a_failing_pw_path_does_not_stop_asha() {
     ));
     st.controller.apply(50);
     // ASHA still lands its write.
+    // [Task 10-C justification] 30 s outer bound for a condition that completes in well under a second on this hardware (see docs/TESTING.md); generous because CI runners stall, never to mask slowness — a real regression trips this at 30 s and the suite stays RED.
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while st.gatt.lock().unwrap().is_empty() && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
@@ -698,6 +707,7 @@ fn a_failing_pw_path_does_not_stop_asha() {
     // The A2DP output honestly reports the failure — wait for the
     // failure completion to reach the controller's state (the write
     // landing and the state transition are two separate hops).
+    // [Task 10-C justification] 30 s outer bound for a condition that completes in well under a second on this hardware (see docs/TESTING.md); generous because CI runners stall, never to mask slowness — a real regression trips this at 30 s and the suite stays RED.
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     loop {
         let a2dp = state_of(&st.controller, "bt_a2dp");

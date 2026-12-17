@@ -168,6 +168,9 @@ impl Redactor {
 /// Then the colon MAC form, then the canonical UUID form. Word
 /// Boundaries keep timestamps (`02:07:56` — three groups, not six)
 /// And ordinary hex text out of the match set.
+// INVARIANT: the pattern is a fixed compile-time literal (the redaction
+// tests exercise every branch); Regex::new cannot fail at runtime.
+#[allow(clippy::expect_used)]
 static STRUCTURAL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?i)\bdev_[0-9a-f]{2}(?:_[0-9a-f]{2}){5}\b",
@@ -345,6 +348,10 @@ pub fn generate_salt() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
         .unwrap_or(0);
+    // SAFETY: getpid has no preconditions, no pointers and no
+    // failure mode (the value is a valid kernel pid); the result is
+    // only mixed into a salt — even a hypothetical wrong value
+    // could not violate memory safety, only change the token.
     nanos ^ ((unsafe { libc::getpid() } as u64) << 32)
 }
 

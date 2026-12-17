@@ -306,7 +306,8 @@ impl ObservationHub {
         &self.timeline
     }
 
-    /// Shutdown: stop the observer (the reader thread joins).
+    /// Shutdown: stop the observer (the reader thread joins) and flush
+    /// the latest recovery-timeline snapshot to its diagnostic mirror.
     pub fn shutdown(&self) {
         if let Some(obs) = self
             .observer
@@ -316,6 +317,7 @@ impl ObservationHub {
         {
             obs.stop();
         }
+        self.timeline.flush();
     }
 }
 
