@@ -181,7 +181,17 @@ def run_gates(args, version: str):
     run(cmd, cwd=ROOT / 'asha-rust', env=env)
 
 
+def ensure_external_artifacts_dir(artifact_dir: Path):
+    resolved = artifact_dir.resolve()
+    if resolved == ROOT or ROOT in resolved.parents:
+        raise ReleaseError(
+            f'--artifacts-dir {resolved} is inside the checkout; use a path outside '
+            'the repository (for example under /tmp) so ASHA-release.zip stays source-only'
+        )
+
+
 def build_artifacts(version: str, artifact_dir: Path):
+    ensure_external_artifacts_dir(artifact_dir)
     artifact_dir.mkdir(parents=True, exist_ok=True)
     run(['cargo', 'build', '--release', '--locked', '--bins'], cwd=ROOT / 'asha-rust')
     dist = artifact_dir
@@ -432,6 +442,7 @@ def main(argv=None):
             raise ReleaseError('--build-only requires --artifacts-dir DIR')
         run_gates(args, version)
         artifact_dir = args.artifacts_dir.resolve()
+        ensure_external_artifacts_dir(artifact_dir)
         artifact_dir.mkdir(parents=True, exist_ok=True)
         assets = build_artifacts(version, artifact_dir)
         print(f'built {len(assets)} artifacts in {artifact_dir}:')
@@ -451,6 +462,7 @@ def main(argv=None):
     else:
         if args.artifacts_dir:
             artifact_dir = args.artifacts_dir.resolve()
+            ensure_external_artifacts_dir(artifact_dir)
             temporary = False
             artifact_dir.mkdir(parents=True, exist_ok=True)
         else:

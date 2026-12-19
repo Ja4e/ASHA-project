@@ -77,7 +77,7 @@ jobs:
             --skip-tests \
             --allow-unpushed \
             --tag "$RELEASE_TAG" \
-            --artifacts-dir "$GITHUB_WORKSPACE/release-artifacts"
+            --artifacts-dir "$RUNNER_TEMP/release-artifacts"
 
       - name: Attach packages to GitHub release
         env:
@@ -89,4 +89,4 @@ jobs:
             --update-existing \
             --allow-unpushed \
             --tag "$RELEASE_TAG" \
-            --artifacts-dir "$GITHUB_WORKSPACE/release-artifacts"
+            --artifacts-dir "$RUNNER_TEMP/release-artifacts"
