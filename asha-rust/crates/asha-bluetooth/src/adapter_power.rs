@@ -491,7 +491,7 @@ impl AdapterPower {
             );
         }
         if transition.generation_changed {
-            tracing::info!(
+            tracing::debug!(
                 "[BT-ADAPTER] generation changed {}->{} state={} source={}",
                 old.generation,
                 new.generation,

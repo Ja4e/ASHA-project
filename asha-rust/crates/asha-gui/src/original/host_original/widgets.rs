@@ -35,6 +35,9 @@ pub(super) fn combiner_section(
     // grid columns), so the controls line up with the rows below
     // instead of huddling at the left.
     box_.set_hexpand(true);
+    // A fresh build owns a fresh gated-row list (the previous
+    // window's rows are destroyed with it).
+    COMBINER_GATED_ROWS.with(|rows| rows.borrow_mut().clear());
 
     // --- heading + the combiner enable toggle ------------------
     let header = gtk::Box::new(gtk::Orientation::Horizontal, spacing);
@@ -73,8 +76,12 @@ pub(super) fn combiner_section(
     // --- save the picked devices to the configuration -------------
     // The write is UNCONDITIONAL: whatever the persistence settings
     // say, an explicit Save lands in the config file.
+    // v2 visibility: the save row picks the COMBINER's per-side
+    // targets, so it hides with the rest of the combiner-only body
+    // while the combiner is disabled (the heading + toggle stay).
     let save_row = gtk::Box::new(gtk::Orientation::Horizontal, spacing);
     save_row.set_hexpand(true);
+    save_row.set_visible(model.combiner_enabled);
     let save = gtk::Button::new();
     save.set_label("Save output devices");
     save.set_tooltip_text(Some(
@@ -97,6 +104,10 @@ pub(super) fn combiner_section(
     save_status.set_text(model.target_save_status.as_deref().unwrap_or(""));
     save_row.append(&save_status);
     box_.append(&save_row);
+    // Tracked with the latency widgets: the in-place refresh flips
+    // the WHOLE combiner-only body's visibility on a live toggle
+    // (save row + both per-side rows + the devices label).
+    COMBINER_GATED_ROWS.with(|rows| rows.borrow_mut().push(save_row.clone().upcast()));
 
     // --- per-side channel selection + latency -------------------
     // "three buttons next to each of two lat button": each side's
@@ -110,6 +121,11 @@ pub(super) fn combiner_section(
     ] {
         let row_ = gtk::Box::new(gtk::Orientation::Horizontal, spacing);
         row_.set_hexpand(true);
+        // v2 visibility: the whole per-side row (the target dropdown
+        // — the "(None)" control when no sink exists — the channel
+        // pack and the latency spin) is combiner-ONLY; it hides with
+        // the save row while the combiner is disabled.
+        row_.set_visible(model.combiner_enabled);
         // The side's OUTPUT DEVICE pick: a dropdown over the live sink
         // list (the user chooses what this side's loopback feeds). The
         // old fixed alias label is gone — the choice is the user's,
@@ -225,6 +241,7 @@ pub(super) fn combiner_section(
             VolumeSide::Left => SPIN1.with(|s| *s.borrow_mut() = Some(spin.clone())),
             VolumeSide::Right => SPIN2.with(|s| *s.borrow_mut() = Some(spin)),
         }
+        COMBINER_GATED_ROWS.with(|rows| rows.borrow_mut().push(row_.clone().upcast()));
         box_.append(&row_);
     }
 
@@ -351,6 +368,11 @@ pub(super) fn combiner_section(
     // (tracked for the in-place refresh; the handlers are
     // UPDATE_LOCK-guarded so a refresh never writes)
     if let (Some(dropdown1), Some(dropdown2)) = (dropdown1, dropdown2) {
+        // The v2 gated body joins the flip list: the in-place
+        // refresh flips the save row, the per-side rows and the
+        // devices label together with the latency widgets on a LIVE
+        // enabled toggle.
+        COMBINER_GATED_ROWS.with(|rows| latency_widgets.extend(rows.borrow_mut().drain(..)));
         COMBINER_WIDGETS.with(|w| {
             *w.borrow_mut() = Some(CombinerLive {
                 enable: enable.clone(),
@@ -385,6 +407,10 @@ pub(super) fn combiner_section(
     }));
     DEVICES_LABEL.with(|l| *l.borrow_mut() = Some(devices.clone()));
     devices.set_halign(gtk::Align::Start);
+    // v2 visibility: the "Devices:" line lists the combiner's
+    // combined-output device targets — it belongs to the gated body.
+    devices.set_visible(model.combiner_enabled);
+    COMBINER_GATED_ROWS.with(|rows| rows.borrow_mut().push(devices.clone().upcast()));
     box_.append(&devices);
 
     box_
@@ -415,6 +441,8 @@ pub(super) fn set_spin_values(lat1: i64, lat2: i64) {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_window(
     title: &str,
+    window_min_width: i32,
+    show_microphone: bool,
     model: &OriginalWindowModel,
     combiner: Option<&CombinerActions>,
     latency: Option<&(LatencyBlock, LatencyActions)>,
@@ -425,19 +453,27 @@ pub(super) fn build_window(
 ) -> gtk::Window {
     let window = gtk::Window::new();
     window.set_title(Some(title));
+    // Natural sizing (the v2 design): every window opens at its
+    // content's natural size — `(-1, -1)` lets GTK derive the
+    // default from the VISIBLE widgets, so the hidden combiner body
+    // shrinks the window, the full section grows it, and no launch
+    // leaves trailing blank space. The configured minimum width
+    // (`GTK.WINDOW_MIN_WIDTH`, 360 by default) keeps the phone-class
+    // floor; `GTK.WINDOW_WIDTH/HEIGHT` still override through the
+    // host's settings path, exactly as before.
+    window.set_default_size(-1, -1);
+    window.set_size_request(window_min_width.max(1), -1);
     if setup.is_some() && model.setup.visible {
-        window.set_default_size(560, 760);
         window.set_child(Some(&build_setup_page(model, setup, session)));
     } else {
-        // The C++ sets a 320 width request; the height follows the
-        // content (the combiner section, the latency block and the
-        // process-control row add rows).
-        let rows: i32 = i32::from(combiner.is_some()) * 7
-            + i32::from(combiner.is_none() && latency.is_some()) * 3
-            + i32::from(session.is_some()) * 2;
-        window.set_default_size(320, 330 + rows * 34);
+        // The management grid sizes itself: every row it attaches is
+        // natural-height, and the combiner section hides its
+        // combiner-only rows when disabled (the old `330 + rows*34`
+        // estimate stranded a blank strip at the bottom on every
+        // launch with devices connected).
         window.set_child(Some(&build_grid(
             model,
+            show_microphone,
             combiner,
             latency,
             volume,
@@ -618,10 +654,12 @@ pub(super) fn build_setup_page(
         box_.append(&label);
     }
 
-    // Discovery / setup / diagnostics buttons.
-    let action_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    action_row.set_hexpand(true);
-    let add_button = |label: &str, action: Option<Arc<dyn Fn() + Send + Sync>>| {
+    // Discovery / setup / diagnostics buttons — TWO rows (the v2
+    // layout): the discovery controls on row 1 (Retry Discovery
+    // pushed to the row's right end), Open setup / Diagnostics on
+    // row 2 at the two edges. Two narrow rows instead of one
+    // stretched one keeps the window's natural width compact.
+    let make_button = |label: &str, action: Option<Arc<dyn Fn() + Send + Sync>>| {
         let button = gtk::Button::with_label(label);
         button.set_sensitive(!model.setup.busy);
         if let Some(action) = action {
@@ -632,23 +670,43 @@ pub(super) fn build_setup_page(
                 .borrow_mut()
                 .push((label.to_owned(), button.clone()))
         });
-        action_row.append(&button);
+        button
     };
-    add_button(
+    let discovery_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    discovery_row.set_hexpand(true);
+    discovery_row.append(&make_button(
         "Start Discovery",
         actions.map(|a| Arc::clone(&a.start_discovery)),
-    );
-    add_button(
+    ));
+    discovery_row.append(&make_button(
         "Stop Discovery",
         actions.map(|a| Arc::clone(&a.stop_discovery)),
-    );
-    add_button(
+    ));
+    let retry = make_button(
         "Retry Discovery",
         actions.map(|a| Arc::clone(&a.retry_discovery)),
     );
-    add_button("Open setup", actions.map(|a| Arc::clone(&a.open_setup)));
-    add_button("Diagnostics", actions.map(|a| Arc::clone(&a.diagnostics)));
-    box_.append(&action_row);
+    {
+        let spacer = gtk::Label::new(None);
+        spacer.set_hexpand(true);
+        discovery_row.append(&spacer);
+    }
+    discovery_row.append(&retry);
+    box_.append(&discovery_row);
+    let tools_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    tools_row.set_hexpand(true);
+    tools_row.append(&make_button(
+        "Open setup",
+        actions.map(|a| Arc::clone(&a.open_setup)),
+    ));
+    let diagnostics = make_button("Diagnostics", actions.map(|a| Arc::clone(&a.diagnostics)));
+    {
+        let spacer = gtk::Label::new(None);
+        spacer.set_hexpand(true);
+        tools_row.append(&spacer);
+    }
+    tools_row.append(&diagnostics);
+    box_.append(&tools_row);
 
     if model.setup.configured {
         let back = gtk::Button::with_label("Back to management");
@@ -811,8 +869,10 @@ fn empty_management_section(model: &OriginalWindowModel, setup: Option<&SetupAct
 /// (volume and latency in ONE window). The process-control row (Kill
 /// All Processes / Restart) closes the window when its actions are
 /// provided.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_grid(
     model: &OriginalWindowModel,
+    show_microphone: bool,
     combiner: Option<&CombinerActions>,
     latency: Option<&(LatencyBlock, LatencyActions)>,
     volume: Option<&VolumeActions>,
@@ -926,8 +986,20 @@ pub(super) fn build_grid(
     row += 1;
 
     // Row 3: the FIXED left/right device widgets (column 0/1).
-    let left = device_grid(&model.left, VolumeSide::Left, volume, volume_throttle_ms);
-    let right = device_grid(&model.right, VolumeSide::Right, volume, volume_throttle_ms);
+    let left = device_grid(
+        &model.left,
+        VolumeSide::Left,
+        volume,
+        volume_throttle_ms,
+        show_microphone,
+    );
+    let right = device_grid(
+        &model.right,
+        VolumeSide::Right,
+        volume,
+        volume_throttle_ms,
+        show_microphone,
+    );
     left.set_hexpand(true);
     right.set_hexpand(true);
     layout.attach(&left, 0, row, 1, 1);
@@ -993,6 +1065,38 @@ pub(super) fn build_grid(
         if let Some((block, actions)) = latency {
             layout.attach(&latency_widget(block, actions), 0, row, 2, 1);
         }
+    }
+    // The device-present management window keeps the setup tools
+    // reachable at ALL times (v2): the user can retry discovery,
+    // reopen setup or pull a diagnostics report mid-session —
+    // including while streaming, which is exactly when a problem
+    // report is worth attaching. The row sits above the process
+    // controls; Kill All Processes / Restart / Quit stay untouched
+    // below it.
+    if let Some(actions) = setup {
+        let tools_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        tools_row.set_hexpand(true);
+        let retry = gtk::Button::with_label("Retry Discovery");
+        {
+            let action = Arc::clone(&actions.retry_discovery);
+            retry.connect_clicked(move |_| action());
+        }
+        let open_setup = gtk::Button::with_label("Open Setup");
+        {
+            let action = Arc::clone(&actions.open_setup);
+            open_setup.connect_clicked(move |_| action());
+        }
+        let diagnostics = gtk::Button::with_label("Diagnostics");
+        {
+            let action = Arc::clone(&actions.diagnostics);
+            diagnostics.connect_clicked(move |_| action());
+        }
+        for button in [&retry, &open_setup, &diagnostics] {
+            button.set_hexpand(true);
+            tools_row.append(button);
+        }
+        layout.attach(&tools_row, 0, row, 2, 1);
+        row += 1;
     }
     // The process-control row: the power switch the desktop user
     // otherwise reaches for with a terminal. Kill All stops the
@@ -1128,6 +1232,7 @@ pub(super) fn device_grid(
     side: VolumeSide,
     volume: Option<&VolumeActions>,
     volume_throttle_ms: u64,
+    show_microphone: bool,
 ) -> gtk::Grid {
     let grid = gtk::Grid::new();
     grid.set_column_spacing(4);
@@ -1171,6 +1276,21 @@ pub(super) fn device_grid(
     rssi.set_hexpand(true);
     grid.attach(&rssi, 1, row, 1, 1);
     row += 1;
+
+    // "Id:" + whatever identity the device has provided (v2): the
+    // MAC BlueZ reports plus the ASHA HiSync id once the GATT
+    // ReadOnlyProperties read verified it — the identity a support
+    // report or a pairing problem is about.
+    if !model.identity.is_empty() {
+        let id_label = right_aligned("Id:");
+        grid.attach(&id_label, 0, row, 1, 1);
+        let identity = gtk::Label::new(Some(&model.identity));
+        identity.set_hexpand(true);
+        identity.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        grid.attach(&identity, 1, row, 1, 1);
+        row += 1;
+        DEVICE_ID_LABELS.with(|labels| labels.borrow_mut().push((side, identity.clone())));
+    }
 
     // "Volume:" + the HORIZONTAL stream-volume scale (-128..0,
     // integer-rounded, value drawn — the C++ `m_volume`). The model
@@ -1218,12 +1338,21 @@ pub(super) fn device_grid(
 
     // "Microphone:" + the HORIZONTAL microphone-volume scale
     // (0..255 — the C++ `m_microphone`), wired the same way.
+    // v2 visibility: shown ONLY when the device supports an external
+    // microphone volume (the external-volume characteristic was
+    // present at readiness) AND the config kill-switch
+    // (GTK.SHOW_MICROPHONE) allows it — `mic_supported` from the
+    // device's GATT surface, never a guess. An unsupported aid hides
+    // the row entirely instead of showing a dead slider.
+    let mic_visible = model.mic_supported && show_microphone;
     let mic_label = right_aligned("Microphone:");
+    mic_label.set_visible(mic_visible);
     grid.attach(&mic_label, 0, row, 1, 1);
     let mic_scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 255.0, 1.0);
     mic_scale.set_round_digits(0);
     mic_scale.set_draw_value(true);
     mic_scale.set_value_pos(gtk::PositionType::Right);
+    mic_scale.set_visible(mic_visible);
     if let Some(v) = model.mic_volume {
         mic_scale.set_value(v as f64);
     }

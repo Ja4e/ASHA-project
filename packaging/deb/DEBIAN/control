@@ -1,0 +1,11 @@
+Package: asha-manager
+Version: 0.0.1
+Section: sound
+Priority: optional
+Architecture: amd64
+Depends: libgtk-4-1, libasound2t64 | libasound2, bluez
+Recommends: pipewire
+Maintainer: Ja4e <ja4e@example.invalid>
+Description: Manage ASHA Bluetooth hearing aids
+ Pair, connect and stream audio to hearing aids implementing the ASHA
+ GATT profile. GTK4 interface, PipeWire sink, event-driven telemetry.

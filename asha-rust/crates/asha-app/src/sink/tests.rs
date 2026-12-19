@@ -937,6 +937,30 @@ fn sink_line_level_maps_the_sink_own_tags() {
     assert_eq!(sink_line_level(""), INFO);
 }
 
+#[test]
+fn the_mirror_strips_the_sinks_own_tags_and_blank_lines() {
+    use crate::logging::INFO;
+    // The cleanup contract (logging-only): the sink's lines reach the
+    // manager's log ONCE-tagged — the old mirror printed
+    // `[INFO] [SINK-OUTPUT] [INFO] [BT-STARTUP] …`. The strip is
+    // observable only through the formatter's helpers (the global
+    // logger is process-wide); these pin the two pure pieces.
+    assert!(is_ring_stats_line(
+        "Ring Occupancy: 3 High: 5 Ring Dropped: 5 Total: 9 Rssi: 0, 0"
+    ));
+    assert!(!is_ring_stats_line(
+        "[BT-STARTUP] D-Bus connection established"
+    ));
+    assert!(!is_ring_stats_line(""));
+    // The ring heartbeat still parses to INFO by the sink's own tags
+    // (no tag on the line) — the FORWARDER routes it to DEBUG; the
+    // level mapping itself is unchanged (the parser's contract).
+    assert_eq!(
+        sink_line_level("Ring Occupancy: 3 High: 5 Ring Dropped: 5 Total: 9"),
+        INFO
+    );
+}
+
 // ---- the Kill/Restart serialization (the review round of 2026-12) --
 
 fn noop_events() -> SpawnEvents {

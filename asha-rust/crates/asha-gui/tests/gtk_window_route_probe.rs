@@ -59,6 +59,9 @@ type ModelCell = Arc<Mutex<OriginalWindowModel>>;
 fn host_with(cell: &ModelCell) -> OriginalHost {
     let cell = Arc::clone(cell);
     OriginalHost::new(OriginalHostConfig {
+        icon_name: "asha-manager".to_owned(),
+        window_min_width: 360,
+        show_microphone: true,
         title: "ASHA Manager".to_owned(),
         model_feed: Arc::new(move || cell.lock().unwrap().clone()),
         latency: None,

@@ -429,15 +429,15 @@ impl Application {
                 }),
             ));
             self.logger
-                .info("[WIRING] bond recovery: ENABLED (opt-in) — fail-closed evidence required");
+                .debug("[WIRING] bond recovery: ENABLED (opt-in) — fail-closed evidence required");
             *self.bond_recovery.lock_recover() = Some(policy);
         } else {
-            self.logger.info(
+            self.logger.debug(
                 "[WIRING] bond recovery: disabled (the default) — bonds are never removed automatically",
             );
         }
         self.logger
-            .info("[WIRING] Secondary reconnect: RUST engine (asha-bluetooth, native)");
+            .debug("[WIRING] Secondary reconnect: RUST engine (asha-bluetooth, native)");
         *self.secondary_reconnect.lock_recover() = Some(engine);
     }
 
@@ -580,6 +580,6 @@ impl Application {
                 Logger::new("REMOVAL"),
             ));
         self.logger
-            .info("[WIRING] Removal policy: RUST engine (asha-app, native)");
+            .debug("[WIRING] Removal policy: RUST engine (asha-app, native)");
     }
 }

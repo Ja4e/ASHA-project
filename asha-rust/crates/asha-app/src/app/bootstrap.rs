@@ -312,9 +312,10 @@ impl Application {
             &config.resolver,
         ))));
         if combiner_enabled {
-            logger
-                .info("[WIRING] Audio combiner: RUST lifecycle state machine (asha-audio, native)");
-            logger.info("[WIRING] Packet-loss policy: RUST engine (asha-audio, native)");
+            logger.debug(
+                "[WIRING] Audio combiner: RUST lifecycle state machine (asha-audio, native)",
+            );
+            logger.debug("[WIRING] Packet-loss policy: RUST engine (asha-audio, native)");
         }
 
         // The sink process manager.

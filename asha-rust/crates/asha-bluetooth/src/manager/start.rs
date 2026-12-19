@@ -11,7 +11,7 @@ impl BluetoothManager {
     /// (the manager stays up, matching the Python manager's
     /// Resilience); a total connection failure is an error.
     pub fn start(settings: ManagerSettings) -> zbus::Result<Arc<Self>> {
-        tracing::info!("[BT-STARTUP] Initializing Bluetooth manager");
+        tracing::debug!("[BT-STARTUP] Initializing Bluetooth manager");
         let (tx, rx) = std::sync::mpsc::channel::<ManagerMsg>();
 
         // One connection, owned by one runtime kept alive by the
@@ -150,7 +150,7 @@ impl BluetoothManager {
                 settings: settings.dbus.clone(),
             }) {
                 Ok(reg) => {
-                    tracing::info!("[DBUS-AGENT] Agent registration successful");
+                    tracing::debug!("[DBUS-AGENT] Agent registration successful");
                     agent = Some(reg)
                 }
                 Err(e) => tracing::warn!(
@@ -340,7 +340,7 @@ impl BluetoothManager {
                  ObjectManager"
             );
         } else {
-            tracing::info!("[BT-STARTUP] BlueZ service available (ObjectManager enumerated)");
+            tracing::debug!("[BT-STARTUP] BlueZ service available (ObjectManager enumerated)");
         }
 
         // The Python `enable_bluetooth` preflight: BEFORE discovery

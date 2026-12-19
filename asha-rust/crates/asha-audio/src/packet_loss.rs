@@ -54,10 +54,18 @@ pub struct Stats {
     pub silence: u64,
     pub ring_tot: Option<u64>,
     pub adapt_tot: Option<u64>,
+    /// The sink line's optional `Rssi: <l>, <r>` tail: the per-ear
+    /// RSSI the DEVICES reported this second while streaming (an
+    /// EVENT observation, not a poll). None = the tail was absent;
+    /// Some(0) = the sink printed its "no side reported" pair — both
+    /// consumers must treat 0 as "not observed", never a real dB.
+    pub rssi_l: Option<i16>,
+    pub rssi_r: Option<i16>,
 }
 
 impl Stats {
-    /// A sample from per-second deltas (no cumulative totals).
+    /// A sample from per-second deltas (no cumulative totals, no
+    /// RSSI tail).
     pub fn deltas(ring_drop: u64, adapt_drop: u64, silence: u64) -> Self {
         Stats {
             ring_drop,

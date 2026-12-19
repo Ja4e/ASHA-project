@@ -79,6 +79,11 @@ pub struct ObservationHub {
     observations: AddressObservations,
     evidence: Mutex<EvidenceBuffer>,
     observer: Mutex<Option<Arc<MgmtObserver>>>,
+    /// Set when the mgmt observer failed to start (a missing
+    /// CAP_NET_ADMIN on a plain session): the failure is cached so
+    /// `start_mgmt_observer`'s OTHER call site stays silent (this
+    /// line used to print twice in a row at INFO).
+    observer_failed: std::sync::atomic::AtomicBool,
     /// The app's reconnect-generation clock: bumped whenever the
     /// reconnect engine mints a new worker generation. mgmt evidence
     /// is stamped with it so stale kernel events can never drive a
@@ -101,6 +106,7 @@ impl ObservationHub {
             observations: AddressObservations::new(),
             evidence: Mutex::new(EvidenceBuffer::new()),
             observer: Mutex::new(None),
+            observer_failed: std::sync::atomic::AtomicBool::new(false),
             app_generation: AtomicU64::new(1),
             timeline: RecoveryTimeline::new(),
             conn_params: Mutex::new(std::collections::HashMap::new()),
@@ -112,6 +118,12 @@ impl ObservationHub {
     /// CAP_NET_ADMIN degrades gracefully: one log line, no observer,
     /// the app continues.
     pub fn start_mgmt_observer(&self) -> bool {
+        if self
+            .observer_failed
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return false; // already tried and failed — stay silent
+        }
         let mut guard = self.observer.lock().unwrap_or_else(|e| e.into_inner());
         if guard.is_some() {
             return true; // exactly once
@@ -130,8 +142,13 @@ impl ObservationHub {
             Err(e) => {
                 // Expected on a plain user session: EPERM without
                 // CAP_NET_ADMIN. NOT an error state — the app simply
-                // runs without kernel-evidence classification.
-                tracing::info!(
+                // runs without kernel-evidence classification. The
+                // attempt is cached so the other call site stays
+                // silent, and the line drops to DEBUG (it fired
+                // twice at INFO on every plain-session start).
+                self.observer_failed
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                tracing::debug!(
                     "[OBS] mgmt observer unavailable ({e}); continuing without it \
                      (BlueZ D-Bus paths are unaffected)"
                 );

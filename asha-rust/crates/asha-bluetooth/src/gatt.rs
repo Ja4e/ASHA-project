@@ -493,7 +493,7 @@ impl GattClient {
             if let Some(d) = deadline {
                 if std::time::Instant::now() >= d {
                     tracing::warn!(
-                        "side {mac}: ServicesResolved never turned true within {timeout_s:.0} s;                      the GATT layer is not ready"
+                        "side {mac}: ServicesResolved never turned true within {timeout_s:.0} s; the GATT layer is not ready"
                     );
                     self.resolver.forget_device_path(mac);
                     return Ok(ServicesResolution::Unresolved);

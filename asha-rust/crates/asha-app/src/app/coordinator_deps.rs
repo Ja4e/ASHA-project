@@ -401,7 +401,7 @@ impl CoordinatorDeps for AppDeps {
                         output_volume.set_targets(vec![comb_surface]);
                         let status = output_volume.apply(output_volume.status().percent);
                         logger.info(&format!(
-                            "[OUTPUT-VOLUME] re-applied after routing start: {}% via {:?}",
+                            "re-applied after routing start: {}% via {:?}",
                             status.percent, status.mechanism
                         ));
                         // The system volume authority's targets follow the

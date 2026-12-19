@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=ASHA Manager
+GenericName=Hearing aid streamer
+Comment=Manage ASHA Bluetooth hearing aids over LE Audio
+Exec=asha-manager
+Icon=asha-manager
+Terminal=false
+Categories=Utility;Accessibility;AudioVideo;Audio;
+Keywords=hearing;asha;bluetooth;aid;audio;
+StartupWMClass=asha-manager

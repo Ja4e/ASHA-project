@@ -434,7 +434,7 @@ pub(super) fn handle_cmd(cmd: Cmd, ctx: &LoopCtx, main_loop: &pw::main_loop::Mai
                 Ok(())
             } else {
                 Err(PwCallError::Other(format!(
-                    "no routed branch for source {source} (the side is not currently                      shared; the selection applies at the next routing start)"
+                    "no routed branch for source {source} (the side is not currently shared; the selection applies at the next routing start)"
                 )))
             });
         }

@@ -226,7 +226,7 @@ impl Application {
                 Some(w) => {
                     *self.signal_watcher.lock_recover() = Some(w);
                     self.logger.info(
-                        "[WIRING] Signal watcher: signalfd (SIGINT/SIGTERM/SIGHUP -> shutdown                          event, immediate)",
+                        "[WIRING] Signal watcher: signalfd (SIGINT/SIGTERM/SIGHUP -> shutdown event, immediate)",
                     );
                 }
                 None => self.install_legacy_termination_handlers(),
@@ -242,7 +242,7 @@ impl Application {
     /// Observes the flag at its tick.
     pub(super) fn install_legacy_termination_handlers(&self) {
         self.logger.warn(
-            "[WIRING] Signal watcher unavailable: legacy libc::signal handlers              (tick-latency response)",
+            "[WIRING] Signal watcher unavailable: legacy libc::signal handlers (tick-latency response)",
         );
         // SAFETY: handle_sig is async-signal-safe (a single SeqCst
         // store to a static AtomicBool); the three libc::signal

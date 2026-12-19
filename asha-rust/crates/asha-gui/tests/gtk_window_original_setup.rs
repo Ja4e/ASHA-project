@@ -142,6 +142,9 @@ fn setup_page_explains_candidates_roles_confirms_and_transitions_to_management()
         Arc::new(move || model.lock().unwrap().clone())
     };
     let host = OriginalHost::new(OriginalHostConfig {
+        icon_name: "asha-manager".to_owned(),
+        window_min_width: 360,
+        show_microphone: true,
         title: "ASHA Manager Setup".to_owned(),
         model_feed,
         combiner: None,

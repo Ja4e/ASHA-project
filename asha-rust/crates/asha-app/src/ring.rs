@@ -22,7 +22,7 @@ use asha_config::{ConfigResolver, TypeHint};
 use regex::Regex;
 
 /// The registry default of `REGEX.RING_PATTERN`.
-pub const DEFAULT_RING_PATTERN: &str = r"Ring Occupancy:\s*(\d+)\s+High:\s*(\d+)\s+Ring Dropped:\s*(\d+)\s+Total:\s*(\d+)\s+Adapter Dropped:\s*(\d+)\s+Total:\s*(\d+)\s+Silence:\s*(\d+)\s+Total:\s*(\d+)(?:\s+Rssi:\s*(\d+),\s*(\d+))?";
+pub const DEFAULT_RING_PATTERN: &str = r"Ring Occupancy:\s*(\d+)\s+High:\s*(\d+)\s+Ring Dropped:\s*(\d+)\s+Total:\s*(\d+)\s+Adapter Dropped:\s*(\d+)\s+Total:\s*(\d+)\s+Silence:\s*(\d+)\s+Total:\s*(\d+)(?:\s+Gate:\s*(HELD|OPEN)\s+Gate Dropped:\s*(\d+)\s+Total:\s*(\d+))?(?:\s+Rssi:\s*(-?\d+),\s*(-?\d+))?";
 
 /// Minimum capture groups the engine needs (through `silence_tot`).
 const REQUIRED_GROUPS: usize = 8;
@@ -62,15 +62,24 @@ fn default_regex() -> Regex {
 }
 
 /// Parse one sink line; `None` when it is not a ring line.
+///
+/// The optional `Rssi: <l>, <r>` tail (capture groups 9/10) is the
+/// EVENT-DRIVEN streaming-RSSI channel: the sink reports what the
+/// devices actually told it while streaming. The tail is optional and
+/// SIGNED (a dB value is negative); absent or unparsable means "no
+/// observation this second" — never a fabricated number.
 pub fn parse_ring_line(re: &Regex, line: &str) -> Option<Stats> {
     let caps = re.captures(line)?;
     let n = |i: usize| -> Option<u64> { caps.get(i)?.as_str().parse().ok() };
+    let rssi = |i: usize| -> Option<i16> { caps.get(i)?.as_str().trim().parse().ok() };
     Some(Stats {
         ring_drop: n(3)?,
         ring_tot: Some(n(4)?),
         adapt_drop: n(5)?,
         adapt_tot: Some(n(6)?),
         silence: n(7)?,
+        rssi_l: rssi(12),
+        rssi_r: rssi(13),
     })
 }
 
@@ -105,6 +114,29 @@ mod tests {
         let line = "Ring Occupancy: 1 High: 2 Ring Dropped: 3 Total: 4 Adapter Dropped: 5 Total: 6 Silence: 7 Total: 8 Gate: OPEN Gate Dropped: 0 Total: 0 Rssi: -60, -58";
         let s = parse_ring_line(&re, line).expect("ring line");
         assert_eq!((s.ring_drop, s.adapt_drop, s.silence), (3, 5, 7));
+    }
+
+    #[test]
+    fn the_rssi_tail_is_captured_when_present() {
+        // The event-driven streaming-RSSI channel: a line with a real
+        // tail carries both ears' observations; 0 means "not
+        // observed" (the sink prints `0, 0` when no side reported).
+        let re = default_regex();
+        let s = parse_ring_line(
+            &re,
+            "Ring Occupancy: 1 High: 2 Ring Dropped: 3 Total: 4 Adapter Dropped: 5 Total: 6 Silence: 7 Total: 8 Gate: OPEN Gate Dropped: 0 Total: 0 Rssi: -60, -58",
+        )
+        .expect("ring line");
+        assert_eq!(s.rssi_l, Some(-60));
+        assert_eq!(s.rssi_r, Some(-58));
+        // And a line WITHOUT the tail reports nothing (None both).
+        let s = parse_ring_line(
+            &re,
+            "Ring Occupancy: 1 High: 2 Ring Dropped: 3 Total: 4 Adapter Dropped: 5 Total: 6 Silence: 7 Total: 8",
+        )
+        .expect("ring line");
+        assert_eq!(s.rssi_l, None);
+        assert_eq!(s.rssi_r, None);
     }
 
     #[test]

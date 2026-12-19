@@ -111,6 +111,8 @@ fn original_window_maps_closes_and_reopens_on_a_real_display() {
             sink_name: format!("asha_test_{n:x}"),
             hisync: Some(0xabcd),
             left: OriginalDeviceModel {
+                mic_supported: false,
+                identity: String::new(),
                 alias: format!("LeftAid{n}"),
                 battery: Some(88),
                 rssi: Some(-61),
@@ -120,6 +122,8 @@ fn original_window_maps_closes_and_reopens_on_a_real_display() {
                 last_error: None,
             },
             right: OriginalDeviceModel {
+                mic_supported: false,
+                identity: String::new(),
                 alias: String::new(),
                 ..OriginalDeviceModel::default()
             },
@@ -127,6 +131,9 @@ fn original_window_maps_closes_and_reopens_on_a_real_display() {
         }
     };
     let host = OriginalHost::new(OriginalHostConfig {
+        icon_name: "asha-manager".to_owned(),
+        window_min_width: 360,
+        show_microphone: true,
         title: "ASHA Devices".to_owned(),
         model_feed: Arc::new(feed),
         // No latency block: the default window is the C++ volume

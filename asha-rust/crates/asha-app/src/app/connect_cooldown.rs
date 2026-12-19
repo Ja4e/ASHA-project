@@ -122,7 +122,7 @@ impl ConnectCooldown {
             state.until =
                 Some(Instant::now() + Duration::from_secs_f64(self.settings.cooldown_s.max(0.0)));
             self.logger.info(&format!(
-                "[CONNECT-COOLDOWN] {mac} cooling down for {:.1}s after {} consecutive connect failure(s)",
+                "{mac} cooling down for {:.1}s after {} consecutive connect failure(s)",
                 self.settings.cooldown_s, state.consecutive_failures
             ));
         }

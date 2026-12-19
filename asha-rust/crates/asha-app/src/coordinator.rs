@@ -369,7 +369,7 @@ impl Coordinator {
         );
         drop(devices);
         self.logger.info(&format!(
-            "[COORD] adopted verified hearing aid {name} ({mac}) as {kind:?} by its GATT-verified \
+            "adopted verified hearing aid {name} ({mac}) as {kind:?} by its GATT-verified \
              identity (transport address rotation)"
         ));
         Some(kind)
@@ -507,7 +507,7 @@ impl Coordinator {
             );
             if state_changed {
                 self.logger.info(&format!(
-                    "[COORD] adapter {} (generation {}): recovery suspended; sessions cleaned up",
+                    "adapter {} (generation {}): recovery suspended; sessions cleaned up",
                     state, generation
                 ));
             }
@@ -524,7 +524,7 @@ impl Coordinator {
             );
             if state_changed || !was_ready {
                 self.logger.info(&format!(
-                    "[COORD] adapter READY (generation {}): pending recovery resumed",
+                    "adapter READY (generation {}): pending recovery resumed",
                     generation
                 ));
             }

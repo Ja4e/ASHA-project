@@ -55,6 +55,9 @@ fn model_cell(model: OriginalWindowModel) -> ModelCell {
 fn host_with(cell: &ModelCell) -> OriginalHost {
     let cell = Arc::clone(cell);
     OriginalHost::new(OriginalHostConfig {
+        icon_name: "asha-manager".to_owned(),
+        window_min_width: 360,
+        show_microphone: true,
         title: "ASHA Manager".to_owned(),
         model_feed: Arc::new(move || cell.lock().unwrap().clone()),
         latency: None,
@@ -77,6 +80,8 @@ fn connected_model() -> OriginalWindowModel {
         hisync: Some(0x1234),
         reconnect_rssi: Some(-70),
         left: OriginalDeviceModel {
+            mic_supported: false,
+            identity: String::new(),
             alias: "Left Aid".to_owned(),
             battery: Some(87),
             rssi: Some(-58),
@@ -93,6 +98,8 @@ fn connected_model() -> OriginalWindowModel {
 
 fn expected_left_state() -> DeviceWidgetState {
     DeviceWidgetState {
+        mic_visible: false,
+        identity: String::new(),
         name: "Left Aid".to_owned(),
         battery: "87%".to_owned(),
         rssi: "-58 dB".to_owned(),
@@ -148,6 +155,8 @@ fn widgets_show_the_fed_model_through_the_whole_device_lifecycle() {
     assert_eq!(
         snapshot.right,
         DeviceWidgetState {
+            mic_visible: false,
+            identity: String::new(),
             name: String::new(),
             battery: "—".to_owned(),
             rssi: "—".to_owned(),

@@ -72,6 +72,9 @@ fn topology_and_channel_status_display_in_place_without_rebuilds() {
     let lat_for_apply = Arc::clone(&latencies);
 
     let host = OriginalHost::new(OriginalHostConfig {
+        icon_name: "asha-manager".to_owned(),
+        window_min_width: 360,
+        show_microphone: true,
         title: "ASHA Manager".to_owned(),
         model_feed: Arc::new(OriginalWindowModel::default),
         combiner: Some(CombinerActions {

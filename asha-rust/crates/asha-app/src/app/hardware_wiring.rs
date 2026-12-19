@@ -464,7 +464,7 @@ impl Application {
                             }
                             self.forget_output_capability(&sink);
                             self.logger.info(&format!(
-                                "[OUTPUT-VOLUME] transport sink {sink} departed (device {mac} \
+                                "transport sink {sink} departed (device {mac} \
                                  gone): capability, strategy state, dispatch mapping and write \
                                  lane dropped"
                             ));
@@ -508,7 +508,7 @@ impl Application {
                             // claims this device — an explicit failure,
                             // never an arbitrary pick.
                             self.logger.warn(&format!(
-                                "[OUTPUT-VOLUME] {mac} resolves to {} PipeWire playback nodes \
+                                "{mac} resolves to {} PipeWire playback nodes \
                                  ({}) — ambiguous; the output stays unverifiable and the \
                                  software strategy serves it",
                                 names.len(),
@@ -523,9 +523,8 @@ impl Application {
                             transport_sink_name(mac)
                         }
                         Err(e) => {
-                            self.logger.debug(&format!(
-                                "[OUTPUT-VOLUME] {mac} PipeWire identity resolution failed: {e}"
-                            ));
+                            self.logger
+                                .debug(&format!("{mac} PipeWire identity resolution failed: {e}"));
                             transport_sink_name(mac)
                         }
                     };
@@ -590,12 +589,12 @@ impl Application {
                                 // backend problem: WARN.
                                 if matches!(e, asha_audio::pw::PwCallError::NodeGone { .. }) {
                                     self.logger.debug(&format!(
-                                        "[OUTPUT-VOLUME] route probe raced the node removal \
+                                        "route probe raced the node removal \
                                          ({node}): {e}"
                                     ));
                                 } else {
                                     self.logger.warn(&format!(
-                                        "[OUTPUT-VOLUME] route probe FAILED for node {node}: \
+                                        "route probe FAILED for node {node}: \
                                          {e} — the output stays unverifiable and the software \
                                          strategy serves it"
                                     ));
@@ -661,7 +660,7 @@ impl Application {
                         .connection_generation(mac);
                     self.output_volume.note_output_generation(&sink, generation);
                     self.logger.info(&format!(
-                        "[OUTPUT-VOLUME] transport {mac} ({}): category {:?}, direction {:?}, \
+                        "transport {mac} ({}): category {:?}, direction {:?}, \
                          volume property {}, control {} — the software strategy serves it",
                         info.path,
                         info.category,
@@ -682,7 +681,7 @@ impl Application {
                 // transient D-Bus hiccup never clears state); the
                 // next lifecycle event retries.
                 self.logger
-                    .debug(&format!("[OUTPUT-VOLUME] transport discovery failed: {e}"));
+                    .debug(&format!("transport discovery failed: {e}"));
             }
         }
     }

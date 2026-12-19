@@ -430,7 +430,8 @@ pub(super) fn collect_asha(resolver: &Result<ConfigResolver, String>) -> Section
         match &detail {
             Ok(lines) if lines.is_empty() => DiagValue::unavailable(
                 "the live sink reports no connected devices".to_string(),
-                "connect a hearing aid; the L/R identity is the sink's                  STATUS DETAIL view".to_string(),
+                "connect a hearing aid; the L/R identity is the sink's STATUS DETAIL view"
+                    .to_string(),
             ),
             Ok(lines) => DiagValue::ok_str(lines.join("; ")),
             Err(reason) => DiagValue::unavailable(
@@ -464,7 +465,7 @@ pub(super) fn collect_asha(resolver: &Result<ConfigResolver, String>) -> Section
             }
             Err(reason) => DiagValue::unavailable(
                 reason.clone(),
-                "the L2CAP CoC state lives in the sink's BlueZ session;                  read it through the sink's control socket".to_string(),
+                "the L2CAP CoC state lives in the sink's BlueZ session; read it through the sink's control socket".to_string(),
             ),
         },
     );
@@ -491,7 +492,7 @@ pub(super) fn collect_asha(resolver: &Result<ConfigResolver, String>) -> Section
             }
             Err(reason) => DiagValue::unavailable(
                 reason.clone(),
-                "the ACP START/STOP state is per-device streaming state inside the sink;                  read it through the sink's control socket".to_string(),
+                "the ACP START/STOP state is per-device streaming state inside the sink; read it through the sink's control socket".to_string(),
             ),
         },
     );
@@ -546,7 +547,7 @@ pub(super) fn collect_asha(resolver: &Result<ConfigResolver, String>) -> Section
                     if rej.is_empty() {
                         DiagValue::unavailable(
                             "no recovery history recorded and no attempts in flight".to_string(),
-                            "the timeline ring (asha_recovery_history.json) fills as [TIMELINE] events occur;                              the full history is the manager log's [TIMELINE] lines".to_string(),
+                            "the timeline ring (asha_recovery_history.json) fills as [TIMELINE] events occur; the full history is the manager log's [TIMELINE] lines".to_string(),
                         )
                     } else {
                         DiagValue::ok_str(rej.join(" | "))
@@ -558,7 +559,7 @@ pub(super) fn collect_asha(resolver: &Result<ConfigResolver, String>) -> Section
                 ),
                 (Err(reason), _) => DiagValue::unavailable(
                     reason.clone(),
-                    "the manager writes the bounded history (asha_recovery_history.json) after every                      [TIMELINE] event; is a manager running under this LOCK.DIR?".to_string(),
+                    "the manager writes the bounded history (asha_recovery_history.json) after every [TIMELINE] event; is a manager running under this LOCK.DIR?".to_string(),
                 ),
             }
         },

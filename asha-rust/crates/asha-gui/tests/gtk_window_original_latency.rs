@@ -111,6 +111,8 @@ fn original_window_with_latency_block_maps_and_reopens() {
             hisync: Some(0xabcd),
             reconnect_rssi: Some(-70),
             left: OriginalDeviceModel {
+                mic_supported: false,
+                identity: String::new(),
                 alias: format!("LeftAid{n}"),
                 battery: Some(88),
                 rssi: Some(-61),
@@ -135,6 +137,9 @@ fn original_window_with_latency_block_maps_and_reopens() {
         defaults: Arc::new(|| (40, 40)),
     };
     let host = OriginalHost::new(OriginalHostConfig {
+        icon_name: "asha-manager".to_owned(),
+        window_min_width: 360,
+        show_microphone: true,
         title: "ASHA Devices + latency".to_owned(),
         model_feed: Arc::new(feed),
         // GTK.SHOW_LATENCY_CONTROLS on: the Python design's latency

@@ -187,9 +187,9 @@ fn status_census_is_the_special_entry_accounting() {
 
 #[test]
 fn int_strict_and_profile_excluded_subset_the_options() {
-    // 58 = 56 + the two int keys (AUDIO.START_MIN_SIDES,
-    // GTK.ORIGINAL_VOLUME_THROTTLE_MS).
-    assert_eq!(REGISTRY.int_strict_keys.len(), 58);
+    // 59 = 56 + the three int keys (AUDIO.START_MIN_SIDES,
+    // GTK.ORIGINAL_VOLUME_THROTTLE_MS, GTK.WINDOW_MIN_WIDTH).
+    assert_eq!(REGISTRY.int_strict_keys.len(), 59);
     assert_eq!(REGISTRY.profile_excluded.len(), 6);
     let keys: HashSet<&str> = REGISTRY.options.iter().map(|o| o.key.as_str()).collect();
     for key in &REGISTRY.int_strict_keys {

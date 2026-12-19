@@ -68,13 +68,21 @@ fn apply(bus: &MockBus, adapter: &Arc<Mutex<AdapterState>>, line: &str) -> Vec<S
         }
         "add_asha" => {
             let (Some(mac), Some(alias)) = (parts.next(), parts.next()) else {
-                return vec!["error: usage: add_asha MAC ALIAS".to_owned()];
+                return vec!["error: usage: add_asha MAC ALIAS [mic]".to_owned()];
             };
             if bus.device_path_of(mac).is_some() {
                 return vec!["error: device exists".to_owned()];
             }
             let path = bus.add_device(mac, alias, true);
             bus.add_asha_characteristics(&path);
+            // The optional third argument attaches the BlueCaster
+            // EXTERNAL_VOLUME characteristic: a device that carries
+            // it reports microphone support (the GUI's mic-row
+            // signal) — `add_asha MAC ALIAS mic` vs the bare form
+            // exercises both branches.
+            if parts.next() == Some("mic") {
+                bus.add_characteristic(&path, asha_bluetooth::bluez::ASHA_EXTERNAL_VOLUME_UUID);
+            }
             bus.set_property(&path, "org.bluez.Device1", "Connected", ov(true));
             bus.set_property(&path, "org.bluez.Device1", "ServicesResolved", ov(true));
             vec!["ok".to_owned()]

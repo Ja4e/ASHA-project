@@ -1,0 +1,35 @@
+{
+  "id": "io.github.ja4e.asha-manager",
+  "runtime": "org.gnome.Platform",
+  "runtime-version": "47",
+  "sdk": "org.gnome.Sdk",
+  "command": "asha-manager",
+  "finish-args": [
+    "--share=network",
+    "--socket=wayland",
+    "--socket=fallback-x11",
+    "--socket=pulseaudio",
+    "--system-talk-name=org.bluez",
+    "--device=dri"
+  ],
+  "modules": [
+    {
+      "name": "asha-manager",
+      "buildsystem": "simple",
+      "build-commands": [
+        "cd asha-rust && cargo build --release --bins",
+        "install -D -m 0755 asha-rust/target/release/asha-manager /app/bin/asha-manager",
+        "install -D -m 0755 asha-rust/target/release/asha-sink-app /app/bin/asha-sink-app",
+        "for size in 16 22 24 32 36 42 48 64 72 96 128 192 256 384 512; do install -D -m 0644 assets/icons/hicolor/$size\"x\"$size/apps/asha-manager.png /app/share/icons/hicolor/$size\"x\"$size/apps/asha-manager.png || true; done",
+        "install -D -m 0644 assets/icons/hicolor/scalable/apps/asha-manager.svg /app/share/icons/hicolor/scalable/apps/asha-manager.svg",
+        "install -D -m 0644 packaging/meta/asha-manager.desktop /app/share/applications/io.github.ja4e.asha-manager.desktop",
+        "install -D -m 0644 packaging/meta/appdata.xml /app/share/metainfo/io.github.ja4e.asha-manager.appdata.xml"
+      ],
+      "sources": [
+        { "type": "dir", "path": "../../asha-rust", "dest": "asha-rust" },
+        { "type": "dir", "path": "../../assets", "dest": "assets" },
+        { "type": "dir", "path": "../meta", "dest": "packaging/meta" }
+      ]
+    }
+  ]
+}

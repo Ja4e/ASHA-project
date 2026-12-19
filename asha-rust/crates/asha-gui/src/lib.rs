@@ -19,6 +19,7 @@ pub mod settings;
 
 #[cfg(feature = "gtk")]
 pub mod host;
+pub mod icon;
 pub mod original;
 pub use original::{
     GtkDesign, OriginalDeviceModel, OriginalWindowModel, SetupCandidateModel, SetupModel, SetupRole,

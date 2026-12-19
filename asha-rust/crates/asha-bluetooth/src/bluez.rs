@@ -44,6 +44,11 @@ pub const ASHA_REQUIRED_UUIDS: [&str; 5] = [
     asha_sink::side::uuids::ASHA_LE_PSM_OUT,
 ];
 
+/// The BlueCaster external-volume characteristic (the microphone-volume
+/// control): OPTIONAL — a device that carries it reports microphone
+/// support (the GUI's mic-row signal), one without it hides the row.
+pub const ASHA_EXTERNAL_VOLUME_UUID: &str = asha_sink::side::uuids::EXTERNAL_VOLUME;
+
 /// One managed object's interfaces (interface name → property → value).
 #[derive(Debug, Clone, Default)]
 pub struct ManagedObject {

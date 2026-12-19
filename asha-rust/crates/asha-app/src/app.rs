@@ -150,26 +150,28 @@ pub static EXIT_CODES: std::sync::OnceLock<(i32, i32, i32, i32)> = std::sync::On
 
 /// The configured exit code for a successful run
 /// The startup wiring-parity table (extracted from `bootstrap`, T8):
-/// one logger line per subsystem of the Python manager's
-/// architecture, so a startup log always shows the complete parity
-/// map. Pure logging — no state, no ordering constraints; the exact
-/// same 13 lines in the exact same order as before the extraction.
+/// the complete subsystem map of the Python manager's architecture.
+/// Logging-only change (the INFO flood cleanup): normal startup now
+/// prints ONE concise INFO line — the operational identity a user
+/// scanning a log needs — and the full parity table moved to DEBUG,
+/// where it is preserved verbatim (same 13 lines, same order) for
+/// diagnostics. Pure logging — no state, no ordering constraints.
 fn log_wiring_table(logger: &Logger) {
-    logger.info("[WIRING] Configuration engine: RUST registry (asha-config; canonical/legacy keys, validation, profiles)");
-    logger.info(
+    logger.debug("[WIRING] Configuration engine: RUST registry (asha-config; canonical/legacy keys, validation, profiles)");
+    logger.debug(
         "[WIRING] Process lock: RUST lock manager (asha-app; PID lock file + dirty-flag release)",
     );
-    logger.info("[WIRING] Event bus: RUST channels + shared async loop (asha-app; serial manager-event worker)");
-    logger.info("[WIRING] Bluetooth scanner: RUST monitor (asha-bluetooth; Added-time name-match dispatch, both ObjectManager layouts)");
-    logger.info("[WIRING] Bluetooth discovery: RUST session machine (asha-bluetooth; owned StartDiscovery/StopDiscovery)");
-    logger.info("[WIRING] GATT client: RUST engine (asha-bluetooth; D-Bus backend, volume pokes on streaming)");
-    logger.info("[WIRING] Pair gate: RUST policy (asha-bluetooth; fail-open/fail-closed on unknown pairing state)");
-    logger.info("[WIRING] ASHA sink lifecycle: RUST state machine (asha-app sink; PTY spawn + reader + persist/restart)");
-    logger.info("[WIRING] ASHA sink process: RUST native asha-sink-app (asha-sink + asha-sink-app; G.722, threaded buffer)");
-    logger.info("[WIRING] Stream control: RUST ASHA-CONTROL engine (asha-app; streaming-transition volume sequence)");
-    logger.info("[WIRING] Connection health: RUST monitor (asha-app; MONITOR.* TTL/loss-confirmation poll over the D-Bus verify path, reports through the disconnect channel)");
-    logger.info("[WIRING] Latency persistence: RUST store (asha-app; lat1/lat2 restore)");
-    logger.info("[WIRING] Manual GATT (GTK): RUST request queue (asha-app + asha-gui; queued volume writes)");
+    logger.debug("[WIRING] Event bus: RUST channels + shared async loop (asha-app; serial manager-event worker)");
+    logger.debug("[WIRING] Bluetooth scanner: RUST monitor (asha-bluetooth; Added-time name-match dispatch, both ObjectManager layouts)");
+    logger.debug("[WIRING] Bluetooth discovery: RUST session machine (asha-bluetooth; owned StartDiscovery/StopDiscovery)");
+    logger.debug("[WIRING] GATT client: RUST engine (asha-bluetooth; D-Bus backend, volume pokes on streaming)");
+    logger.debug("[WIRING] Pair gate: RUST policy (asha-bluetooth; fail-open/fail-closed on unknown pairing state)");
+    logger.debug("[WIRING] ASHA sink lifecycle: RUST state machine (asha-app sink; PTY spawn + reader + persist/restart)");
+    logger.debug("[WIRING] ASHA sink process: RUST native asha-sink-app (asha-sink + asha-sink-app; G.722, threaded buffer)");
+    logger.debug("[WIRING] Stream control: RUST ASHA-CONTROL engine (asha-app; streaming-transition volume sequence)");
+    logger.debug("[WIRING] Connection health: RUST monitor (asha-app; MONITOR.* TTL/loss-confirmation poll over the D-Bus verify path, reports through the disconnect channel)");
+    logger.debug("[WIRING] Latency persistence: RUST store (asha-app; lat1/lat2 restore)");
+    logger.debug("[WIRING] Manual GATT (GTK): RUST request queue (asha-app + asha-gui; queued volume writes)");
 }
 
 /// (APP.EXIT_CODE_SUCCESS, default 0).

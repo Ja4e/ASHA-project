@@ -286,6 +286,36 @@ impl DeviceLifecycleRegistry {
         self.telemetry.entry(mac.to_owned()).or_default().mic_volume = Some(volume);
     }
 
+    /// Record whether `mac`'s GATT surface exposes the external-volume
+    /// characteristic (the microphone-volume control): decided at
+    /// DeviceReady from the device's ACTUAL characteristics — the
+    /// GUI's microphone row renders only when true.
+    pub fn set_mic_supported(&mut self, mac: &str, supported: bool) {
+        self.telemetry
+            .entry(mac.to_owned())
+            .or_default()
+            .mic_supported = supported;
+    }
+
+    /// Record a streaming-time RSSI observation for `mac` (the sink's
+    /// per-second stats line carries what the DEVICES reported — an
+    /// EVENT, not a poll). `rssi == 0` is the sink's "no side
+    /// reported" marker and is stored as None (never a real dB).
+    pub fn observe_stream_rssi(&mut self, mac: &str, rssi: i16) {
+        let telemetry = self.telemetry.entry(mac.to_owned()).or_default();
+        telemetry.rssi = (rssi != 0).then_some(rssi);
+    }
+
+    /// The resolved ASHA identities' per-ear MACs (the streaming-RSSI
+    /// router: the sink's stats tail is per-EAR, the telemetry table
+    /// is per-MAC).
+    pub fn macs_by_side(&self) -> Vec<(Side, String)> {
+        self.identities
+            .iter()
+            .map(|(mac, id)| (id.side, mac.clone()))
+            .collect()
+    }
+
     /// Per-side lookup: the first device of the pair `hi_sync_id` on
     /// `side`.
     pub fn device_on_side(&self, hi_sync_id: u64, side: Side) -> Option<&AshaIdentity> {
@@ -358,6 +388,7 @@ impl DeviceLifecycleRegistry {
                     battery: telemetry.and_then(|t| t.battery),
                     stream_volume: telemetry.and_then(|t| t.stream_volume),
                     mic_volume: telemetry.and_then(|t| t.mic_volume),
+                    mic_supported: telemetry.is_some_and(|t| t.mic_supported),
                     phase: entry.phase,
                     requested: entry.requested,
                     ack: entry.ack.clone(),
@@ -433,6 +464,10 @@ pub struct DeviceTelemetry {
     /// The external microphone volume (0..255) the application last
     /// confirmed for this device.
     pub mic_volume: Option<u8>,
+    /// Whether the device's GATT surface exposes the external-volume
+    /// characteristic (the microphone-volume control) — observed at
+    /// DeviceReady.
+    pub mic_supported: bool,
 }
 
 /// One device's observed state for readers (the GUI's device view).
@@ -450,6 +485,9 @@ pub struct DeviceSnapshot {
     pub stream_volume: Option<i8>,
     /// The microphone volume the application last confirmed (0..255).
     pub mic_volume: Option<u8>,
+    /// Whether the external-volume characteristic is present (the
+    /// microphone row's visibility).
+    pub mic_supported: bool,
     pub phase: LifecyclePhase,
     pub requested: Option<RequestedState>,
     pub ack: AckStatus,
@@ -547,6 +585,30 @@ mod telemetry_tests {
         assert!(reg.snapshot().is_empty());
         assert!(!reg.identity("AA:AA:AA:AA:AA:01").is_some());
         assert!(reg.ever_had_devices(), "the seen flag survives the removal");
+    }
+
+    #[test]
+    fn stream_rssi_observations_route_per_device_and_zero_means_unobserved() {
+        // The EVENT-driven streaming-RSSI path: the sink's stats tail
+        // is per-EAR; observe_stream_rssi stores the device's own
+        // observation, and the sink's `0` marker stores None (never
+        // a fabricated "0 dB").
+        let mut reg = DeviceLifecycleRegistry::default();
+        reg.on_manager_event(&added("AA:AA:AA:AA:AA:01", -58, None));
+        reg.on_manager_event(&ready("AA:AA:AA:AA:AA:01"));
+        reg.observe_stream_rssi("AA:AA:AA:AA:AA:01", -47);
+        let snap = reg.snapshot();
+        assert_eq!(
+            snap[0].rssi,
+            Some(-47),
+            "the streaming observation replaces the stale one"
+        );
+        reg.observe_stream_rssi("AA:AA:AA:AA:AA:01", 0);
+        assert_eq!(
+            reg.snapshot()[0].rssi,
+            None,
+            "the sink's 0 marker is 'not observed', never 0 dB"
+        );
     }
 
     #[test]

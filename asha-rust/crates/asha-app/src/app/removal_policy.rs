@@ -205,9 +205,8 @@ impl RemovalPolicy {
         {
             let removed = self.removed.lock_recover();
             if self.shutdown.load(Ordering::SeqCst) && policy != "ON_EXIT" {
-                self.logger.debug(&format!(
-                    "[REMOVAL] {policy} skipped for {mac}: shutdown barrier"
-                ));
+                self.logger
+                    .debug(&format!("{policy} skipped for {mac}: shutdown barrier"));
                 return false;
             }
             if removed.contains_key(&mac.to_ascii_lowercase()) {
@@ -218,7 +217,7 @@ impl RemovalPolicy {
             // A failed removal never prevents shutdown or the caller's
             // flow; the device stays paired and the failure is visible.
             self.logger.warn(&format!(
-                "[REMOVAL] {policy}: removing {mac} failed; device left paired"
+                "{policy}: removing {mac} failed; device left paired"
             ));
             return false;
         }
@@ -231,7 +230,7 @@ impl RemovalPolicy {
             },
         );
         self.logger.info(&format!(
-            "[REMOVAL] {policy}: device {mac} removed from BlueZ ({reason}); it will not be \
+            "{policy}: device {mac} removed from BlueZ ({reason}); it will not be \
              reconnected until the application restarts"
         ));
         true

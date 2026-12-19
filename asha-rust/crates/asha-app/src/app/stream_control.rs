@@ -620,9 +620,9 @@ impl StreamControlEngine {
             });
         match spawned {
             Ok(handle) => *engine.worker.lock_recover() = Some(handle),
-            Err(e) => engine.logger.error(&format!(
-                "[ASHA-CONTROL] could not spawn the stream-control worker: {e}"
-            )),
+            Err(e) => engine
+                .logger
+                .error(&format!("could not spawn the stream-control worker: {e}")),
         }
         engine
     }
@@ -642,7 +642,7 @@ impl StreamControlEngine {
             st.generation
         };
         self.logger.info(&format!(
-            "[ASHA-CONTROL] stream recovery requested ({source}, generation {generation})"
+            "stream recovery requested ({source}, generation {generation})"
         ));
         self.queue.lock_recover().push(Job::Recovery {
             generation,
@@ -657,9 +657,8 @@ impl StreamControlEngine {
         let streaming = new_state == "STREAMING";
         let paused = new_state == "PAUSED";
         if !streaming && !paused {
-            self.logger.debug(&format!(
-                "[ASHA-CONTROL] ignored unknown stream state {new_state:?}"
-            ));
+            self.logger
+                .debug(&format!("ignored unknown stream state {new_state:?}"));
             return;
         }
         let mut followups: Vec<Job> = Vec::new();
@@ -678,9 +677,8 @@ impl StreamControlEngine {
                 if st.deferred_stop.take().is_some() {
                     st.desired = None;
                     st.pause_started_at = None;
-                    self.logger.info(
-                        "[ASHA-CONTROL] short pause (< STOP_MIN_PAUSE_SECONDS): stop not sent",
-                    );
+                    self.logger
+                        .info("short pause (< STOP_MIN_PAUSE_SECONDS): stop not sent");
                     // Wake the minimum-pause hold (Task 7): the
                     // holder returns as soon as the lock releases.
                     self.hold_cv.notify_all();
@@ -695,24 +693,22 @@ impl StreamControlEngine {
                 // Duplicate Start on top of it. A real PAUSED report is
                 // Never suppressed.
                 self.logger.info(
-                    "[ASHA-CONTROL] observed STREAMING during recovery; the recovery owns the start dispatch",
+                    "observed STREAMING during recovery; the recovery owns the start dispatch",
                 );
                 return;
             }
             if paused {
                 if !st.first_streaming_seen {
-                    self.logger.debug(
-                        "[ASHA-CONTROL] new=PAUSED skipped: no STREAMING seen yet this session",
-                    );
+                    self.logger
+                        .debug("new=PAUSED skipped: no STREAMING seen yet this session");
                     return;
                 }
                 st.pause_started_at = Some(Instant::now());
                 if self.settings.restart_on_streaming_to_paused && previous == Some("STREAMING") {
                     // The genuine STREAMING -> PAUSED trigger
                     // (independent of RESTART_AFTER_STOP).
-                    self.logger.info(
-                        "[ASHA-CONTROL] genuine STREAMING -> PAUSED transition; stream recovery",
-                    );
+                    self.logger
+                        .info("genuine STREAMING -> PAUSED transition; stream recovery");
                     drop(st);
                     self.request_stream_recovery("streaming-to-paused");
                     return;
@@ -728,7 +724,7 @@ impl StreamControlEngine {
                 if !self.settings.effective_stop_min_pause_seconds.is_finite() {
                     drop(st);
                     self.logger.info(
-                        "[ASHA-CONTROL] pause stop not dispatched: the sink's \
+                        "pause stop not dispatched: the sink's \
                          silence-forever hold owns the pause (ASHA.SILENCE_FOREVER)",
                     );
                     return;
@@ -745,7 +741,7 @@ impl StreamControlEngine {
                 // Reader session.
                 if self.settings.stop_flag_rearm == "once-per-session" && st.stop_flag_used {
                     self.logger.debug(
-                        "[ASHA-CONTROL] pause stop not armed: STOP_FLAG_REARM=once-per-session \
+                        "pause stop not armed: STOP_FLAG_REARM=once-per-session \
                          and the stop flag already fired this session",
                     );
                     return;
@@ -757,7 +753,7 @@ impl StreamControlEngine {
                 {
                     drop(st);
                     self.logger.info(&format!(
-                        "[ASHA-CONTROL] deferred-stop window extended to {:.0}s by the \
+                        "deferred-stop window extended to {:.0}s by the \
                          sink's silence hold (configured STOP_MIN_PAUSE_SECONDS={:.0}s, \
                          ASHA.SILENCE_HOLD_SECONDS={:.0}s): the manager may not stop \
                          before the sink's own hold decision",
@@ -778,7 +774,7 @@ impl StreamControlEngine {
                 if !st.first_streaming_seen {
                     st.first_streaming_seen = true;
                     self.logger.debug(
-                        "[ASHA-CONTROL] new=STREAMING skipped: first STREAMING of this reader session (startup baseline, no command)",
+                        "new=STREAMING skipped: first STREAMING of this reader session (startup baseline, no command)",
                     );
                     return;
                 }

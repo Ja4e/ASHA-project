@@ -206,15 +206,12 @@ pub fn apply_channel_selection(
     let mut backend = make_backend();
     if let Err(e) = backend.set_branch_channel(source, mode) {
         logger.warn(&format!(
-            "[COMBINER] channel selection for {source} not applied live ({e}); \
+            "channel selection for {source} not applied live ({e}); \
              it takes effect at the next routing start"
         ));
         return ChannelApplyOutcome::BackendRejected(e);
     }
-    logger.info(&format!(
-        "[COMBINER] {source} channel selection: {}",
-        mode.as_str()
-    ));
+    logger.info(&format!("{source} channel selection: {}", mode.as_str()));
 
     // 2. The live state takes the confirmed mode BEFORE the save: the
     //    GUI refresh reflects the actual backend state even when the

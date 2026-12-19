@@ -107,7 +107,7 @@ fn skipped_no_pw_for(code: i32, stderr: &str, required: bool) -> bool {
     let looks_like_pw_failure = code == 1 && stderr.contains("PipeWire runtime failed to start");
     if looks_like_pw_failure && required {
         panic!(
-            "ASHA_REQUIRE_LIVE_PW=1 but the sink exited on a PipeWire              startup failure mid-test (the graph came up, the run did not              survive it) — this is a required run, not a skip"
+            "ASHA_REQUIRE_LIVE_PW=1 but the sink exited on a PipeWire startup failure mid-test (the graph came up, the run did not survive it) — this is a required run, not a skip"
         );
     }
     looks_like_pw_failure

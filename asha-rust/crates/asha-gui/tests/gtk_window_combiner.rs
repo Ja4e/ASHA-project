@@ -85,16 +85,23 @@ fn combiner_section_sits_on_top_and_every_control_is_live() {
     // "Device 1/2" — and the model feed is the live source.
     let alias_feed = Arc::new(|| OriginalWindowModel {
         left: asha_gui::OriginalDeviceModel {
+            mic_supported: false,
+            identity: String::new(),
             alias: "Left Aid".to_owned(),
             ..asha_gui::OriginalDeviceModel::default()
         },
         right: asha_gui::OriginalDeviceModel {
+            mic_supported: false,
+            identity: String::new(),
             alias: "Right Aid".to_owned(),
             ..asha_gui::OriginalDeviceModel::default()
         },
         ..OriginalWindowModel::default()
     });
     let host = OriginalHost::new(OriginalHostConfig {
+        icon_name: "asha-manager".to_owned(),
+        window_min_width: 360,
+        show_microphone: true,
         title: "ASHA Manager".to_owned(),
         model_feed: alias_feed,
         combiner: Some(CombinerActions {

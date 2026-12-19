@@ -1,3 +1,262 @@
+# ASHA Manager 0.0.1 — first release
+
+Date: 2026-12-18. Base: the ASHA-project-main tree with the v2 GUI
+(r6: natural window sizing, gated combiner body, tools row, device Id
+rows, mic-row GATT gating, event-driven streaming RSSI).
+
+This release adds three things on top: the application icon, the
+packaging set, and the logging cleanup.
+
+## 1. The application icon (Alt-Tab + window)
+
+`assets/icons/hicolor/` carries the hearing-accessibility logo at the
+15 standard sizes (16..512 PNG) plus `scalable/asha-manager.svg`.
+The GUI applies it by NAME (`gtk4::Window::set_default_icon_name`
+with the `asha-manager` icon), so:
+
+* installed packages (deb/rpm/AppImage/Flatpak/snap) resolve it from
+  the system icon theme — every desktop shows it in the window
+  decoration, the Alt-Tab/overview, and the taskbar;
+* a bare binary tree resolves it through the bundled fallback search
+  paths the GUI prepends (`<exe>/../../assets/icons`,
+  `<exe>/../share/icons`, `<exe>/../icons`);
+* the icon name is threaded through `OriginalHostConfig.icon_name`
+  (default from the new `asha_gui::icon::ICON_NAME`), so downstream
+  repacks can rebrand by name.
+
+## 2. Packaging (version 0.0.1)
+
+`packaging/` — one source tree, five formats, all shipping the same
+two binaries (`asha-manager`, `asha-sink-app`), the icon set, the
+desktop launcher (`StartupWMClass=asha-manager`) and the metainfo:
+
+| Format | Layout | Build command |
+| --- | --- | --- |
+| deb | `deb/DEBIAN/{control,postinst,postrm}` | `packaging/build-deb.sh` (dpkg-deb only) |
+| rpm | `rpm/asha-manager.spec` | `rpmbuild -bb packaging/rpm/asha-manager.spec` |
+| AppImage | `appimage/` + `build-appdir.sh` | `packaging/appimage/build-appimage.sh` (linuxdeploy) |
+| Flatpak | `flatpak/io.github.ja4e.asha-manager.json` (GNOME 47 runtime, org.bluez talk) | `flatpak-builder` |
+| snap | `snap/snapcraft.yaml` (core24, bluez/audio plugs) | `snapcraft --use-lxd` |
+
+`packaging/build-all.sh` builds everything the local toolchain can
+produce and prints the exact command for the rest. The deb was
+actually built and verified in this environment
+(`dist/asha-manager_0.0.1_amd64.deb`, dpkg-deb listing checked:
+binaries + 15 PNG sizes + SVG + desktop + metainfo + maintainer
+scripts).
+
+## 3. Logging cleanup (logging-only)
+
+Problem: startup printed 34 `[WIRING]` implementation lines at INFO,
+the sink's output was re-tagged twice on mirror
+(`[INFO] [SINK-OUTPUT] [INFO] [BT-STARTUP] …`), several components
+double-printed their own tag (`[COORD] [COORD] …`, `[ASHA-CONTROL]
+[ASHA-CONTROL] …`, `[OUTPUT-VOLUME] [OUTPUT-VOLUME] …`), the
+`[SINK-OUTPUT]` mirror flooded the per-second ring statistics line
+at INFO, the mgmt-observer "unavailable" line printed twice on every
+plain-session start, and eight log literals carried stray runs of
+embedded spaces.
+
+Changes (all level/format only — no behavior, timing, or data path
+was touched):
+
+* **True duplicate prefixes stripped (82 sites, verified by logger
+  tag)**: COORD (9), ASHA-CONTROL (32), OUTPUT-VOLUME (27), VOL-BRIDGE
+  (8), REMOVAL (3), COMBINER (2), CONNECT-COOLDOWN (1). Each of these
+  components' loggers already prefix the tag, so the embedded copy in
+  the message printed it twice.
+* **NOT stripped (kept intentionally)**: the embedded prefixes in
+  messages printed under a DIFFERENT logger's tag — `[GUI]`, `[HEALTH]`,
+  `[RECONN]`, `[TIMELINE]`, `[SINK-LIFECYCLE]`, `[DEVICE]`,
+  `[FIRST-RUN]`, `[SINK]` — they are the channel marker in lines like
+  `[ASHA] [GUI] GTK4 window opened` (several tests pin them).
+* **[WIRING] block**: the 13-line parity table moved to DEBUG;
+  operational identity stays at INFO — `[WIRING] Application runtime`,
+  `[WIRING] Bluetooth transport: RUST manager`, the audio-backend
+  flavour, `[WIRING] Signal watcher: signalfd`,
+  `[WIRING] Manual pairing workflow: ENABLED`,
+  `[FIRST-RUN] Config checked:` (test needles, all verified present).
+* **[SINK-OUTPUT] mirror** (`sink.rs`): the sink's own
+  `[ERROR]/[WARNING]/[INFO]/[DEBUG]` tag is stripped (one level column
+  per line — was `[INFO] [SINK-OUTPUT] [INFO] [BT-*]`), blank lines
+  are dropped, and the per-second `Ring Occupancy:` heartbeat goes to
+  DEBUG (the ring parser consumes it before mirroring; new tests pin
+  `is_ring_stats_line` + the level mapping).
+* **[OBS] mgmt observer**: the failed start is cached on the hub
+  (`observer_failed`), so the second call site stays silent, and the
+  line dropped to DEBUG (expected on any plain user session).
+* **Shared-crate startup noise** (manager and sink print the same
+  sequence — two PROCESSES doing the same BlueZ setup; the mirror made
+  it look quadruple): `Initializing Bluetooth manager`, the
+  agent-registration trio, GATT-profile registration, `Device
+  discovered`, `Device classified ASHA (5/5…)`, adapter
+  `generation changed`, `tracked adapter path changed`, adapter power
+  state probes, discovery-init/request → DEBUG. Kept at INFO: `D-Bus
+  connection established`, the adapter POWER transition,
+  `ASHA device ready`, `BlueZ service available`, discovery OWNED
+  result, and every real event (connected/disconnected/removed,
+  ADV-MONITOR events, advertising state).
+* **Space-run literals fixed** (8): `manager.rs` (6), `lifecycle.rs`
+  (1: `signalfd … shutdown event`), `pw/commands.rs` (1), plus
+  `gatt.rs`, `diagnose/collect.rs`, `process_lifecycle.rs`,
+  `original_window.rs`, `panic_containment.rs` — the CLI help
+  alignment columns and sink usage strings are intentional and
+  untouched.
+* Two clippy regressions from the cleanup fixed (`format!("{line}")`
+  → `&line`, `parts.next().as_deref()` → `parts.next()`).
+
+## 4. Verification
+
+* `cargo fmt --all -- --check` — clean.
+* `cargo clippy --workspace --all-targets` — 0 warnings.
+* `cargo check --workspace --all-targets` — 0 errors.
+* Full `cargo test --workspace --no-fail-fast` — **1517 passed, 0
+  failed** across 103 suites (evidence/test_full.log); the 13
+  process-level test needles were each verified present in the
+  source, and every previously affected suite was re-run after each
+  fix. The sink-mirror cleanup has its own unit tests
+  (`is_ring_stats_line`, the level mapping, blank-line drop).
+* Runtime evidence (`evidence/`): the cleaned startup log against the
+  mock bus (concise INFO, no duplicate tags, no ring flood, one
+  `[OBS]` line) and window captures with the icon applied.
+
+# ASHA Manager — v2 GUI implementation (2026-12-18, r6)
+
+Source base: ASHA-project-main.zip (2026-12-17). All changes are in
+`asha-rust/`. Everything is configurable; the v2 design is the default.
+
+## 1. Window sizing — natural −1×−1 everywhere
+
+`crates/asha-gui/src/original/host_original/widgets.rs` `build_window`: both
+hardcoded sizes are gone.
+
+- Startup/setup window: was `set_default_size(560, 760)`.
+- Management window: was `set_default_size(320, 330 + rows*34)`.
+
+Both now use `set_default_size(-1, -1)` (GTK derives the default from the
+VISIBLE widgets — a hidden combiner body shrinks the window, a full section
+grows it, and the bottom blank strip at launch is structurally gone) plus
+`set_size_request(GTK.WINDOW_MIN_WIDTH, -1)` as the only floor
+(`GTK.WINDOW_WIDTH/HEIGHT` still override, as before).
+
+## 2. Combiner visibility — the disabled state shows no dead controls
+
+Previously only 5 widgets were gated on `model.combiner_enabled`. The v2
+rules gate the whole combiner-only body — all of it flipping IN PLACE on a
+live toggle (folded into `CombinerLive::latency_widgets` via the new
+`COMBINER_GATED_ROWS` list — no rebuild, sliders stay draggable):
+
+- "Save output devices" row
+- both per-side rows (target dropdown — the "(None)" control — the
+  LEFT/RIGHT/BOTH channel pack, the latency spin)
+- the "Devices: …" list label
+
+The heading + Enabled toggle STAY visible (the user must be able to
+re-enable). Verified by `gtk_combiner_visibility.rs` via the new
+`SliderSnapshot.combiner_body_visible` field, asserted at both flips.
+
+## 3. Startup window — two button rows
+
+`build_setup_page`: row 1 = Start Discovery / Stop Discovery / [spacer] /
+Retry Discovery (right edge); row 2 = Open setup (left) / [spacer] /
+Diagnostics (right). Natural-width buttons keep the window compact.
+
+## 4. Management window — tools always reachable + device IDs
+
+- New row above the process controls: **[Retry Discovery] [Open Setup]
+  [Diagnostics]** — usable mid-session, including while streaming, so a
+  problem report can be attached while it is live. Kill All Processes /
+  Restart / Quit ASHA Manager are retained untouched below it.
+- Each device grid gained an "Id:" row: the MAC BlueZ reports plus the
+  ASHA HiSync id in hex once the ReadOnlyProperties read verified it
+  ("AA:BB:CC:DD:EE:F1 · HiSync 0x…") — whatever identity the device
+  provided; hidden while nothing is known; updated in place.
+
+## 5. Microphone row — shown only when the device supports it
+
+- Support signal: the BlueCaster external-volume GATT characteristic
+  (`f3f594f9-e210-48f3-85e2-4b0cf235a9d3`), observed at DeviceReady on the
+  manager worker thread (`ASHA_EXTERNAL_VOLUME_UUID`, new const beside
+  `ASHA_REQUIRED_UUIDS` in `asha-bluetooth/src/bluez.rs`).
+- `DeviceTelemetry.mic_supported` (new) → `DeviceSnapshot` →
+  `OriginalDeviceModel` → the row renders only when
+  `mic_supported && show_microphone`. `GTK.SHOW_MICROPHONE` (new key,
+  default **true**) is the config kill-switch. An unsupported aid hides the
+  row entirely (was: always shown, a dead slider).
+- mock_bluez: `add_asha MAC ALIAS mic` attaches the characteristic, so both
+  branches are demonstrable.
+
+## 6. RSSI while streaming — EVENT-DRIVEN (no polling)
+
+The user's directive: do not poll — use events. Two event sources, zero
+timers:
+
+1. **Discovery/property events** (already wired): BlueZ
+   `PropertiesChanged` → monitor absorb → `DeviceAdded` →
+   `DeviceTelemetry` publish → GUI in-place Rssi label refresh.
+2. **Streaming events** (the new path): the sink's per-second stats line
+   carries the optional tail `Rssi: <l>, <r>` — what the DEVICES reported
+   this second while streaming.
+   - `crates/asha-app/src/ring.rs`: `parse_ring_line` now captures groups
+     9/10 into `Stats.rssi_l/rssi_r` (`crates/asha-audio`'s `Stats` grew
+     the two `Option<i16>` fields; absent tail = `None`).
+   - `crates/asha-app/src/app/event_handlers.rs` `handle_sink_line`: on a
+     line with a tail, the observations route into the per-device
+     telemetry through the registry's resolved ASHA identities
+     (`Side::Left` → `rssi_l`, `Side::Right` → `rssi_r`;
+     `observe_stream_rssi`), then `DeviceTelemetry` is published per
+     device — the GUI's existing subscription refreshes the Rssi labels
+     in place.
+   - Honesty rule: the sink prints `0, 0` when no side reported; `0` is
+     stored as `None` ("not observed"), never rendered as a fake 0 dB.
+   - `set_prop MAC RSSI <v>` on mock_bluez exercises the
+     `PropertiesChanged` path; the stats tail exercises the streaming
+     path (see the evidence run).
+
+## 7. New configuration keys
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `GTK.WINDOW_MIN_WIDTH` | 360 | minimum width floor under natural −1×−1 |
+| `GTK.SHOW_MICROPHONE` | true | microphone row master switch (the per-device GATT support signal still gates) |
+
+Registered like the existing GTK knobs (canonical `UI.GTK.*` aliases, live
+change class, CLI `--gtk-window-min-width` / `--gtk-show-microphone`, ENV
+`ASHA_GTK_*`, schemas; `int_strict_keys` grew to 59 — the
+`registry_integrity` pinned count was updated with it).
+
+## 8. Files touched (asha-rust)
+
+- asha-gui: original.rs, original/host_original.rs, widgets.rs, window.rs
+  (+ all test call sites of `OriginalHostConfig` / `OriginalDeviceModel` /
+  `DeviceWidgetState`)
+- asha-app: ring.rs, app/event_handlers.rs, app/device_lifecycle.rs,
+  app/gui_original.rs, app/gui/original_window.rs
+- asha-audio: packet_loss.rs (`Stats` +2 fields)
+- asha-bluetooth: bluez.rs (`ASHA_EXTERNAL_VOLUME_UUID`)
+- asha-mock-bluez: bin/mock_bluez.rs (`add_asha … mic`)
+- asha-config: registry.json (2 keys), tests/registry_integrity.rs (count)
+
+## 9. Verification
+
+- `cargo check --workspace --all-targets` — clean, first pass.
+- Full `cargo test --workspace --no-fail-fast` under Xvfb
+  (`ASHA_REQUIRE_DISPLAY=1`): summary in `evidence/test_full.log`.
+- New unit tests: the Rssi-tail capture (ring.rs), the per-device
+  streaming-RSSI routing incl. the 0-marker rule (device_lifecycle.rs),
+  the gated-body visibility assertions (gtk_combiner_visibility.rs).
+- Runtime captures (Xvfb + mock_bluez): startup window, management window
+  combiner-off, combiner-on, and a streaming-RSSI change — PNGs under
+  `evidence/`.
+
+## 10. Retained features (nothing removed)
+
+Start/Stop/Retry Discovery (setup page and now the management window),
+volume sliders, Reconnect Rssi threshold slider, latency block,
+Kill All Processes / Restart / Quit, first-run setup flow, diagnostics,
+HiSync Id row, target dropdowns when the combiner is on. The legacy Rust
+window is unchanged (it already used natural sizing).
+
 ## [Unreleased] — 2026-12-18: release qualification fixes
 
 - **CI portability fix (`pidfd_tests` / subprocess tests):** the timeout

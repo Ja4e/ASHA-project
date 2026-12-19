@@ -175,21 +175,57 @@ pub fn sink_line_level(line: &str) -> u8 {
     }
 }
 
-/// Forward one raw sink line into the application logger, VERBATIM
-/// After the `[SINK-OUTPUT]` tag — never reformatted, never truncated
-/// In the middle of a tag.
+/// The sink's per-second ring statistics line (the `Ring Occupancy:`
+/// contract): a per-second heartbeat, not an operational event — the
+/// manager parses it separately (`ring.rs`); mirroring it into the
+/// log at INFO floods one line per streaming second. Recognized by
+/// shape (never regex-compiled; the parser owns the exact contract).
+pub fn is_ring_stats_line(line: &str) -> bool {
+    line.starts_with("Ring Occupancy: ")
+}
+
+/// Forward one raw sink line into the application logger under the
+/// `[SINK-OUTPUT]` tag. Cleanup (logging-only): the sink's own
+/// `[LEVEL]` tag is stripped (the forwarder's level column already
+/// says it — the mirror used to read `[INFO] [SINK-OUTPUT] [INFO]
+/// [BT-STARTUP] …`), blank lines are dropped, and the per-second ring
+/// statistics heartbeat goes to DEBUG (the ring parser consumes it
+/// BEFORE this function is ever called; the mirror is diagnostics,
+/// not the transport). The text is forwarded verbatim otherwise —
+/// never truncated mid-tag.
 pub fn forward_sink_output_line(line: &str) {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return; // the sink's blank separators carry no diagnostics
+    }
     let logger = Logger::new("SINK-OUTPUT");
-    let text = line.to_string();
+    let mut text = trimmed;
+    for tag in [
+        "[ERROR]",
+        "[ERR]",
+        "[WARNING]",
+        "[WARN]",
+        "[DEBUG]",
+        "[INFO]",
+    ] {
+        if let Some(rest) = text.strip_prefix(tag) {
+            text = rest.trim_start();
+            break;
+        }
+    }
+    if is_ring_stats_line(text) {
+        logger.debug(text);
+        return;
+    }
     let level = sink_line_level(line);
     if level == crate::logging::ERROR {
-        logger.error(&text);
+        logger.error(text);
     } else if level == crate::logging::WARN {
-        logger.warn(&text);
+        logger.warn(text);
     } else if level == crate::logging::DEBUG {
-        logger.debug(&text);
+        logger.debug(text);
     } else {
-        logger.info(&text);
+        logger.info(text);
     }
 }
 

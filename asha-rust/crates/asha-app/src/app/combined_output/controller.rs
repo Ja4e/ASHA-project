@@ -86,7 +86,7 @@ impl OutputVolumeController {
         caps.insert(sink.to_owned(), note.clone());
         if first {
             self.logger.info(&format!(
-                "[OUTPUT-VOLUME] output {sink} capability: {:?} / {:?}",
+                "output {sink} capability: {:?} / {:?}",
                 note.category, note.usability
             ));
         }
@@ -172,7 +172,7 @@ impl OutputVolumeController {
             if pending.is_some() {
                 self.strategy.lock_recover().invalidate_output(sink);
                 self.logger.info(&format!(
-                    "[OUTPUT-VOLUME] {sink} connection generation moved to {generation}: the \
+                    "{sink} connection generation moved to {generation}: the \
                      outstanding hardware operation (gen {}) is invalidated — its late \
                      completion will be rejected",
                     pending
@@ -524,7 +524,7 @@ impl OutputVolumeController {
                             match dispatcher.dispatch(action) {
                                 Ok(()) => {
                                     self.logger.info(&format!(
-                                        "[OUTPUT-VOLUME] {} dispatched: hardware raw {} via \
+                                        "{} dispatched: hardware raw {} via \
                                          {} (op #{}, generation {}) — branch gain held at unity",
                                         op.sink,
                                         op.requested_raw,
@@ -538,7 +538,7 @@ impl OutputVolumeController {
                                     // the write never happened; the
                                     // output's state must say so.
                                     self.logger.warn(&format!(
-                                        "[OUTPUT-VOLUME] {} hardware dispatch FAILED ({}): \
+                                        "{} hardware dispatch FAILED ({}): \
                                          the write never happened; the branch stays at unity \
                                          and the device's own level governs",
                                         op.sink, e
@@ -563,7 +563,7 @@ impl OutputVolumeController {
                         .filter_map(|a| a.op.as_ref().map(|op| op.sink.clone()))
                         .collect();
                     self.logger.warn(&format!(
-                        "[OUTPUT-VOLUME] no hardware dispatcher installed: {} hardware \
+                        "no hardware dispatcher installed: {} hardware \
                          action(s) cannot reach their devices ({}) — resolving them failed",
                         sinks.len(),
                         sinks.join(", ")
@@ -597,7 +597,7 @@ impl OutputVolumeController {
         if !failed.is_empty() {
             let names: Vec<String> = failed.iter().map(|o| o.output.sink.clone()).collect();
             self.logger.warn(&format!(
-                "[OUTPUT-VOLUME] per-output volume failed on {} (the other outputs keep their \
+                "per-output volume failed on {} (the other outputs keep their \
                  levels; no global fallback)",
                 names.join(", ")
             ));
@@ -627,12 +627,12 @@ impl OutputVolumeController {
         if let Some(state) = self.strategy.lock_recover().confirm_hardware(op, result) {
             if result.is_confirmed() {
                 self.logger.info(&format!(
-                    "[OUTPUT-VOLUME] {} hardware volume confirmed at raw {} (op #{})",
+                    "{} hardware volume confirmed at raw {} (op #{})",
                     op.sink, op.requested_raw, op.op_seq
                 ));
             } else {
                 self.logger.warn(&format!(
-                    "[OUTPUT-VOLUME] {} hardware volume write NOT confirmed (raw {}, op #{}): \
+                    "{} hardware volume write NOT confirmed (raw {}, op #{}): \
                      {} — the branch gain stays at unity and the device's own level governs; \
                      the next request retries",
                     op.sink,
@@ -648,7 +648,7 @@ impl OutputVolumeController {
             // with zero side effects — logged so the operator can
             // see the late write happened at the protocol level.
             self.logger.debug(&format!(
-                "[OUTPUT-VOLUME] {} stale hardware completion dropped (op #{}, generation {}) — \
+                "{} stale hardware completion dropped (op #{}, generation {}) — \
                  it matches no outstanding operation",
                 op.sink, op.op_seq, op.connection_generation
             ));

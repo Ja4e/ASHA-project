@@ -1,0 +1,31 @@
+# ASHA Manager 0.0.1 — packaging
+
+One source tree, five formats. All of them ship the same three
+binaries + the `asha-manager` icon + the desktop launcher, so the
+window icon and Alt-Tab look identical everywhere.
+
+| Format | Build command (needs) | Output |
+| --- | --- | --- |
+| deb | `packaging/build-deb.sh` (dpkg-deb only) | `dist/asha-manager_0.0.1_amd64.deb` |
+| rpm | `rpmbuild -bb packaging/rpm/asha-manager.spec` (rpmbuild) | `dist/RPMS/x86_64/asha-manager-0.0.1-1.*.rpm` |
+| AppImage | `packaging/build-appdir.sh` + `packaging/appimage/build-appimage.sh` (linuxdeploy) | `dist/ASHA_Manager-0.0.1-x86_64.AppImage` |
+| Flatpak | `flatpak-builder --force-clean dist/flatpak-build packaging/flatpak/io.github.ja4e.asha-manager.json` (flatpak, org.gnome.Sdk 47) | a local install + `flatpak build-export` |
+| snap | `snapcraft --use-lxd` from the repo root (snapcraft+LXD) | `.snap` in the root |
+
+`packaging/build-all.sh` runs everything the local machine can:
+release binaries → deb → AppDir, and prints the exact command for the
+formats whose toolchains are absent.
+
+## What lands where (deb/rpm shown; the others mirror it)
+
+* `/usr/bin/asha-manager`, `/usr/bin/asha-sink-app` — the release binaries
+* `/usr/share/icons/hicolor/{16..512}/apps/asha-manager.png` + `scalable/…svg`
+  — the icon; `gtk-update-icon-cache` runs in postinst
+* `/usr/share/applications/asha-manager.desktop` — the launcher (runs
+  `asha-manager`, `StartupWMClass=asha-manager` groups the Alt-Tab)
+* `/usr/share/metainfo/…appdata.xml` — the release notes source
+
+The AppImage `AppRun` sets `ASHA_SINK_SOURCE_TARGET_DIR` to its own
+`usr/bin` so the manager finds the sink binary inside the image; the
+Flatpak manifest and the snap both carry the same two binaries and
+grant `org.bluez` talk / the `bluez` plug respectively.

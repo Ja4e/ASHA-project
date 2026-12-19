@@ -42,6 +42,7 @@ pub(super) fn destroy_tracked_window() {
     SPIN2.with(|s| *s.borrow_mut() = None);
     CHANNEL_BUTTONS.with(|buttons| buttons.borrow_mut().clear());
     COMBINER_WIDGETS.with(|w| *w.borrow_mut() = None);
+    COMBINER_GATED_ROWS.with(|rows| rows.borrow_mut().clear());
     DROPDOWN1.with(|d| *d.borrow_mut() = None);
     DROPDOWN2.with(|d| *d.borrow_mut() = None);
     TARGET_LIST.with(|tl| tl.borrow_mut().clear());
@@ -50,6 +51,7 @@ pub(super) fn destroy_tracked_window() {
     RSSI_SLIDERS.with(|sliders| sliders.borrow_mut().clear());
     STRUCTURE.with(|s| *s.borrow_mut() = None);
     DEVICE_LABELS.with(|labels| labels.borrow_mut().clear());
+    DEVICE_ID_LABELS.with(|labels| labels.borrow_mut().clear());
     SINK_NAME_LABEL.with(|l| *l.borrow_mut() = None);
     ROUTE_PROBE_LABEL.with(|l| *l.borrow_mut() = None);
     clear_setup_tracking();
@@ -57,9 +59,60 @@ pub(super) fn destroy_tracked_window() {
 
 /// Build a fresh window with `model`, wire its signals, track it and
 /// present it (GUI thread only).
+/// Apply the window/Alt-Tab icon by NAME through the icon theme.
+///
+/// Resolution order (logging-only observable side effect: one DEBUG
+/// line saying which path won):
+/// 1. the system icon theme (installed packages register
+///    `asha-manager` in the standard hicolor directories);
+/// 2. the bundled assets fallback: `<exe_dir>/../../assets/icons`
+///    (a `target/release` or unpacked-tree layout) and
+///    `<exe_dir>/../share/icons` (a relocated prefix) are prepended
+///    to the theme's search path, so a bare binary tree shows the
+///    icon too.
+///
+/// A missing icon leaves the default (no window icon) — never an
+/// error: the GUI's function is device management, and every desktop
+/// shows a fallback glyph.
+pub(super) fn apply_window_icon(icon_name: &str) {
+    // The bundled-assets fallback paths (only added when they exist):
+    // an unpacked tree shows the icon without a theme entry.
+    let mut added = 0;
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for rel in ["../../assets/icons", "../share/icons", "../icons"] {
+                let cand = dir.join(rel);
+                if cand.is_dir() {
+                    let theme = gtk4::IconTheme::for_display(
+                        &gtk4::gdk::Display::default().expect("a display after gtk init"),
+                    );
+                    theme.add_search_path(&cand);
+                    added += 1;
+                }
+            }
+        }
+    }
+    // Set-by-NAME only: the lookup is the THEME's job at render time
+    // (an eager has_icon probe here proved able to stall the window
+    // build on minimal icon themes); a missing icon simply keeps the
+    // desktop's default glyph.
+    gtk4::Window::set_default_icon_name(icon_name);
+    tracing::info!(
+        "[GUI] window icon set to '{icon_name}' ({added} bundled search path(s); the theme resolves it)"
+    );
+}
+
 fn present_new_window(shared: &Arc<Shared>, model: &OriginalWindowModel) {
+    // The window/Alt-Tab icon (v0.0.1): by NAME through the icon
+    // theme — the deb/rpm/AppImage/Flatpak/snap installs register it
+    // system-wide, and the bundled-assets search path (added below)
+    // covers a bare unpacked tree. The name is configured, so a
+    // downstream repack can rebrand without a code change.
+    apply_window_icon(&shared.icon_name);
     let window = build_window(
         &shared.title,
+        shared.window_min_width,
+        shared.show_microphone,
         model,
         shared.combiner.as_ref(),
         shared.latency.as_ref(),
@@ -138,6 +191,16 @@ fn update_window_in_place(model: &OriginalWindowModel) {
     // follows the side's EFFECTIVE target (the unresolved target
     // clears the selection).
     refresh_dropdowns(model);
+    // The v2 identity rows (Id:), per side.
+    DEVICE_ID_LABELS.with(|labels| {
+        for (side, identity) in labels.borrow().iter() {
+            let text = match side {
+                VolumeSide::Left => &model.left.identity,
+                VolumeSide::Right => &model.right.identity,
+            };
+            identity.set_text(text);
+        }
+    });
     // The device columns (name/battery/rssi, per side).
     DEVICE_LABELS.with(|labels| {
         for (side, [name, battery, rssi]) in labels.borrow().iter() {
@@ -294,6 +357,7 @@ pub(super) fn post(shared: &Arc<Shared>, model: OriginalWindowModel, reopen: boo
                     } else {
                         w.set_child(Some(&build_grid(
                             &model,
+                            shared.show_microphone,
                             shared.combiner.as_ref(),
                             shared.latency.as_ref(),
                             shared.volume.as_ref(),

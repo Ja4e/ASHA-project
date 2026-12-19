@@ -165,7 +165,7 @@ impl Monitor {
             return;
         }
         if !known {
-            tracing::info!(
+            tracing::debug!(
                 "[BT-DEVICE] Device discovered: {} ({}) path={} paired={} connected={} \
                  rssi={} services_resolved={} characteristics={} candidate={}",
                 device.alias,
@@ -242,7 +242,7 @@ impl Monitor {
             let mut ready = self.reported_ready.lock_recover();
             if !ready.get(&mac).copied().unwrap_or(false) {
                 ready.insert(mac.clone(), true);
-                tracing::info!(
+                tracing::debug!(
                     "[BT-DEVICE] Device classified ASHA (5/5 characteristics) and ready: {} ({})",
                     device.alias,
                     mac

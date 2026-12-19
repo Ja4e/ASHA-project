@@ -318,11 +318,11 @@ impl RoutingWiring {
         // The selection log line (: "clear logging
         // Identifying the selected backend and fallback reason").
         match (&note.fell_back_from, &note.reason) {
-            (Some(from), Some(reason)) => logger.info(&format!(
+            (Some(from), Some(reason)) => logger.debug(&format!(
                 "[WIRING] Audio routing backend: {} (fell back from {from}: {reason})",
                 note.chosen
             )),
-            (None, Some(reason)) => logger.info(&format!(
+            (None, Some(reason)) => logger.debug(&format!(
                 "[WIRING] Audio routing backend: {} ({reason})",
                 note.chosen
             )),

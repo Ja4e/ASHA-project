@@ -75,6 +75,9 @@ fn disabled_combiner_hides_the_latency_settings_and_the_status_in_place() {
     let lat_for_apply = Arc::clone(&latencies);
 
     let host = OriginalHost::new(OriginalHostConfig {
+        icon_name: "asha-manager".to_owned(),
+        window_min_width: 360,
+        show_microphone: true,
         title: "ASHA Manager".to_owned(),
         model_feed: Arc::new(OriginalWindowModel::default),
         combiner: Some(CombinerActions {
@@ -129,6 +132,16 @@ fn disabled_combiner_hides_the_latency_settings_and_the_status_in_place() {
             .is_some_and(|s| s.latency_visible == Some(false))),
         "the disabled combiner hides the latency settings and the status"
     );
+    // v2: the combiner-only BODY (the save row, both per-side
+    // target/channel rows, the devices label) hides too — no dead
+    // "(None)" dropdowns, no repeated LEFT/RIGHT/BOTH packs, no
+    // device list while the combiner is off.
+    assert!(
+        wait_for(2_000, || host
+            .snapshot_sliders()
+            .is_some_and(|s| s.combiner_body_visible == Some(false))),
+        "the disabled combiner hides the save/target/Devices body"
+    );
     let snap = host.snapshot_sliders().expect("the widget state");
     assert_eq!(snap.combiner_enabled, Some(false), "the toggle shows off");
     assert!(
@@ -151,6 +164,14 @@ fn disabled_combiner_hides_the_latency_settings_and_the_status_in_place() {
             .snapshot_sliders()
             .is_some_and(|s| s.latency_visible == Some(true))),
         "the enabled combiner shows the latency settings and the status"
+    );
+    // v2: the gated body RETURNS with it (the save/target/Devices
+    // rows reappear — the same in-place flip, still no rebuild).
+    assert!(
+        wait_for(2_000, || host
+            .snapshot_sliders()
+            .is_some_and(|s| s.combiner_body_visible == Some(true))),
+        "the enabled combiner shows the save/target/Devices body"
     );
     let snap = host.snapshot_sliders().expect("the section state");
     assert_eq!(

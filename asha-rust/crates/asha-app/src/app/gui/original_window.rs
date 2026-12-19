@@ -90,21 +90,23 @@ impl Application {
                             let persist = persist_for_apply.clone();
                             let logger = logger_for_apply;
                             match std::thread::Builder::new()
-                                        .name("asha-channel-save-retry".to_owned())
-                                        .spawn(move || {
-                                            if let Err(reason) =
-                                                crate::app::sharing_topology::retry_channel_save(
-                                                    &state, &persist, &logger,
-                                                )
-                                            {
-                                                logger.warn(&format!(
-                                                    "[COMBINER] channel save still failing:                                                      {reason}"
-                                                ));
-                                            }
-                                        }) {
+                                .name("asha-channel-save-retry".to_owned())
+                                .spawn(move || {
+                                    if let Err(reason) =
+                                        crate::app::sharing_topology::retry_channel_save(
+                                            &state, &persist, &logger,
+                                        )
+                                    {
+                                        logger.warn(&format!(
+                                            "[COMBINER] channel save still failing: {reason}"
+                                        ));
+                                    }
+                                }) {
                                 Ok(_handle) => {}
                                 // [T6] A failed spawn is an observable dead worker, never a silent drop.
-                                Err(e) => tracing::error!("[WORKER-SPAWN-FAIL] asha-channel-save-retry: {e}"),
+                                Err(e) => tracing::error!(
+                                    "[WORKER-SPAWN-FAIL] asha-channel-save-retry: {e}"
+                                ),
                             }
                         }
                         applied
@@ -668,6 +670,36 @@ impl Application {
         WindowHost::Original(Arc::new(asha_gui::original::OriginalHost::new(
             asha_gui::original::OriginalHostConfig {
                 title,
+                // The bundled hearing-accessibility logo (assets/icons);
+                // resolvable through the system icon theme (installed
+                // packages) or the bundled-assets fallback.
+                icon_name: asha_gui::icon::ICON_NAME.to_owned(),
+                // The v2 layout knobs: the window's minimum width
+                // (GTK.WINDOW_MIN_WIDTH, 360 by default) and the
+                // microphone row's config kill-switch
+                // (GTK.SHOW_MICROPHONE, true by default — a device's
+                // own GATT support signal gates the row further).
+                window_min_width: resolver
+                    .get(
+                        "GTK.WINDOW_MIN_WIDTH",
+                        asha_config::TypeHint::Int,
+                        None,
+                        None,
+                        None,
+                    )
+                    .as_i64()
+                    .unwrap_or(360)
+                    .clamp(200, 4096) as i32,
+                show_microphone: resolver
+                    .get(
+                        "GTK.SHOW_MICROPHONE",
+                        asha_config::TypeHint::Bool,
+                        None,
+                        None,
+                        None,
+                    )
+                    .as_bool()
+                    .unwrap_or(true),
                 // The feeder re-reads the LIVE state on every
                 // (re)open AND on every device-event refresh:
                 // the registry's device telemetry and the

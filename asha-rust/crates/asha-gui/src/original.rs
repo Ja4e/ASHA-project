@@ -161,6 +161,16 @@ pub struct OriginalDeviceModel {
     /// Microphone volume 0..255 (None = the external-volume
     /// Characteristic is unavailable/not read manager-side).
     pub mic_volume: Option<u8>,
+    /// Whether the device's GATT surface exposes the external-volume
+    /// characteristic (the microphone-volume control) — decided at
+    /// DeviceReady from the device's actual characteristics, never a
+    /// guess. The microphone row renders ONLY when true.
+    pub mic_supported: bool,
+    /// The identity line the "Id:" row shows (v2): the MAC BlueZ
+    /// reports plus the ASHA HiSync id in hex once the GATT
+    /// ReadOnlyProperties read verified it ("AA:BB:…:F1 · HiSync
+    /// 0x1234…"), empty while nothing is known.
+    pub identity: String,
     /// Whether the device is actually streaming (from the lifecycle
     /// Records — the C++ had no such display; the port surfaces the
     /// REAL state rather than only empty-vs-filled widgets).
@@ -179,6 +189,8 @@ impl OriginalDeviceModel {
             rssi: None,
             stream_volume: None,
             mic_volume: None,
+            mic_supported: false,
+            identity: String::new(),
             streaming: false,
             last_error: None,
         }
@@ -469,6 +481,8 @@ mod tests {
             rssi: Some(-54),
             stream_volume: Some(-64),
             mic_volume: Some(128),
+            mic_supported: true,
+            identity: "AA:BB:CC:DD:EE:F1 · HiSync 0x11223344".into(),
             streaming: true,
             last_error: None,
         };

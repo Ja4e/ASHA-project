@@ -307,7 +307,7 @@ impl Monitor {
             self.resolver.invalidate_all();
             self.reported_ready.lock_recover().clear();
             if path_changed {
-                tracing::info!(
+                tracing::debug!(
                     "[BT-ADAPTER] tracked adapter path changed to {:?} state={} generation={}",
                     snapshot.adapter_path,
                     snapshot.state,
@@ -686,7 +686,7 @@ impl Monitor {
                 .adapter_path()
                 .unwrap_or_else(|| crate::discovery::DEFAULT_ADAPTER_PATH.to_owned());
             if last_state.is_none() && last_error.is_none() {
-                tracing::info!("[BT-STARTUP] Adapter power preflight for {path}");
+                tracing::debug!("[BT-STARTUP] Adapter power preflight for {path}");
             }
             match crate::discovery::adapter_properties_with_settings(
                 &self.conn,
@@ -710,7 +710,7 @@ impl Monitor {
                         .unwrap_or_else(|| "unknown".to_string());
                     let state = (powered, power_state.clone());
                     if last_state.as_ref() != Some(&state) {
-                        tracing::info!(
+                        tracing::debug!(
                             "[BT-STARTUP] Adapter power state: Powered={} PowerState={}",
                             powered,
                             power_state
@@ -718,7 +718,7 @@ impl Monitor {
                         last_state = Some(state.clone());
                     }
                     if crate::discovery::adapter_ready(&props) {
-                        tracing::info!(
+                        tracing::debug!(
                             "[BT-STARTUP] Adapter power enabled: READY (Powered=true, \
                              PowerState=on); proceeding"
                         );
@@ -730,7 +730,7 @@ impl Monitor {
                     // State gets our one-shot Set.
                     if !requested && !powered && matches!(power_state.as_str(), "off" | "unknown") {
                         requested = true;
-                        tracing::info!(
+                        tracing::debug!(
                             "[BT-STARTUP] Adapter power enabled: requesting Powered=true once"
                         );
                         if let Err(e) = self.set_adapter_powered(true) {

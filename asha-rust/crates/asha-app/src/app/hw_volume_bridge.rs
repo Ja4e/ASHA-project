@@ -130,7 +130,7 @@ impl<H: BridgeHostDeps + 'static> HardwareVolumeBridge<H> {
             .unwrap_or_else(|| devices.first().map(|(_, b)| *b).unwrap_or(0));
         this.publish_byte(byte)?;
         this.logger.info(&format!(
-            "[VOL-BRIDGE] hardware volume bridge started on surface {surface:?}"
+            "hardware volume bridge started on surface {surface:?}"
         ));
         Ok(this)
     }
@@ -173,8 +173,7 @@ impl<H: BridgeHostDeps + 'static> HardwareVolumeBridge<H> {
         let actions = self.bridge.on_props(&observation, soft.as_deref());
         if actions.republish_guard {
             if let Err(e) = self.republish_guard() {
-                self.logger
-                    .warn(&format!("[VOL-BRIDGE] guard re-publish failed: {e}"));
+                self.logger.warn(&format!("guard re-publish failed: {e}"));
             }
         }
         for (mac, byte, request_id) in &actions.dispatch {
@@ -206,7 +205,7 @@ impl<H: BridgeHostDeps + 'static> HardwareVolumeBridge<H> {
                 let started = std::time::Instant::now();
                 let confirmed = this.host.gatt_write(&mac, byte as u8);
                 this.logger.info(&format!(
-                    "[VOL-BRIDGE] GATT volume write to {mac} byte {byte}: {} \
+                    "GATT volume write to {mac} byte {byte}: {} \
                      ({} ms, generation {generation})",
                     if confirmed {
                         "confirmed"
@@ -219,7 +218,7 @@ impl<H: BridgeHostDeps + 'static> HardwareVolumeBridge<H> {
             });
         if let Err(e) = spawned {
             this_for_error.logger.warn(&format!(
-                "[VOL-BRIDGE] worker spawn failed for {mac_for_error} (byte {byte}): {e} — \
+                "worker spawn failed for {mac_for_error} (byte {byte}): {e} — \
                  resolving the operation as failed"
             ));
             this_for_error.complete(&mac_for_error, request_id, generation, false, byte);
@@ -249,8 +248,7 @@ impl<H: BridgeHostDeps + 'static> HardwareVolumeBridge<H> {
             .on_completion(mac, request_id, generation, confirmed, byte)
         {
             if let Err(e) = self.publish_byte(agreed_byte) {
-                self.logger
-                    .warn(&format!("[VOL-BRIDGE] volume publication failed: {e}"));
+                self.logger.warn(&format!("volume publication failed: {e}"));
             }
             // The agreement barrier: ONLY the byte every participating
             // device confirmed feeds the shared volume state. A
@@ -288,9 +286,8 @@ impl<H: BridgeHostDeps + 'static> HardwareVolumeBridge<H> {
     /// devices' operations are untouched.
     pub fn on_device_gone(self: &Arc<Self>, mac: &str) {
         if self.bridge.remove_device(mac).is_some() {
-            self.logger.info(&format!(
-                "[VOL-BRIDGE] {mac} left the hardware volume group"
-            ));
+            self.logger
+                .info(&format!("{mac} left the hardware volume group"));
         }
     }
 
@@ -301,7 +298,7 @@ impl<H: BridgeHostDeps + 'static> HardwareVolumeBridge<H> {
     pub fn on_server_restarted(self: &Arc<Self>) {
         if let Err(e) = self.transport.watch_node_props(&self.surface) {
             self.logger
-                .warn(&format!("[VOL-BRIDGE] re-watch after restart failed: {e}"));
+                .warn(&format!("re-watch after restart failed: {e}"));
             return;
         }
         let byte = self
@@ -314,9 +311,8 @@ impl<H: BridgeHostDeps + 'static> HardwareVolumeBridge<H> {
             })
             .unwrap_or(0);
         if let Err(e) = self.publish_byte(byte) {
-            self.logger.warn(&format!(
-                "[VOL-BRIDGE] re-publish after restart failed: {e}"
-            ));
+            self.logger
+                .warn(&format!("re-publish after restart failed: {e}"));
         }
     }
 

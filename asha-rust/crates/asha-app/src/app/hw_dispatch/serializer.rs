@@ -106,7 +106,7 @@ impl OutputWriteSerializer {
         };
         for op in cancelled {
             self.logger.debug(&format!(
-                "[OUTPUT-VOLUME] {} queued write op #{} superseded before dispatch — discarded \
+                "{} queued write op #{} superseded before dispatch — discarded \
                  (the newest request is the last word)",
                 op.sink, op.op_seq
             ));
@@ -183,7 +183,7 @@ impl OutputWriteSerializer {
         };
         for op in cancelled {
             self.logger.debug(&format!(
-                "[OUTPUT-VOLUME] {} queued write op #{} invalidated (generation change) — \
+                "{} queued write op #{} invalidated (generation change) — \
                  resolved cancelled",
                 op.sink, op.op_seq
             ));

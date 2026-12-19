@@ -38,7 +38,7 @@ impl StreamControlEngine {
                 };
                 if go {
                     self.logger.warn(&format!(
-                        "[ASHA-CONTROL] auto-recovery attempt {attempt} after an unconfirmed start"
+                        "auto-recovery attempt {attempt} after an unconfirmed start"
                     ));
                     self.run_recovery(generation, "auto-recover");
                 }
@@ -135,7 +135,7 @@ impl StreamControlEngine {
             if observed != Some("PAUSED") {
                 drop(st);
                 self.logger.info(&format!(
-                    "[ASHA-CONTROL] stop not dispatched: the sink reports no paused stream \
+                    "stop not dispatched: the sink reports no paused stream \
                      (last observed {observed:?}) — a stop without a stream is never written"
                 ));
                 return;
@@ -148,7 +148,7 @@ impl StreamControlEngine {
             }
             if !self.devices.is_connected(&mac) {
                 self.logger.warn(&format!(
-                    "[ASHA-CONTROL] stop skipped for {name}: device no longer connected"
+                    "stop skipped for {name}: device no longer connected"
                 ));
                 continue;
             }
@@ -164,13 +164,12 @@ impl StreamControlEngine {
                 || !self.stale(generation) && self.devices.is_connected(&mac),
             );
             self.logger.info(&format!(
-                "[ASHA-CONTROL] stop to {name}: {outcome:?} after {attempts} attempt(s)"
+                "stop to {name}: {outcome:?} after {attempts} attempt(s)"
             ));
             if outcome == FinalOutcome::Confirmed && self.settings.restart_after_stop {
                 // The acknowledged-STOP trigger (independent of the
                 // STREAMING -> PAUSED trigger).
-                self.logger
-                    .info("[ASHA-CONTROL] acknowledged ASHA STOP; stream recovery");
+                self.logger.info("acknowledged ASHA STOP; stream recovery");
                 self.request_stream_recovery("after-stop");
             }
         }
@@ -199,7 +198,7 @@ impl StreamControlEngine {
             if observed != Some("STREAMING") {
                 drop(st);
                 self.logger.info(&format!(
-                    "[ASHA-CONTROL] start not dispatched: the sink reports no streaming \
+                    "start not dispatched: the sink reports no streaming \
                      session (last observed {observed:?}) — a start outside a stream is \
                      never written"
                 ));
@@ -229,7 +228,7 @@ impl StreamControlEngine {
                 || !self.stale(generation) && self.devices.is_connected(&mac),
             );
             self.logger.info(&format!(
-                "[ASHA-CONTROL] start to {name}: {outcome:?} after {attempts} attempt(s)"
+                "start to {name}: {outcome:?} after {attempts} attempt(s)"
             ));
             if outcome != FinalOutcome::Confirmed {
                 all_confirmed = false;
@@ -252,13 +251,13 @@ impl StreamControlEngine {
         let devices = self.devices.list_connected();
         if devices.is_empty() {
             self.logger.warn(&format!(
-                "[ASHA-CONTROL] recovery (generation {generation}): no connected device to recover"
+                "recovery (generation {generation}): no connected device to recover"
             ));
             self.finish_recovery(generation);
             return;
         }
         self.logger.info(&format!(
-            "[ASHA-CONTROL] stream recovery (generation {generation}, {source}) -> {} device(s)",
+            "stream recovery (generation {generation}, {source}) -> {} device(s)",
             devices.len()
         ));
 
@@ -301,7 +300,7 @@ impl StreamControlEngine {
                                 // Failure is reported: never silently
                                 // Held, never silently abandoned.
                                 self.logger.error(&format!(
-                                    "[ASHA-CONTROL] recovery aborted (generation {generation}): forwarding hold not acknowledged"
+                                    "recovery aborted (generation {generation}): forwarding hold not acknowledged"
                                 ));
                                 self.finish_recovery(generation);
                                 return;
@@ -318,7 +317,7 @@ impl StreamControlEngine {
                         ));
                         if !proceed {
                             self.logger.error(&format!(
-                                "[ASHA-CONTROL] recovery aborted (generation {generation}): forwarding hold not acknowledged"
+                                "recovery aborted (generation {generation}): forwarding hold not acknowledged"
                             ));
                             self.finish_recovery(generation);
                             return;
@@ -336,13 +335,13 @@ impl StreamControlEngine {
         for (mac, name) in &devices {
             if self.stale(generation) {
                 self.logger.info(&format!(
-                    "[ASHA-CONTROL] recovery generation {generation} superseded before stop ({name}); the gate decision belongs to the newer operation now"
+                    "recovery generation {generation} superseded before stop ({name}); the gate decision belongs to the newer operation now"
                 ));
                 return; // the gate stays held: the newer operation owns it
             }
             if !self.devices.is_connected(mac) {
                 self.logger.warn(&format!(
-                    "[ASHA-CONTROL] recovery stop skipped for {name}: device no longer connected"
+                    "recovery stop skipped for {name}: device no longer connected"
                 ));
                 continue;
             }
@@ -358,7 +357,7 @@ impl StreamControlEngine {
                 || !self.stale(generation) && self.devices.is_connected(mac),
             );
             self.logger.info(&format!(
-                "[ASHA-CONTROL] recovery stop to {name} after {attempts} attempt(s)"
+                "recovery stop to {name} after {attempts} attempt(s)"
             ));
         }
 
@@ -371,9 +370,8 @@ impl StreamControlEngine {
                     return;
                 }
                 let restart = g.restart_stream();
-                self.logger.info(&format!(
-                    "[ASHA-CONTROL] native stream restart: {restart:?}"
-                ));
+                self.logger
+                    .info(&format!("native stream restart: {restart:?}"));
                 let stop_flag = Arc::clone(&self.stop_flag);
                 let cancelled = move || stop_flag.load(Ordering::SeqCst);
                 let ready = g.wait_stream_ready(baseline, Some(&cancelled), None);
@@ -392,7 +390,7 @@ impl StreamControlEngine {
                         // The gate stays held through any other
                         // Outcome; the failure is reported.
                         self.logger.error(&format!(
-                            "[ASHA-CONTROL] recovery readiness verdict {verdict:?} (generation {generation}); forwarding stays held"
+                            "recovery readiness verdict {verdict:?} (generation {generation}); forwarding stays held"
                         ));
                     }
                 }
@@ -406,7 +404,7 @@ impl StreamControlEngine {
         for (mac, name) in &devices {
             if self.stale(generation) {
                 self.logger.info(&format!(
-                    "[ASHA-CONTROL] recovery generation {generation} superseded before start ({name}); the gate decision belongs to the newer operation now"
+                    "recovery generation {generation} superseded before start ({name}); the gate decision belongs to the newer operation now"
                 ));
                 return;
             }
@@ -427,7 +425,7 @@ impl StreamControlEngine {
                 || !self.stale(generation) && self.devices.is_connected(mac),
             );
             self.logger.info(&format!(
-                "[ASHA-CONTROL] recovery start to {name}: {outcome:?} after {attempts} attempt(s)"
+                "recovery start to {name}: {outcome:?} after {attempts} attempt(s)"
             ));
             if outcome != FinalOutcome::Confirmed {
                 all_confirmed = false;
@@ -446,7 +444,7 @@ impl StreamControlEngine {
             if !all_confirmed {
                 // A failed Start never releases the gate.
                 self.logger.error(&format!(
-                    "[ASHA-CONTROL] recovery (generation {generation}) start not confirmed on every device; forwarding stays held"
+                    "recovery (generation {generation}) start not confirmed on every device; forwarding stays held"
                 ));
             } else {
                 let stale_now = self.stale(generation);
@@ -466,7 +464,7 @@ impl StreamControlEngine {
     ) {
         if stale_now {
             self.logger.info(&format!(
-                "[ASHA-CONTROL] recovery generation {generation} superseded; the release is refused and the gate stays with the newer operation"
+                "recovery generation {generation} superseded; the release is refused and the gate stays with the newer operation"
             ));
             return;
         }
@@ -479,7 +477,7 @@ impl StreamControlEngine {
             let barrier = self.routing_barrier.lock_recover().clone();
             if !combined_output::engine_release(&barrier, reason) {
                 self.logger.warn(&format!(
-                    "[ASHA-CONTROL] recovery generation {generation}: the combined-output barrier refused the release ({reason}); forwarding stays held"
+                    "recovery generation {generation}: the combined-output barrier refused the release ({reason}); forwarding stays held"
                 ));
                 return;
             }

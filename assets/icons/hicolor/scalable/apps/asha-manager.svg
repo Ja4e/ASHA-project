@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="184" height="184" viewBox="0 0 184 184" role="img" aria-labelledby="title">
+  <title id="title">Hearing accessibility</title>
+  <rect x="1" y="1" width="182" height="182" rx="35" fill="#087BFA"/>
+  <g fill="none" stroke="#FFFFFF" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Outer ear contour -->
+    <path d="M55.5 69.5
+             C57.2 48.1 74.0 32.1 94.7 31.8
+             C117.4 31.4 136.9 49.0 138.1 71.6
+             C139.0 87.1 131.4 99.0 121.2 110.4
+             C110.7 122.2 105.0 138.6 95.1 147.9
+             C85.4 157.0 69.8 156.7 60.8 147.8
+             C56.8 143.8 54.7 138.6 54.7 132.4"/>
+    <!-- Inner helix and ear canal -->
+    <path d="M74.2 104.7
+             L74.2 77.9
+             C74.2 65.7 83.7 56.1 96.0 56.1
+             C108.2 56.1 117.8 65.6 117.8 77.7"/>
+    <path d="M74.5 78.5
+             C82.0 76.9 91.6 76.8 98.3 79.7
+             C106.1 83.1 109.1 90.2 105.9 97.6
+             C103.8 102.5 99.6 107.3 94.0 113.0"/>
+  </g>
+</svg>

@@ -102,9 +102,28 @@ impl Application {
         let verified_identity = match event {
             ManagerEvent::DeviceReady { mac, .. } => {
                 let manager = self.manager.lock_recover().clone();
-                manager
+                let identity = manager
                     .as_ref()
-                    .and_then(|m| crate::app::device_lifecycle::read_asha_identity(m, mac))
+                    .and_then(|m| crate::app::device_lifecycle::read_asha_identity(m, mac));
+                // The microphone-row support signal (v2): the
+                // external-volume characteristic's presence on the
+                // device's GATT surface, observed on the SAME
+                // sanctioned thread. An aid without it hides the GUI's
+                // microphone row instead of showing a dead slider.
+                let mic_supported = manager.as_ref().is_some_and(|m| {
+                    m.device(mac)
+                        .map(|device| {
+                            device
+                                .characteristics
+                                .iter()
+                                .any(|c| c.uuid == asha_bluetooth::bluez::ASHA_EXTERNAL_VOLUME_UUID)
+                        })
+                        .unwrap_or(false)
+                });
+                self.device_lifecycle
+                    .lock_recover()
+                    .set_mic_supported(mac, mic_supported);
+                identity
             }
             _ => None,
         };
@@ -371,6 +390,36 @@ impl Application {
                 crate::ring::compile_ring_regex(&self.config.resolver, |m| self.logger.warn(m))
             });
             if let Some(stats) = crate::ring::parse_ring_line(ring_regex, line) {
+                // The EVENT-DRIVEN streaming RSSI feed (v2): the
+                // sink's per-second line carries what each EAR
+                // reported (`Rssi: <l>, <r>`, parsed into
+                // stats.rssi_l/r). Route the observation into the
+                // per-device telemetry by the resolved ASHA side and
+                // publish DeviceTelemetry — the GUI's existing
+                // subscription refreshes the Rssi labels IN PLACE.
+                // Absent tail (None) or the sink's `0, 0` "no side
+                // reported" marker publishes nothing new (0 stores
+                // as None — never a fabricated value).
+                if stats.rssi_l.is_some() || stats.rssi_r.is_some() {
+                    let mut feeds: Vec<String> = Vec::new();
+                    {
+                        let mut lifecycle = self.device_lifecycle.lock_recover();
+                        for (side, mac) in lifecycle.macs_by_side() {
+                            let rssi = match side {
+                                Side::Left => stats.rssi_l,
+                                Side::Right => stats.rssi_r,
+                            };
+                            if let Some(rssi) = rssi {
+                                lifecycle.observe_stream_rssi(&mac, rssi);
+                                feeds.push(mac);
+                            }
+                        }
+                    }
+                    for mac in feeds {
+                        self.event_bus
+                            .publish(&asha_core::events::Event::DeviceTelemetry { mac });
+                    }
+                }
                 let (lat1, lat2) = self.runtime.get_latencies();
                 let pl = self.packet_loss.lock_recover();
                 if pl.feed(&stats) {

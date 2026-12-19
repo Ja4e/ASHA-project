@@ -108,6 +108,12 @@ thread_local! {
     static RSSI_SLIDERS: RefCell<Vec<gtk::Scale>> = const { RefCell::new(Vec::new()) };
     static DEVICES_LABEL: RefCell<Option<gtk::Label>> = const { RefCell::new(None) };
     static COMBINER_WIDGETS: RefCell<Option<CombinerLive>> = const { RefCell::new(None) };
+    /// The combiner-only body rows the v2 visibility rules gate on
+    /// the runtime enabled state (the save row, both per-side
+    /// target/channel/latency rows, the devices label): collected
+    /// during the build and folded into `CombinerLive`'s flip list
+    /// so the LIVE toggle flips them in place, no rebuild.
+    static COMBINER_GATED_ROWS: RefCell<Vec<gtk::Widget>> = const { RefCell::new(Vec::new()) };
     /// The combiner section's per-side OUTPUT DEVICE dropdowns, for
     /// the in-place refresh (items + selection).
     static DROPDOWN1: RefCell<Option<gtk::DropDown>> = const { RefCell::new(None) };
@@ -128,6 +134,10 @@ thread_local! {
     /// The live device labels (side → name/battery/rssi) and the
     /// sink-name row, for the inspection snapshot below.
     static DEVICE_LABELS: RefCell<Vec<(VolumeSide, [gtk::Label; 3])>> =
+        const { RefCell::new(Vec::new()) };
+    /// The v2 "Id:" row's value label per side (present only when the
+    /// device provided an identity; updated in place).
+    static DEVICE_ID_LABELS: RefCell<Vec<(VolumeSide, gtk::Label)>> =
         const { RefCell::new(Vec::new()) };
     static SINK_NAME_LABEL: RefCell<Option<gtk::Label>> = const { RefCell::new(None) };
     /// The route probe's degradation notice label (system volume
@@ -213,6 +223,12 @@ pub struct DeviceWidgetState {
     pub stream_draws_value: bool,
     /// Whether the microphone slider draws its numerical value.
     pub mic_draws_value: bool,
+    /// Whether the microphone ROW renders at all (v2: the device's
+    /// `mic_supported` GATT signal AND `GTK.SHOW_MICROPHONE`).
+    pub mic_visible: bool,
+    /// The "Id:" row's identity text (v2: MAC + HiSync; empty when
+    /// the row is hidden because nothing is known).
+    pub identity: String,
 }
 
 /// The live window's widget state (the inspection snapshot): the
@@ -243,6 +259,12 @@ pub struct SliderSnapshot {
     /// disabled combiner hides them — the verification path for the
     /// in-place visibility flip).
     pub latency_visible: Option<bool>,
+    /// Whether the combiner-only BODY rows (v2: the save row, both
+    /// per-side target/channel rows, the devices label — folded into
+    /// the same flip list) are VISIBLE (None: no combiner section).
+    /// The verification path for the disabled-combiner's "no dead
+    /// controls" rule.
+    pub combiner_body_visible: Option<bool>,
     /// The dropdowns' current sink list (the raw names; None: no
     /// combiner section).
     pub target_items: Option<Vec<String>>,
@@ -295,6 +317,7 @@ fn device_widget_state(side: VolumeSide) -> DeviceWidgetState {
             state.mic_volume = mic.value() as i64;
             state.stream_draws_value = stream.draws_value();
             state.mic_draws_value = mic.draws_value();
+            state.mic_visible = mic.is_visible();
         }
     });
     DEVICE_LABELS.with(|labels| {
@@ -303,6 +326,13 @@ fn device_widget_state(side: VolumeSide) -> DeviceWidgetState {
                 state.name = name.label().to_string();
                 state.battery = battery.label().to_string();
                 state.rssi = rssi.label().to_string();
+            }
+        }
+    });
+    DEVICE_ID_LABELS.with(|labels| {
+        for (label_side, identity) in labels.borrow().iter() {
+            if *label_side == side {
+                state.identity = identity.label().to_string();
             }
         }
     });
@@ -575,6 +605,9 @@ struct Shared {
     /// The window title (the app resolves `GTK.WINDOW_TITLE`; the
     /// default is the C++ reference's "ASHA Devices").
     title: String,
+    /// The window/Alt-Tab icon name (the bundled
+    /// hearing-accessibility logo, resolved at window build).
+    icon_name: String,
     /// Re-feeds the window model on every (re)open — runs on the
     /// CALLING thread, never inside the GUI thread.
     feed: Arc<dyn Fn() -> OriginalWindowModel + Send + Sync>,
@@ -592,6 +625,13 @@ struct Shared {
     /// First-run setup write channels; `None` keeps setup out of the
     /// window (management grid only).
     setup: Option<SetupActions>,
+    /// The window's minimum width (the v2 natural-sizing floor;
+    /// `GTK.WINDOW_MIN_WIDTH`, 360 by default).
+    window_min_width: i32,
+    /// Whether the microphone row may render at all
+    /// (`GTK.SHOW_MICROPHONE`, the config kill-switch — a device's
+    /// `mic_supported` GATT signal must ALSO hold).
+    show_microphone: bool,
     /// Set when the window has actually mapped (the map signal), so
     /// `open` reports an honest success. Set again when the GUI
     /// thread ends, so waiters never hang.
@@ -607,6 +647,17 @@ struct Shared {
 pub struct OriginalHostConfig {
     /// The window title.
     pub title: String,
+    /// The window/Alt-Tab icon name (the bundled hearing-accessibility
+    /// logo, `asha-manager`; resolved through the system icon theme
+    /// with a bundled-assets search-path fallback).
+    pub icon_name: String,
+    /// The window's minimum width (`GTK.WINDOW_MIN_WIDTH`; the
+    /// default-size floor under the natural −1×−1 sizing).
+    pub window_min_width: i32,
+    /// Whether the microphone row may render at all
+    /// (`GTK.SHOW_MICROPHONE`, true by default — the per-device
+    /// `mic_supported` GATT signal gates it further).
+    pub show_microphone: bool,
     /// The window-model feeder (the app feeds it from the
     /// device-lifecycle registry).
     pub model_feed: Arc<dyn Fn() -> OriginalWindowModel + Send + Sync>,
@@ -645,6 +696,9 @@ impl Default for OriginalHost {
     fn default() -> Self {
         Self::new(OriginalHostConfig {
             title: "ASHA Manager".to_owned(),
+            icon_name: crate::icon::ICON_NAME.to_owned(),
+            window_min_width: 360,
+            show_microphone: true,
             model_feed: Arc::new(OriginalWindowModel::default),
             combiner: None,
             latency: None,
@@ -663,6 +717,9 @@ impl OriginalHost {
         Self {
             shared: Arc::new(Shared {
                 title: config.title,
+                icon_name: config.icon_name,
+                window_min_width: config.window_min_width,
+                show_microphone: config.show_microphone,
                 feed: config.model_feed,
                 combiner: config.combiner,
                 latency: config.latency,
@@ -830,6 +887,18 @@ impl OriginalHost {
                     w.borrow().as_ref().map(|live| {
                         live.latency_widgets
                             .first()
+                            .is_some_and(|widget| widget.is_visible())
+                    })
+                }),
+                // The v2 gated body: the LAST entries of the same
+                // flip list (the save row, both per-side rows and the
+                // devices label were appended after the latency
+                // widgets) — the disabled-combiner "no dead
+                // controls" verification.
+                combiner_body_visible: COMBINER_WIDGETS.with(|w| {
+                    w.borrow().as_ref().map(|live| {
+                        live.latency_widgets
+                            .last()
                             .is_some_and(|widget| widget.is_visible())
                     })
                 }),

@@ -397,7 +397,7 @@ impl DiscoverySession {
             let _ = self.transport.stop();
         }
         // Global Discovering=true never establishes OUR ownership.
-        tracing::info!("[BT-DISCOVERY] StartDiscovery requested on the adapter");
+        tracing::debug!("[BT-DISCOVERY] StartDiscovery requested on the adapter");
         if let Err(e) = self.transport.start() {
             // The error name (when the reply carried one) plus the
             // message, for the in-progress classification.

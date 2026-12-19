@@ -54,6 +54,13 @@ pub fn feed_model(
         // BlueZ alias/RSSI/Battery1 and the volumes the application
         // confirmed): the fields the port left hard-coded to None —
         // the GUI's "no device info" symptom.
+        // The identity line (v2 "Id:" row): the MAC plus the ASHA
+        // HiSync id once verified — whatever the device has provided.
+        let identity = match snap.asha.as_ref() {
+            Some(asha) => format!("{} · HiSync 0x{:x}", snap.identity, asha.hi_sync_id),
+            None if !snap.identity.is_empty() => snap.identity.clone(),
+            None => String::new(),
+        };
         let device = OriginalDeviceModel {
             alias: snap.alias.clone(),
             battery: snap.battery,
@@ -63,6 +70,8 @@ pub fn feed_model(
             // device-specific one is the more recent authority).
             stream_volume: snap.stream_volume.or(applied_stream_volume),
             mic_volume: snap.mic_volume,
+            mic_supported: snap.mic_supported,
+            identity,
             streaming: snap.streaming,
             last_error: snap.last_error.clone(),
         };

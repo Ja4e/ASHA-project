@@ -214,7 +214,7 @@ impl HardwareDispatcher for AshaOutputDispatcher {
                 for mac in &this_macs {
                     let ok = this_write(mac, byte);
                     logger.info(&format!(
-                        "[OUTPUT-VOLUME] ASHA GATT volume write to {mac} (sink {sink_for_log}) \
+                        "ASHA GATT volume write to {mac} (sink {sink_for_log}) \
                          byte {byte}: {}",
                         if ok { "confirmed" } else { "NOT confirmed" }
                     ));
@@ -308,7 +308,7 @@ impl HardwareDispatcher for MediaTransportOutputDispatcher {
                     Ok(true) => {}
                     Ok(false) => {
                         logger.warn(&format!(
-                            "[OUTPUT-VOLUME] {sink_for_log}: the transport is NOT acquired by \
+                            "{sink_for_log}: the transport is NOT acquired by \
                              this application (the audio server holds it) — the hardware write \
                              is not attempted; the output is reported as a capability limitation"
                         ));
@@ -330,7 +330,7 @@ impl HardwareDispatcher for MediaTransportOutputDispatcher {
                         Ok(Some(readback)) if readback == clamped => HardwareWriteResult::Confirmed,
                         Ok(Some(readback)) => {
                             logger.warn(&format!(
-                                "[OUTPUT-VOLUME] {sink_for_log}: transport write {clamped} read \
+                                "{sink_for_log}: transport write {clamped} read \
                                  back {readback} (the remote has not applied it)"
                             ));
                             HardwareWriteResult::ReadbackMismatch {
@@ -340,21 +340,19 @@ impl HardwareDispatcher for MediaTransportOutputDispatcher {
                         }
                         Ok(None) => {
                             logger.warn(&format!(
-                                "[OUTPUT-VOLUME] {sink_for_log}: the transport lost its Volume \
+                                "{sink_for_log}: the transport lost its Volume \
                                  property mid-write"
                             ));
                             HardwareWriteResult::TransportVanished
                         }
                         Err(e) => {
-                            logger.warn(&format!(
-                                "[OUTPUT-VOLUME] {sink_for_log}: transport readback failed: {e}"
-                            ));
+                            logger.warn(&format!("{sink_for_log}: transport readback failed: {e}"));
                             HardwareWriteResult::Failed(format!("readback failed: {e}"))
                         }
                     },
                     Err(e) => {
                         logger.warn(&format!(
-                            "[OUTPUT-VOLUME] {sink_for_log}: transport volume write to {mac} \
+                            "{sink_for_log}: transport volume write to {mac} \
                              FAILED: {e}"
                         ));
                         // The TYPED verdict (finding 4): a vanished
@@ -537,14 +535,14 @@ impl HardwareDispatcher for PipewireNodeVolumeDispatcher {
             Box::new(move || match publish(&sink, raw_for_log) {
                 Ok(()) => {
                     logger.info(&format!(
-                        "[OUTPUT-VOLUME] {sink}: PipeWire-mediated hardware volume confirmed at \
+                        "{sink}: PipeWire-mediated hardware volume confirmed at \
                          raw {raw_for_log} (the transport owner executed the write)"
                     ));
                     HardwareWriteResult::Confirmed
                 }
                 Err(e) => {
                     logger.warn(&format!(
-                        "[OUTPUT-VOLUME] {sink}: PipeWire-mediated volume publish FAILED: {e}"
+                        "{sink}: PipeWire-mediated volume publish FAILED: {e}"
                     ));
                     // A node that left the graph (device departure,
                     // PipeWire restart) is a VANISHED surface, not a

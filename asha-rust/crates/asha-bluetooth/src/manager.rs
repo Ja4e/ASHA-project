@@ -447,21 +447,21 @@ impl BluetoothManager {
             if self.wanted_discovery.load(Ordering::Relaxed) {
                 let restored = self.discovery.ensure();
                 tracing::info!(
-                    "[BT-DISCOVERY] discovery restoration after adapter READY: owned={}                      wanted={} generation={}",
+                    "[BT-DISCOVERY] discovery restoration after adapter READY: owned={} wanted={} generation={}",
                     restored,
                     self.wanted_discovery.load(Ordering::Relaxed),
                     snapshot.generation
                 );
             }
             tracing::info!(
-                "[BT-MANAGER] adapter READY generation={}: availability verified;                  discovery restored under existing policy; pending reconnect workers resume",
+                "[BT-MANAGER] adapter READY generation={}: availability verified; discovery restored under existing policy; pending reconnect workers resume",
                 snapshot.generation
             );
             self.wake_scanner();
         } else {
             self.discovery.invalidate(true);
             tracing::info!(
-                "[BT-MANAGER] adapter state={} generation={}: discovery suspended;                  reconnect workers suspended; Connect dispatch gated",
+                "[BT-MANAGER] adapter state={} generation={}: discovery suspended; reconnect workers suspended; Connect dispatch gated",
                 snapshot.state,
                 snapshot.generation
             );
@@ -539,7 +539,7 @@ impl BluetoothManager {
                     if self.monitor.adapter_state().is_ready() {
                         if self.discovery.owned() {
                             tracing::debug!(
-                                "[BT-DISCOVERY] discovery already restored after BlueZ                                  restart; skipping duplicate StartDiscovery"
+                                "[BT-DISCOVERY] discovery already restored after BlueZ restart; skipping duplicate StartDiscovery"
                             );
                         } else {
                             self.discovery.invalidate(false);
@@ -550,7 +550,7 @@ impl BluetoothManager {
                     } else {
                         self.discovery.invalidate(false);
                         tracing::info!(
-                            "[BT-DISCOVERY] BlueZ restarted while adapter state={};                              discovery remains suspended until READY",
+                            "[BT-DISCOVERY] BlueZ restarted while adapter state={}; discovery remains suspended until READY",
                             self.monitor.adapter_state()
                         );
                     }
@@ -623,7 +623,7 @@ impl BluetoothManager {
                     self.process_adapter_power_snapshot(snapshot.clone());
                     if !snapshot.state.is_ready() {
                         tracing::info!(
-                            "[BT-ADAPTER] adapter-induced disconnect of {mac} while adapter                              state={} generation={}: recovery suppressed until READY",
+                            "[BT-ADAPTER] adapter-induced disconnect of {mac} while adapter state={} generation={}: recovery suppressed until READY",
                             snapshot.state,
                             snapshot.generation
                         );
@@ -646,7 +646,7 @@ impl BluetoothManager {
                         self.reconnect.cancel(&mac);
                     } else {
                         tracing::info!(
-                            "[BT-ADAPTER] adapter-induced removal of {mac} while adapter                              state={} generation={}: ordinary reconnect loop suppressed,                              pending reconnect history preserved",
+                            "[BT-ADAPTER] adapter-induced removal of {mac} while adapter state={} generation={}: ordinary reconnect loop suppressed, pending reconnect history preserved",
                             snapshot.state,
                             snapshot.generation
                         );
