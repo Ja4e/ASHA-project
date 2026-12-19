@@ -1,16 +1,21 @@
 # ASHA Manager 0.0.1 — packaging
 
-One source tree, five formats. All of them ship the same three
-binaries + the `asha-manager` icon + the desktop launcher, so the
-window icon and Alt-Tab look identical everywhere.
+One source tree, five package formats. All of them ship the same two
+binaries (`asha-manager`, `asha-sink-app`) + the complete
+`assets/icons/hicolor` theme + the desktop launcher, so the window icon
+and Alt-Tab logo look identical everywhere. The same theme is copied
+beside `target/release/asha-manager` by the build script, so a plain
+`cargo build --release` development run also shows the icon.
 
-| Format | Build command (needs) | Output |
+| Format | Build command (needs) | Output (all include the hicolor icon theme) |
 | --- | --- | --- |
-| deb | `packaging/build-deb.sh` (dpkg-deb only) | `dist/asha-manager_0.0.1_amd64.deb` |
-| rpm | `rpmbuild -bb packaging/rpm/asha-manager.spec` (rpmbuild) | `dist/RPMS/x86_64/asha-manager-0.0.1-1.*.rpm` |
+| deb | `packaging/build-deb.sh` (dpkg-deb or ar/tar) | `dist/asha-manager_0.0.1_amd64.deb` |
+| rpm | `packaging/build-rpm.sh` (rpmbuild) | `dist/asha-manager_0.0.1-1.x86_64.rpm` |
+| AppDir | `packaging/build-appdir.sh` | `dist/AppDir/` and `dist/ASHA_Manager-0.0.1-x86_64.AppDir.tar.gz` |
 | AppImage | `packaging/build-appdir.sh` + `packaging/appimage/build-appimage.sh` (linuxdeploy) | `dist/ASHA_Manager-0.0.1-x86_64.AppImage` |
-| Flatpak | `flatpak-builder --force-clean dist/flatpak-build packaging/flatpak/io.github.ja4e.asha-manager.json` (flatpak, org.gnome.Sdk 47) | a local install + `flatpak build-export` |
-| snap | `snapcraft --use-lxd` from the repo root (snapcraft+LXD) | `.snap` in the root |
+| Flatpak | `packaging/flatpak/build-flatpak.sh` (flatpak-builder + org.gnome.Sdk//47) | `dist/ASHA_Manager_0.0.1_x86_64.flatpak` |
+| snap | `packaging/snap/build-snap.sh` (mksquashfs) | `dist/asha-manager_0.0.1_amd64.snap` |
+| metadata | `packaging/build-meta.sh` | `dist/ASHA_Manager_0.0.1_metadata.tar.gz` (desktop, AppStream, icons) |
 
 `packaging/build-all.sh` runs everything the local machine can:
 release binaries → deb → AppDir, and prints the exact command for the

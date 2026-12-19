@@ -99,8 +99,9 @@ The helper checks the working tree/remote push state, runs the docs and
 registry gates plus the required-mode workspace tests (pass
 `--skip-tests` only when a separate run is already recorded), builds the
 locked release binaries, compiles the PO catalogs into a temporary
-artifact directory, builds the `.deb`, portable `AppDir` tarball and
-AppImage when linuxdeploy is available, validates `ASHA-release.zip`,
+artifact directory, builds the `.deb`, portable `AppDir` tarball, AppImage, RPM, Flatpak
+bundle, Snap, and desktop/AppStream metadata tarball, validates
+`ASHA-release.zip`,
 and creates/updates the GitHub release with all assets. Authentication
 comes from `GITHUB_TOKEN`/`GH_TOKEN` or the stored `github.com` git
 credential; `gh` is not required. `--dry-run` stops after building and

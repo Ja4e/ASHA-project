@@ -74,11 +74,13 @@ pub(super) fn destroy_tracked_window() {
 /// line saying which path won):
 /// 1. the system icon theme (installed packages register
 ///    `asha-manager` in the standard hicolor directories);
-/// 2. the bundled assets fallback: `<exe_dir>/../../assets/icons`
-///    (a `target/release` or unpacked-tree layout) and
-///    `<exe_dir>/../share/icons` (a relocated prefix) are prepended
-///    to the theme's search path, so a bare binary tree shows the
-///    icon too.
+/// 2. the bundled assets fallback: `<exe_dir>/assets/icons` (copied
+///    beside `target/{debug,release}` at build time), the repo root
+///    `<exe_dir>/../../../assets/icons`, the older
+///    `<exe_dir>/../../assets/icons` layout, and
+///    `<exe_dir>/../share/icons` / `<exe_dir>/../icons` (relocated
+///    prefixes such as AppDir) are prepended to the theme's search
+///    path, so a bare binary tree shows the icon too.
 ///
 /// A missing icon leaves the default (no window icon) — never an
 /// error: the GUI's function is device management, and every desktop
@@ -89,7 +91,13 @@ pub(super) fn apply_window_icon(icon_name: &str) {
     let mut added = 0;
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            for rel in ["../../assets/icons", "../share/icons", "../icons"] {
+            for rel in [
+                "assets/icons",
+                "../../../assets/icons",
+                "../../assets/icons",
+                "../share/icons",
+                "../icons",
+            ] {
                 let cand = dir.join(rel);
                 if cand.is_dir() {
                     let theme = gtk4::IconTheme::for_display(

@@ -205,6 +205,10 @@ def build_artifacts(version: str, artifact_dir: Path):
         'tar', '--sort=name', '--owner=0', '--group=0', '--numeric-owner',
         '-C', str(dist), '-czf', str(appdir_tgz), 'AppDir',
     ])
+    run(['bash', 'packaging/build-meta.sh'], env=env)
+    run(['bash', 'packaging/build-rpm.sh'], env=env)
+    run(['bash', 'packaging/flatpak/build-flatpak.sh'], env=env)
+    run(['bash', 'packaging/snap/build-snap.sh'], env=env)
     linuxdeploy = os.environ.get('LINUXDEPLOY') or shutil.which('linuxdeploy')
     if linuxdeploy:
         appimage_env = dict(env, LINUXDEPLOY=linuxdeploy)
@@ -231,12 +235,14 @@ def collect_assets(dist: Path, version: str):
     names = [
         f'asha-manager_{version}_amd64.deb',
         f'ASHA_Manager-{version}-x86_64.AppDir.tar.gz',
+        f'ASHA_Manager-{version}-x86_64.AppImage',
+        f'asha-manager_{version}-1.x86_64.rpm',
+        f'ASHA_Manager_{version}_x86_64.flatpak',
+        f'asha-manager_{version}_amd64.snap',
+        f'ASHA_Manager_{version}_metadata.tar.gz',
         'ASHA-release.zip',
     ]
     assets = [dist / name for name in names]
-    assets += sorted(dist.glob('*.AppImage'))
-    assets += sorted(dist.glob('*.rpm'))
-    assets += sorted(dist.glob('*.snap'))
     missing = [str(p) for p in assets if not p.is_file() or p.stat().st_size == 0]
     if missing:
         raise ReleaseError('missing expected release artifacts: ' + ', '.join(missing))
@@ -253,8 +259,9 @@ See `CHANGELOG.md` for the full release details.
 {asset_lines}
 
 `ASHA-release.zip` is the source/documentation archive and has passed
-`check_archive_clean.py`. The `.deb`, AppDir tarball, and AppImage (when
-built) are compiled packages built from the same locked release binaries.
+`check_archive_clean.py`. The `.deb`, AppDir tarball, AppImage, RPM,
+Flatpak bundle, Snap, and metadata tarball are compiled/installable
+packages built from the same locked release binaries.
 
 ### Verification and scope
 - Release gates run before publication: `cargo fmt --all -- --check`,

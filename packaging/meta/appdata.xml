@@ -9,6 +9,8 @@
     profile over Bluetooth LE. Volume, latency and device management
     are provided by a native GTK4 interface.</p>
   </description>
+  <icon type="stock">asha-manager</icon>
+  <launchable type="desktop-id">io.github.ja4e.asha-manager.desktop</launchable>
   <project_license>AGPL-3.0-or-later</project_license>
   <metadata_license>CC0-1.0</metadata_license>
   <releases>
