@@ -46,7 +46,6 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
-import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -320,26 +319,21 @@ def get_release(token: str, repo: str, tag: str):
 
 
 def upload_asset(token: str, upload_url: str, path: Path):
-    boundary = '----asha' + uuid.uuid4().hex
-    content = path.read_bytes()
+    """Upload the raw asset bytes.
+
+    The GitHub release upload endpoint takes the file as the request body
+    with the asset name already supplied in the ?name= query parameter;
+    wrapping it in multipart/form-data makes GitHub store the multipart
+    envelope as the asset content.
+    """
+    data = path.read_bytes()
     ctype = mimetypes.guess_type(path.name)[0] or 'application/octet-stream'
-    parts = [
-        f'--{boundary}\r\nContent-Disposition: form-data; name="name"\r\n\r\n{path.name}\r\n'.encode(),
-        f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{path.name}"\r\nContent-Type: {ctype}\r\n\r\n'.encode()
-        + content + b'\r\n',
-        f'--{boundary}--\r\n'.encode(),
-    ]
-    data = b''.join(parts)
     url = upload_url.split('{')[0] + '?name=' + urllib.parse.quote(path.name)
-    return upload_multipart(token, url, data, boundary)
-
-
-def upload_multipart(token: str, url: str, data: bytes, boundary: str):
     headers = {
         'Authorization': f'Bearer {token}',
         'Accept': 'application/vnd.github+json',
         'User-Agent': 'asha-release-script',
-        'Content-Type': f'multipart/form-data; boundary={boundary}',
+        'Content-Type': ctype,
         'Content-Length': str(len(data)),
     }
     req = urllib.request.Request(url, data=data, headers=headers, method='POST')
