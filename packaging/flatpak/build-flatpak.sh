@@ -21,8 +21,16 @@ mkdir -p "$PAYLOAD/bin" "$PAYLOAD/icons" "$PAYLOAD/share/applications" \
 install -m 0755 "$TG/asha-manager" "$PAYLOAD/bin/asha-manager"
 install -m 0755 "$TG/asha-sink-app" "$PAYLOAD/bin/asha-sink-app"
 cp -r "$ROOT/assets/icons/hicolor" "$PAYLOAD/icons/hicolor"
-install -m 0644 "$ROOT/packaging/meta/asha-manager.desktop" \
-  "$PAYLOAD/share/applications/io.github.ja4e.asha-manager.desktop"
+# Flatpak's desktop/icon export validation expects the desktop Icon=
+# value to match the app id. Keep the asha-manager icon name too (the
+# GTK window sets it by name), and add the app-id alias for the launcher.
+find "$PAYLOAD/icons/hicolor" -type f -name 'asha-manager.*' | while IFS= read -r icon; do
+  ext="${icon##*.}"
+  cp "$icon" "$(dirname "$icon")/io.github.ja4e.asha-manager.${ext}"
+done
+sed 's/^Icon=.*/Icon=io.github.ja4e.asha-manager/' \
+  "$ROOT/packaging/meta/asha-manager.desktop" \
+  > "$PAYLOAD/share/applications/io.github.ja4e.asha-manager.desktop"
 install -m 0644 "$ROOT/packaging/meta/appdata.xml" \
   "$PAYLOAD/share/metainfo/io.github.ja4e.asha-manager.appdata.xml"
 if [ -d "$LOCALE" ]; then
@@ -63,9 +71,11 @@ cat > "$WORK/manifest.json" <<JSON
 }
 JSON
 REPO="$WORK/repo"
-flatpak-builder --force-clean --disable-rofiles-fuse \
-  --repo="$REPO" --default-branch=stable \
-  "$WORK/build" "$WORK/manifest.json"
+# Run from the temporary work directory: flatpak-builder otherwise
+# creates .flatpak-builder/ in the caller's checkout.
+( cd "$WORK" && flatpak-builder --force-clean --disable-rofiles-fuse \
+    --repo="$REPO" --default-branch=stable \
+    "$WORK/build" "$WORK/manifest.json" )
 mkdir -p "$DIST"
 OUT="$DIST/ASHA_Manager_${VERSION}_x86_64.flatpak"
 flatpak build-bundle --arch=x86_64 "$REPO" "$OUT" io.github.ja4e.asha-manager stable

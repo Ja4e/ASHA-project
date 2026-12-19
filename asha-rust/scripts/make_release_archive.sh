@@ -32,6 +32,7 @@ CHECK="$HERE/check_archive_clean.py"
     -x "*.profraw" -x "*.profdata" \
     -x "*.log" -x "*/*.log" \
     -x "dist/*" -x "dist" -x "*/dist/*" -x "*/dist" \
+    -x ".flatpak-builder/*" -x ".flatpak-builder" -x "*/.flatpak-builder/*" -x "*/.flatpak-builder" \
     -x "*.deb" -x "*/*.deb" -x "*.rpm" -x "*/*.rpm" \
     -x "*.AppImage" -x "*/*.AppImage" -x "*.snap" -x "*/*.snap" \
     -x "*.mo" -x "*/*.mo" \
