@@ -25,7 +25,9 @@ sed "s/^Version:.*/Version:        ${VERSION}/; s/^Source0:.*/Source0:        as
 # Do not leak the release script's temp DIST_DIR/LOCALE_DIR into the
 # RPM build: compile_po.py must write to the unpacked source tree's
 # dist/locale, which %install copies into the package.
-env -u DIST_DIR -u LOCALE_DIR rpmbuild --nodeps --define "_topdir $TOP" -bb "$TOP/SPECS/asha-manager.spec"
+env -u DIST_DIR -u LOCALE_DIR rpmbuild --nodeps \
+  --define "_topdir $TOP" --define "debug_package %{nil}" \
+  -bb "$TOP/SPECS/asha-manager.spec"
 RPM_FILE="$(find "$TOP/RPMS" -type f -name '*.rpm' | head -n1)"
 [ -n "$RPM_FILE" ] || { echo "rpmbuild produced no .rpm" >&2; exit 1; }
 mkdir -p "$DIST"
