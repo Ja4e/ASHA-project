@@ -77,7 +77,9 @@ reproducible-build procedure: [docs/BUILDING.md](docs/BUILDING.md).
 
 ## Installation and building
 
-There is no published binary release yet. Build from source:
+Release packages and the source archive are published on
+[GitHub Releases](https://github.com/Ja4e/ASHA-project/releases). Build
+from source:
 
 ```bash
 git clone <this repository>

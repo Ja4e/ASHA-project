@@ -39,3 +39,11 @@ fresh-cargo/
 # Coverage profiling artifacts
 *.profraw
 *.profdata
+# Packaging outputs — built locally / by the release script, attached to
+# GitHub releases, never committed (keeps the source archive small).
+/dist/
+*.deb
+*.rpm
+*.AppImage
+*.snap
+*.mo

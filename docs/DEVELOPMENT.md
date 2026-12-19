@@ -82,7 +82,40 @@ cd asha-rust && cargo test --workspace
 
 ## Release / archive procedure
 
-The reproducible release check used for this repository:
+Compiled packages and generated files live under `dist/` locally, are
+ignored by git, and are never committed or included in the source
+archive. Use the release helper to validate, build and publish a
+version:
+
+```bash
+# Build/validate locally (artifacts go to a temporary directory):
+python3 -B tools/release.py --version 0.0.1 --notes-file release-notes.md
+
+# Or only build/check the artifacts without contacting GitHub:
+python3 -B tools/release.py --build-only --skip-tests --artifacts-dir /tmp/asha-release-0.0.1
+```
+
+The helper checks the working tree/remote push state, runs the docs and
+registry gates plus the required-mode workspace tests (pass
+`--skip-tests` only when a separate run is already recorded), builds the
+locked release binaries, compiles the PO catalogs into a temporary
+artifact directory, builds the `.deb`, portable `AppDir` tarball and
+AppImage when linuxdeploy is available, validates `ASHA-release.zip`,
+and creates/updates the GitHub release with all assets. Authentication
+comes from `GITHUB_TOKEN`/`GH_TOKEN` or the stored `github.com` git
+credential; `gh` is not required. `--dry-run` stops after building and
+prints the upload plan; `--update-existing` replaces same-named assets
+on an existing release.
+
+GitHub Actions also builds and attaches the packages automatically:
+[`.github/workflows/release.yml`](../.github/workflows/release.yml)
+runs on every published release and `v*` tag push (and manually via
+`workflow_dispatch` with a tag). Because the repository contains no
+compiled outputs, `ASHA-release.zip` stays a small source-only archive.
+
+For an independent reproducibility check, the source archive still has
+to build from an empty-target extraction and the recorded suite result
+must be updated in [TESTING.md](TESTING.md):
 
 ```bash
 git archive HEAD -o /tmp/asha-src.zip         # or export a clean tree
@@ -92,9 +125,6 @@ cargo build --release --locked
 cargo test --workspace
 sha256sum target/release/asha-manager target/release/asha-sink-app
 ```
-
-A release archive must build from the empty-target extraction and the
-recorded suite result must be updated in [TESTING.md](TESTING.md).
 
 ## Commit style
 

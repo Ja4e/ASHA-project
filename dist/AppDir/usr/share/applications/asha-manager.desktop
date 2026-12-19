@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=ASHA Manager
-Comment=Manage ASHA Bluetooth hearing aids
-Exec=asha-manager
-Icon=asha-manager
-Terminal=false
-Categories=Utility;Accessibility;AudioVideo;Audio;
-StartupWMClass=asha-manager

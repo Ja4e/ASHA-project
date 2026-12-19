@@ -101,6 +101,10 @@ FOREIGN_FLAGS = frozenset({
     '--no', '--all', '--test', '--no-fail-fast',  # doc-text fragments (cargo notation)
     # cargo, quoted in the Rust migration/recovery docs
     '--check', '--write', '--fix', '--quick', '--run-tests', '--tests-result',
+    # tools/release.py options quoted in docs/DEVELOPMENT.md
+    '--notes-file', '--build-only', '--skip-tests', '--artifacts-dir',
+    '--dry-run', '--update-existing', '--tag', '--title', '--repo',
+    '--skip-build', '--allow-dirty', '--allow-unpushed', '--draft', '--prerelease',
     '--control_socket',   # vendored asha_pipewire_sink argument
     # cmake / ctest / cargo-test-runner options quoted in the phase reports
     '--build', '--target', '--test-dir', '--output-on-failure',

@@ -31,6 +31,10 @@ CHECK="$HERE/check_archive_clean.py"
     -x "__pycache__/*" -x "*/__pycache__/*" -x "*.pyc" -x "*.pyo" \
     -x "*.profraw" -x "*.profdata" \
     -x "*.log" -x "*/*.log" \
+    -x "dist/*" -x "dist" -x "*/dist/*" -x "*/dist" \
+    -x "*.deb" -x "*/*.deb" -x "*.rpm" -x "*/*.rpm" \
+    -x "*.AppImage" -x "*/*.AppImage" -x "*.snap" -x "*/*.snap" \
+    -x "*.mo" -x "*/*.mo" \
     -x "*.orig/*" -x "*.orig" -x "*.rej" -x "*.bak" )
 
 echo "built $OUT ($(du -h "$OUT" | cut -f1)) — validating…"

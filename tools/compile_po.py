@@ -15,13 +15,15 @@ exactly where `asha_i18n::install` looks.
 """
 from __future__ import annotations
 
+import argparse
+import os
 import struct
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PO = ROOT / "po"
-OUT = ROOT / "dist" / "locale"
+OUT = Path(os.environ.get("DIST_DIR", ROOT / "dist")) / "locale"
 
 MAGIC = 0x950412DE
 
@@ -135,7 +137,15 @@ def write_mo(pairs: dict[str, str], path: Path):
     path.write_bytes(out)
 
 
-def main() -> int:
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=OUT,
+        help="output locale tree (default: DIST_DIR/locale or dist/locale)",
+    )
+    args = parser.parse_args(argv)
     linguas = [
         l.strip()
         for l in (PO / "LINGUAS").read_text().splitlines()
@@ -150,9 +160,13 @@ def main() -> int:
             print(f"missing {po}", file=sys.stderr)
             return 1
         pairs = parse_po(po.read_text())
-        dest = OUT / lang / "LC_MESSAGES" / "asha-manager.mo"
+        dest = args.out / lang / "LC_MESSAGES" / "asha-manager.mo"
         write_mo(pairs, dest)
-        print(f"{dest.relative_to(ROOT)}: {len(pairs)} entries")
+        try:
+            shown = dest.relative_to(ROOT)
+        except ValueError:
+            shown = dest
+        print(f"{shown}: {len(pairs)} entries")
     return 0
 
 

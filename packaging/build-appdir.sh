@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
-# Assemble dist/AppDir — the AppImage payload (consumed by
+# Assemble <dist>/AppDir — the AppImage payload (consumed by
 # appimage/build-appimage.sh) and ALSO usable as a portable,
-# run-in-place tree: dist/AppRun starts the manager.
+# run-in-place tree: <dist>/AppDir/AppRun starts the manager.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 RUST="$ROOT/asha-rust"
 TG="${CARGO_TARGET_DIR:-$RUST/target}/release"
-APP="$ROOT/dist/AppDir"
+DIST="${DIST_DIR:-$ROOT/dist}"
+LOCALE="${LOCALE_DIR:-$ROOT/dist/locale}"
+APP="$DIST/AppDir"
 rm -rf "$APP"
-mkdir -p "$APP/usr/bin" "$APP/usr/share/applications" "$APP/usr/share/icons/hicolor" \
+mkdir -p "$DIST" "$APP/usr/bin" "$APP/usr/share/applications" "$APP/usr/share/icons/hicolor" \
          "$APP/usr/share/metainfo"
 
 install -m 0755 "$TG/asha-manager"  "$APP/usr/bin/asha-manager"
@@ -20,12 +22,12 @@ install -m 0644 "$ROOT/packaging/meta/appdata.xml" \
 cp -r "$ROOT/assets/icons/hicolor/." "$APP/usr/share/icons/hicolor/"
 # The compiled translations: the AppRun's bundled search path and the
 # system theme both resolve from here.
-if [ -d "$ROOT/dist/locale" ]; then
+if [ -d "$LOCALE" ]; then
   mkdir -p "$APP/usr/share/locale"
-  cp -r "$ROOT/dist/locale/." "$APP/usr/share/locale/"
+  cp -r "$LOCALE/." "$APP/usr/share/locale/"
 fi
 
-# AppImage convention: AppRun + the top-level icon/desktop pair.
+# AppDir convention: AppRun + the top-level icon/desktop pair.
 cat > "$APP/AppRun" <<'RUN'
 #!/usr/bin/env bash
 HERE="$(dirname "$(readlink -f "$0")")"

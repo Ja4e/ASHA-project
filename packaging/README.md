@@ -16,6 +16,17 @@ window icon and Alt-Tab look identical everywhere.
 release binaries → deb → AppDir, and prints the exact command for the
 formats whose toolchains are absent.
 
+`dist/` is **local build output, ignored by git and excluded from the
+source archive**: it holds the compiled binaries in `AppDir/`, the
+compiled `.mo` catalogs in `locale/`, and the built `.deb` / AppImage.
+It is never committed. For a release, `python3 -B tools/release.py`
+builds these artifacts into a temporary directory and attaches them to
+the GitHub release; the `release packages` GitHub Actions workflow
+rebuilds and attaches them automatically on every published release or
+version tag push (and can be run manually with a tag). The build
+scripts honour `DIST_DIR` / `LOCALE_DIR` to write somewhere other than
+`dist/`.
+
 ## What lands where (deb/rpm shown; the others mirror it)
 
 * `/usr/bin/asha-manager`, `/usr/bin/asha-sink-app` — the release binaries

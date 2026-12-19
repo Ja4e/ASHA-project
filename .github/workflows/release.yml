@@ -1,0 +1,92 @@
+# Build the compiled packages (deb, portable AppDir tarball, AppImage
+# when linuxdeploy is available) plus the validated source archive and
+# attach them to the GitHub release. Runs whenever a release is
+# published and whenever a version tag is pushed; workflow_dispatch can
+# rebuild/replace the assets for an existing release tag.
+name: release packages
+
+on:
+  release:
+    types: [published]
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and attach assets to (for example v0.0.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-assets-${{ github.event.release.tag_name || inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release-packages:
+    name: build packages and attach to release
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag || github.ref_name }}
+      APPIMAGE_EXTRACT_AND_RUN: "1"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.release.tag_name || inputs.tag || github.ref }}
+
+      - name: Ensure rustup is present and current
+        run: |
+          command -v rustup >/dev/null || (
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          )
+          rustup update rustup 2>/dev/null || rustup self update 2>/dev/null || true
+
+      - run: rustup toolchain install
+
+      - name: Install native and packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config clang libclang-dev \
+            libglib2.0-dev libgtk-4-dev libpipewire-0.3-dev libspa-0.2-dev \
+            xvfb dpkg-dev xz-utils
+
+      - name: Install linuxdeploy for AppImage (optional)
+        run: |
+          if curl -L --fail --retry 3 --max-time 180 \
+              -o "$RUNNER_TEMP/linuxdeploy.AppImage" \
+              "https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage"; then
+            chmod +x "$RUNNER_TEMP/linuxdeploy.AppImage"
+            echo "LINUXDEPLOY=$RUNNER_TEMP/linuxdeploy.AppImage" >> "$GITHUB_ENV"
+          else
+            echo "linuxdeploy download failed; the AppImage will be skipped"
+          fi
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: asha-rust
+
+      - name: Build validated source archive and compiled packages
+        run: |
+          python3 -B tools/release.py \
+            --build-only \
+            --skip-tests \
+            --allow-unpushed \
+            --tag "$RELEASE_TAG" \
+            --artifacts-dir "$GITHUB_WORKSPACE/release-artifacts"
+
+      - name: Attach packages to GitHub release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 -B tools/release.py \
+            --skip-build \
+            --skip-tests \
+            --update-existing \
+            --allow-unpushed \
+            --tag "$RELEASE_TAG" \
+            --artifacts-dir "$GITHUB_WORKSPACE/release-artifacts"
