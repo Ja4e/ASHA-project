@@ -37,6 +37,7 @@ dependencies = [
  "asha-core",
  "asha-gui",
  "asha-hardware",
+ "asha-i18n",
  "asha-mock-bluez",
  "asha-protocol",
  "libc",
@@ -118,6 +119,7 @@ version = "0.0.1"
 dependencies = [
  "asha-config",
  "asha-core",
+ "asha-i18n",
  "gtk4",
  "serde_json",
  "tempfile",
@@ -135,6 +137,10 @@ dependencies = [
  "serde_json",
  "tempfile",
 ]
+
+[[package]]
+name = "asha-i18n"
+version = "0.0.1"
 
 [[package]]
 name = "asha-mock-bluez"

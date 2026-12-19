@@ -167,6 +167,26 @@ is not tracked.
    before any Bluetooth or audio change. Fix the named setting and run
    again.
 
+
+## Translations
+
+ASHA Manager is translatable through standard gettext catalogs — no
+special tooling on the translator's side:
+
+```sh
+cp po/asha-manager-gui.pot po/fr.po     # the GUI strings
+cp po/asha-manager-logs.pot po/fr-logs.po   # (or merge both into fr.po)
+# fill the msgstr lines, add "fr" to po/LINGUAS, then:
+python3 tools/compile_po.py             # → dist/locale/fr/LC_MESSAGES
+```
+
+The runtime resolves the language from `APP.LANGUAGE` (config),
+`ASHA_LANGUAGE`, or the desktop locale (`LANGUAGE`/`LC_MESSAGES`),
+and falls back to English for any missing entry — a half-translated
+catalog never breaks the app. Dynamic log lines (with device names,
+MACs, paths) intentionally stay English: see the policy in
+`po/README.md`.
+
 ## Configuration
 
 **Precedence:** environment variable **>** command-line flag **>**

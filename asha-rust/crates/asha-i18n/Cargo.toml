@@ -1,0 +1,10 @@
+[package]
+name = "asha-i18n"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-dependency gettext tooling: PO parsing, MO (de)serialization and lookup, locale resolution, and the one-line translation lookup (t!/tr!) used by the GUI strings and the log funnel"
+
+[dependencies]
+
+[dev-dependencies]

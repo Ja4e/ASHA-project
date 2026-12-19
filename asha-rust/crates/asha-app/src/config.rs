@@ -212,6 +212,22 @@ pub fn create_default_config_file(path: &Path) -> Result<bool, String> {
     }
 }
 
+/// The language the app runs in (the i18n catalog to load):
+/// `APP.LANGUAGE` when set (a language code like `de` or `pt-BR` —
+/// only the primary subtag is honored, see `asha_i18n::language_subtag`),
+/// else the desktop locale environment (`LANGUAGE`/`LC_ALL`/
+/// `LC_MESSAGES`/`LANG` through `asha_i18n::resolve_language`).
+/// `None` = English (no catalog).
+pub fn resolve_app_language(resolver: &asha_config::ConfigResolver) -> Option<String> {
+    let explicit = resolver
+        .get("APP.LANGUAGE", asha_config::TypeHint::Str, None, None, None)
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(asha_i18n::language_subtag);
+    explicit.or_else(asha_i18n::resolve_language)
+}
+
 /// Startup diagnostic lines for first-run/empty configurations: the
 /// checked config path, whether a default was generated, the next
 /// action, and how to launch GTK setup. None once a non-empty device

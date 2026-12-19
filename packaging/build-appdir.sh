@@ -18,6 +18,12 @@ install -m 0644 "$ROOT/packaging/appimage/asha-manager.desktop" \
 install -m 0644 "$ROOT/packaging/meta/appdata.xml" \
                 "$APP/usr/share/metainfo/io.github.ja4e.asha-manager.appdata.xml"
 cp -r "$ROOT/assets/icons/hicolor/." "$APP/usr/share/icons/hicolor/"
+# The compiled translations: the AppRun's bundled search path and the
+# system theme both resolve from here.
+if [ -d "$ROOT/dist/locale" ]; then
+  mkdir -p "$APP/usr/share/locale"
+  cp -r "$ROOT/dist/locale/." "$APP/usr/share/locale/"
+fi
 
 # AppImage convention: AppRun + the top-level icon/desktop pair.
 cat > "$APP/AppRun" <<'RUN'
@@ -26,6 +32,9 @@ HERE="$(dirname "$(readlink -f "$0")")"
 export PATH="$HERE/usr/bin:$PATH"
 # The sink binary is co-installed; the manager finds it next to itself.
 export ASHA_SINK_SOURCE_TARGET_DIR="$HERE/usr/bin"
+# The bundled translations (asha-i18n falls back to the system
+# /usr/share/locale when absent).
+export ASHA_LOCALE_DIR="$HERE/usr/share/locale"
 exec "$HERE/usr/bin/asha-manager" "$@"
 RUN
 chmod 0755 "$APP/AppRun"

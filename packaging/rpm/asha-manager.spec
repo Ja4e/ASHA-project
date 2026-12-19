@@ -34,6 +34,10 @@ install -D -m 0644 ../assets/icons/hicolor/scalable/apps/asha-manager.svg \
   %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/asha-manager.svg
 install -D -m 0644 ../packaging/meta/asha-manager.desktop %{buildroot}%{_datadir}/applications/asha-manager.desktop
 install -D -m 0644 ../packaging/meta/appdata.xml %{buildroot}%{_metainfodir}/io.github.ja4e.asha-manager.appdata.xml
+%{_datadir}/locale/*/LC_MESSAGES/asha-manager.mo
+# The compiled translations (dist/locale from tools/compile_po.py).
+mkdir -p %{buildroot}%{_datadir}/locale
+cp -r ../dist/locale/. %{buildroot}%{_datadir}/locale/ 2>/dev/null || :
 
 %files
 %{_bindir}/asha-manager

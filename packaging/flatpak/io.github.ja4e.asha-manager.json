@@ -23,7 +23,8 @@
         "for size in 16 22 24 32 36 42 48 64 72 96 128 192 256 384 512; do install -D -m 0644 assets/icons/hicolor/$size\"x\"$size/apps/asha-manager.png /app/share/icons/hicolor/$size\"x\"$size/apps/asha-manager.png || true; done",
         "install -D -m 0644 assets/icons/hicolor/scalable/apps/asha-manager.svg /app/share/icons/hicolor/scalable/apps/asha-manager.svg",
         "install -D -m 0644 packaging/meta/asha-manager.desktop /app/share/applications/io.github.ja4e.asha-manager.desktop",
-        "install -D -m 0644 packaging/meta/appdata.xml /app/share/metainfo/io.github.ja4e.asha-manager.appdata.xml"
+        "install -D -m 0644 packaging/meta/appdata.xml /app/share/metainfo/io.github.ja4e.asha-manager.appdata.xml",
+        "mkdir -p /app/share/locale && cp -r ../../dist/locale/. /app/share/locale/ || true"
       ],
       "sources": [
         { "type": "dir", "path": "../../asha-rust", "dest": "asha-rust" },

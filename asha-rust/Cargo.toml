@@ -4,6 +4,7 @@ resolver = "2"
 # fully implemented (no placeholder crates).
 members = [
     "crates/asha-protocol",
+    "crates/asha-i18n",
     "crates/asha-config",
     "crates/asha-hardware",
     "crates/asha-audio",
@@ -24,6 +25,7 @@ members = [
 # `cargo test --workspace` still exercises it.
 default-members = [
     "crates/asha-protocol",
+    "crates/asha-i18n",
     "crates/asha-config",
     "crates/asha-hardware",
     "crates/asha-audio",
@@ -47,6 +49,7 @@ asha-protocol = { path = "crates/asha-protocol" }
 asha-g722 = { path = "crates/asha-g722" }
 asha-config = { path = "crates/asha-config" }
 asha-core = { path = "crates/asha-core" }
+asha-i18n = { path = "crates/asha-i18n" }
 asha-hardware = { path = "crates/asha-hardware" }
 asha-audio = { path = "crates/asha-audio" }
 asha-bluetooth = { path = "crates/asha-bluetooth" }

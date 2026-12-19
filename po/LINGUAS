@@ -1,0 +1,5 @@
+# Languages with translations, one code per line.
+# The packaging installs po/<code>.mo for each code listed here;
+# codes are ISO 639-1 language subtags (the loader ignores the
+# region part, so de-DE users get de).
+de

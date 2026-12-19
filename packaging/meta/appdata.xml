@@ -14,7 +14,9 @@
   <releases>
     <release version="0.0.1" date="2026-12-18">
       <description><p>First release: GTK4 v2 interface, event-driven
-      RSSI telemetry, packaging for deb/rpm/AppImage/Flatpak/snap.</p></description>
+      RSSI telemetry, gettext-based translations (GUI and log
+      catalogs, de included), packaging for
+      deb/rpm/AppImage/Flatpak/snap.</p></description>
     </release>
   </releases>
 </component>

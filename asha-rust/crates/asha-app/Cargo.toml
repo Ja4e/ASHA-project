@@ -26,6 +26,7 @@ gui = ["asha-gui/gtk"]
 pipewire = ["asha-audio/pipewire"]
 
 [dependencies]
+asha-i18n = { workspace = true }
 asha-gui = { path = "../asha-gui", default-features = false }
 asha-core = { path = "../asha-core" }
 asha-config = { path = "../asha-config" }

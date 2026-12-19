@@ -149,4 +149,7 @@ asha-manager --config config.json --use-dbus --primary-device "LeftAid" --primar
 
 # Point the sink lookup at a specific build directory
 ASHA_ASHA_TARGET_DIR=/opt/asha/target/release asha-manager --config config.json --use-dbus
+
+# Run with German translations (registered flag; ASHA_LANGUAGE=de also works)
+asha-manager --config config.json --use-dbus --i18n-language de
 ```

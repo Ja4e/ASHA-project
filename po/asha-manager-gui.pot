@@ -1,0 +1,159 @@
+# ASHA Manager — GUI translations.
+# Package: asha-manager
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: ASHA Manager 0.0.1\n"
+"Report-Msgid-Bugs-To: https://github.com/ja4e/asha-manager/issues\n"
+"POT-Creation-Date: 2026-12-19 12:40+0000\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:595
+msgid "ASHA verified (GATT)"
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:280
+msgid "Apply"
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:52
+msgid "Audio Combiner and Audio Delay"
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:368
+msgid "Automatic latency adjustment"
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:571
+msgid "Available ASHA hearing aids"
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:716
+msgid "Back to management"
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:1257
+msgid "Battery:"
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:536
+msgid "Bluetooth adapter unavailable."
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:760
+msgid "Cancel"
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/window.rs:435
+msgid "Channel selections saved"
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:726
+msgid "Confirm"
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:745 asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:753
+msgid "Confirm and pair"
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:1093
+msgid "Diagnostics"
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:794
+msgid "Diagnostics (read-only)"
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:58
+msgid "Enabled"
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:1289 asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:942
+msgid "Id:"
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:1118
+msgid "Kill All Processes"
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:1352
+msgid "Microphone:"
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:1247
+msgid "Name:"
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/window.rs:175
+msgid "No device found"
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:408 asha-rust/crates/asha-gui/src/original/host_original/window.rs:307
+msgid "No devices connected"
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:1088
+msgid "Open Setup"
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:703
+msgid "Open setup"
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:1027
+msgid "Output Volume"
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:814 asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:819
+msgid "Quit ASHA Manager"
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:962
+msgid "Reconnect Rssi:"
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:286
+msgid "Reset"
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:1123
+msgid "Restart"
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:1083 asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:690
+msgid "Retry Discovery"
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:767 asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:775
+msgid "Review and continue"
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:1272
+msgid "Rssi:"
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:90
+msgid "Save output devices"
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:515
+msgid "Set up ASHA hearing aids"
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:682 asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:845
+msgid "Start Discovery"
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:686
+msgid "Stop Discovery"
+msgstr ""
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:1304
+msgid "Volume:"
+msgstr ""

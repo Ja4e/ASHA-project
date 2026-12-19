@@ -380,7 +380,8 @@
    "CONNECT_ADAPTER_WAIT_BUDGET_S": 120.0,
    "CONNECT_IN_PROGRESS_FREE_RETRIES": 3,
    "CONNECT_REFUSED_BACKOFF_MULTIPLIER": 1.5,
-   "CONNECT_REFUSED_BACKOFF_CAP_X": 4.0
+   "CONNECT_REFUSED_BACKOFF_CAP_X": 4.0,
+   "LANGUAGE": ""
   },
   "ENV": {
    "PRI_O_KEY": "PRI_O",
@@ -1756,7 +1757,8 @@
   "AUDIO.PULSE_BACKOFF_CAP_S": "AUDIO.PULSE_BACKOFF_CAP_S",
   "AUDIO.PIPEWIRE_CALL_TIMEOUT_S": "AUDIO.PIPEWIRE_CALL_TIMEOUT_S",
   "GTK.WINDOW_MIN_WIDTH": "UI.GTK.WINDOW_MIN_WIDTH",
-  "GTK.SHOW_MICROPHONE": "UI.GTK.SHOW_MICROPHONE"
+  "GTK.SHOW_MICROPHONE": "UI.GTK.SHOW_MICROPHONE",
+  "APP.LANGUAGE": "I18N.LANGUAGE"
  },
  "pinned_change_class": {
   "APP.ALLOW_MAC_REPLACEMENT": "session_restart",
@@ -2494,7 +2496,8 @@
   "AUDIO.PULSE_BACKOFF_CAP_S": "session_restart",
   "AUDIO.PIPEWIRE_CALL_TIMEOUT_S": "session_restart",
   "GTK.WINDOW_MIN_WIDTH": "live",
-  "GTK.SHOW_MICROPHONE": "live"
+  "GTK.SHOW_MICROPHONE": "live",
+  "APP.LANGUAGE": "session_restart"
  },
  "status": {
   "APP.DEFAULT_RETRY_INTERVAL": "reserved",
@@ -6307,6 +6310,21 @@
    "canonical_cli_dest": "logging_levels_debug",
    "canonical_cli_flag": "--logging-levels-debug",
    "canonical_env_name": "ASHA_LOGGING_LEVELS_DEBUG"
+  },
+  {
+   "key": "APP.LANGUAGE",
+   "default": "",
+   "source_keys": [
+    "I18N.LANGUAGE",
+    "APP.LANGUAGE"
+   ],
+   "cli_dest": "app_language",
+   "cli_flag": "--app-language",
+   "env_name": "ASHA_APP_LANGUAGE",
+   "canonical_key": "I18N.LANGUAGE",
+   "canonical_cli_dest": "i18n_language",
+   "canonical_cli_flag": "--i18n-language",
+   "canonical_env_name": "ASHA_I18N_LANGUAGE"
   },
   {
    "key": "APP.CONNECT_MAX_RETRIES",
@@ -13387,7 +13405,7 @@
    "cli_dest": "dual_barrier",
    "cli_flag": "--dual-barrier",
    "env_name": "ASHA_AUDIO_DUAL_BARRIER",
-   "doc": "The combined-output barrier mode: strict (the default \u2014 both branches verified before any forwarding reopens), independent (per-branch flow control only; the strict two-device invariant is NOT enforced), off (no branch gating \u2014 legacy routing semantics).",
+   "doc": "The combined-output barrier mode: strict (the default — both branches verified before any forwarding reopens), independent (per-branch flow control only; the strict two-device invariant is NOT enforced), off (no branch gating — legacy routing semantics).",
    "canonical_key": "AUDIO.DUAL_BARRIER",
    "canonical_cli_dest": "dual_barrier",
    "canonical_cli_flag": "--dual-barrier",
@@ -13402,7 +13420,7 @@
    "cli_dest": "output_volume_mode",
    "cli_flag": "--output-volume-mode",
    "env_name": "ASHA_AUDIO_OUTPUT_VOLUME_MODE",
-   "doc": "The combined physical-output volume mode: auto (hardware when both targets verify, else the identical software gain), hardware (identical verified node volume on both targets), software (the identical branch gain on both branches, hardware pinned at maximum), system (the desktop/system volume authority owns the volume: the application observes the default sink, mirrors it to every additional shared output and keeps its own gain at unity \u2014 standard PipeWire/PulseAudio interfaces, no desktop-specific dependency). NOTE: with AUDIO.BACKEND native, `hardware` ALSO activates the GNOME hardware-volume bridge: GNOME's sink-volume slider is translated to ASHA GATT volume writes on BOTH aids simultaneously (one request fans out to every connected device) and the confirmed volume is published back with the software gain pinned at unity. The bridge follows the topology: it watches the combined sink when the audio combiner runs, and the direct asha_<hisync> node otherwise (the watch restarts on topology transitions). If the watched surface never becomes available the bridge stays down and the software path continues unchanged (the fallback). Opt-in; the default remains software until real-hardware validation.",
+   "doc": "The combined physical-output volume mode: auto (hardware when both targets verify, else the identical software gain), hardware (identical verified node volume on both targets), software (the identical branch gain on both branches, hardware pinned at maximum), system (the desktop/system volume authority owns the volume: the application observes the default sink, mirrors it to every additional shared output and keeps its own gain at unity — standard PipeWire/PulseAudio interfaces, no desktop-specific dependency). NOTE: with AUDIO.BACKEND native, `hardware` ALSO activates the GNOME hardware-volume bridge: GNOME's sink-volume slider is translated to ASHA GATT volume writes on BOTH aids simultaneously (one request fans out to every connected device) and the confirmed volume is published back with the software gain pinned at unity. The bridge follows the topology: it watches the combined sink when the audio combiner runs, and the direct asha_<hisync> node otherwise (the watch restarts on topology transitions). If the watched surface never becomes available the bridge stays down and the software path continues unchanged (the fallback). Opt-in; the default remains software until real-hardware validation.",
    "canonical_key": "AUDIO.OUTPUT_VOLUME_MODE",
    "canonical_cli_dest": "output_volume_mode",
    "canonical_cli_flag": "--output-volume-mode",
@@ -17043,6 +17061,9 @@
   },
   "GTK.SHOW_MICROPHONE": {
    "type": "bool"
+  },
+  "APP.LANGUAGE": {
+   "type": "str"
   }
  },
  "int_strict_keys": [

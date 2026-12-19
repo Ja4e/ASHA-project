@@ -19,6 +19,12 @@ install -m 0644 "$ROOT/packaging/meta/asha-manager.desktop" \
 install -m 0644 "$ROOT/packaging/meta/appdata.xml" \
                 "$STAGE/usr/share/metainfo/io.github.ja4e.asha-manager.appdata.xml"
 cp -r "$ROOT/assets/icons/hicolor/." "$STAGE/usr/share/icons/hicolor/"
+# The compiled translations (tools/compile_po.py output; a no-op
+# when dist/locale is absent — an untranslated build stays valid).
+if [ -d "$ROOT/dist/locale" ]; then
+  mkdir -p "$STAGE/usr/share/locale"
+  cp -r "$ROOT/dist/locale/." "$STAGE/usr/share/locale/"
+fi
 cp "$ROOT/packaging/deb/DEBIAN/control" "$STAGE/DEBIAN/control"
 cp "$ROOT/packaging/deb/DEBIAN/postinst" "$STAGE/DEBIAN/postinst"
 cp "$ROOT/packaging/deb/DEBIAN/postrm" "$STAGE/DEBIAN/postrm"

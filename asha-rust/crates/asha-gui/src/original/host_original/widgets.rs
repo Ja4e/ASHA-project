@@ -5,6 +5,10 @@
 
 use super::*;
 
+// The translation macro: falls back to the English source
+// when no catalog is loaded (see asha-i18n).
+use asha_i18n::tr;
+
 /// The dropdown's item text for a sink: the description with the
 /// raw name in tow (the pick resolves the NAME; the label is for the
 /// human).
@@ -45,13 +49,13 @@ pub(super) fn combiner_section(
     let heading = gtk::Label::new(Some(
         latency
             .map(|(block, _)| block.heading.as_str())
-            .unwrap_or("Audio Combiner and Audio Delay"),
+            .unwrap_or(tr!("Audio Combiner and Audio Delay")),
     ));
     heading.set_hexpand(true);
     heading.set_halign(gtk::Align::Start);
     header.append(&heading);
     let enable = gtk::CheckButton::new();
-    enable.set_label(Some("Enabled"));
+    enable.set_label(Some(tr!("Enabled")));
     // The toggle reflects the LIVE combiner state (the model): a
     // disabled combiner keeps the section reachable — the user can
     // turn it back on without a restart.
@@ -83,7 +87,7 @@ pub(super) fn combiner_section(
     save_row.set_hexpand(true);
     save_row.set_visible(model.combiner_enabled);
     let save = gtk::Button::new();
-    save.set_label("Save output devices");
+    save.set_label(tr!("Save output devices"));
     save.set_tooltip_text(Some(
         "writes this side's device picks to the configuration file \
          (AUDIO.TARGET1 / AUDIO.TARGET2), regardless of the persistence settings",
@@ -273,13 +277,13 @@ pub(super) fn combiner_section(
         apply.set_label(
             latency
                 .map(|(block, _)| block.apply_label.as_str())
-                .unwrap_or("Apply"),
+                .unwrap_or(tr!("Apply")),
         );
         let reset = gtk::Button::new();
         reset.set_label(
             latency
                 .map(|(block, _)| block.reset_label.as_str())
-                .unwrap_or("Reset"),
+                .unwrap_or(tr!("Reset")),
         );
         if let Some((block, actions)) = latency {
             reset.set_tooltip_text(Some(block.reset_tooltip.as_str()));
@@ -361,7 +365,7 @@ pub(super) fn combiner_section(
     // --- automatic latency + the device list --------------------
     let auto_row = gtk::Box::new(gtk::Orientation::Horizontal, spacing);
     let auto = gtk::CheckButton::new();
-    auto.set_label(Some("Automatic latency adjustment"));
+    auto.set_label(Some(tr!("Automatic latency adjustment")));
     auto.set_active(model.auto_latency_enabled);
     auto_row.set_visible(model.combiner_enabled);
     latency_widgets.push(auto_row.clone().upcast());
@@ -401,7 +405,7 @@ pub(super) fn combiner_section(
     box_.append(&channel_status);
 
     let devices = gtk::Label::new(Some(&if model.devices.is_empty() {
-        "No devices connected".to_owned()
+        tr!("No devices connected").to_owned()
     } else {
         format!("Devices: {}", model.devices.join(", "))
     }));
@@ -508,9 +512,9 @@ pub(super) fn build_setup_page(
     box_.set_vexpand(true);
 
     let heading = gtk::Label::new(Some(if model.setup.configured {
-        "Set up ASHA hearing aids"
+        tr!("Set up ASHA hearing aids")
     } else {
-        "Welcome — set up your ASHA hearing aids"
+        tr!("Welcome — set up your ASHA hearing aids")
     }));
     heading.set_halign(gtk::Align::Start);
     heading.set_hexpand(true);
@@ -529,7 +533,7 @@ pub(super) fn build_setup_page(
         .setup
         .adapter_error
         .clone()
-        .unwrap_or_else(|| "Bluetooth adapter unavailable.".to_owned());
+        .unwrap_or_else(|| tr!("Bluetooth adapter unavailable.").to_owned());
     let adapter = gtk::Label::new(Some(&adapter_text));
     adapter.set_halign(gtk::Align::Start);
     adapter.set_hexpand(true);
@@ -564,7 +568,7 @@ pub(super) fn build_setup_page(
         let sep = gtk::Separator::new(gtk::Orientation::Horizontal);
         sep.set_hexpand(true);
         box_.append(&sep);
-        let list_heading = gtk::Label::new(Some("Available ASHA hearing aids"));
+        let list_heading = gtk::Label::new(Some(tr!("Available ASHA hearing aids")));
         list_heading.set_halign(gtk::Align::Start);
         box_.append(&list_heading);
         if model.setup.candidates.is_empty() {
@@ -588,9 +592,9 @@ pub(super) fn build_setup_page(
                 name.set_wrap(true);
                 let mut details = vec![candidate.mac.clone()];
                 if candidate.verified {
-                    details.push("ASHA verified (GATT)".to_owned());
+                    details.push(tr!("ASHA verified (GATT)").to_owned());
                 } else {
-                    details.push("ASHA advertisement (unverified)".to_owned());
+                    details.push(tr!("ASHA advertisement (unverified)").to_owned());
                 }
                 if let Some(prefix) = candidate.advert_prefix {
                     details.push(format!("HiSync prefix {prefix:08x}"));
@@ -675,15 +679,15 @@ pub(super) fn build_setup_page(
     let discovery_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     discovery_row.set_hexpand(true);
     discovery_row.append(&make_button(
-        "Start Discovery",
+        tr!("Start Discovery"),
         actions.map(|a| Arc::clone(&a.start_discovery)),
     ));
     discovery_row.append(&make_button(
-        "Stop Discovery",
+        tr!("Stop Discovery"),
         actions.map(|a| Arc::clone(&a.stop_discovery)),
     ));
     let retry = make_button(
-        "Retry Discovery",
+        tr!("Retry Discovery"),
         actions.map(|a| Arc::clone(&a.retry_discovery)),
     );
     {
@@ -696,10 +700,13 @@ pub(super) fn build_setup_page(
     let tools_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     tools_row.set_hexpand(true);
     tools_row.append(&make_button(
-        "Open setup",
+        tr!("Open setup"),
         actions.map(|a| Arc::clone(&a.open_setup)),
     ));
-    let diagnostics = make_button("Diagnostics", actions.map(|a| Arc::clone(&a.diagnostics)));
+    let diagnostics = make_button(
+        tr!("Diagnostics"),
+        actions.map(|a| Arc::clone(&a.diagnostics)),
+    );
     {
         let spacer = gtk::Label::new(None);
         spacer.set_hexpand(true);
@@ -709,7 +716,7 @@ pub(super) fn build_setup_page(
     box_.append(&tools_row);
 
     if model.setup.configured {
-        let back = gtk::Button::with_label("Back to management");
+        let back = gtk::Button::with_label(tr!("Back to management"));
         if let Some(actions) = actions {
             let close = Arc::clone(&actions.close_setup);
             back.connect_clicked(move |_| close());
@@ -719,7 +726,7 @@ pub(super) fn build_setup_page(
 
     // Confirmation panel (explicit consent before pairing/saving).
     if let Some(prompt) = &model.setup.confirm_prompt {
-        let frame = gtk::Frame::new(Some("Confirm"));
+        let frame = gtk::Frame::new(Some(tr!("Confirm")));
         let panel = gtk::Box::new(gtk::Orientation::Vertical, 6);
         panel.set_margin_top(6);
         panel.set_margin_bottom(6);
@@ -738,7 +745,7 @@ pub(super) fn build_setup_page(
         SETUP_CONFIRM_LINES.with(|l| *l.borrow_mut() = Some(lines_label.clone()));
         panel.append(&lines_label);
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let confirm = gtk::Button::with_label("Confirm and pair");
+        let confirm = gtk::Button::with_label(tr!("Confirm and pair"));
         confirm.set_sensitive(!model.setup.busy);
         if let Some(actions) = actions {
             let confirm_save = Arc::clone(&actions.confirm_save);
@@ -746,21 +753,24 @@ pub(super) fn build_setup_page(
         }
         SETUP_BUTTONS.with(|b| {
             b.borrow_mut()
-                .push(("Confirm and pair".to_owned(), confirm.clone()))
+                .push((tr!("Confirm and pair").to_owned(), confirm.clone()))
         });
-        let cancel = gtk::Button::with_label("Cancel");
+        let cancel = gtk::Button::with_label(tr!("Cancel"));
         if let Some(actions) = actions {
             let cancel_confirm = Arc::clone(&actions.cancel_confirm);
             cancel.connect_clicked(move |_| cancel_confirm());
         }
-        SETUP_BUTTONS.with(|b| b.borrow_mut().push(("Cancel".to_owned(), cancel.clone())));
+        SETUP_BUTTONS.with(|b| {
+            b.borrow_mut()
+                .push((tr!("Cancel").to_owned(), cancel.clone()))
+        });
         buttons.append(&confirm);
         buttons.append(&cancel);
         panel.append(&buttons);
         frame.set_child(Some(&panel));
         box_.append(&frame);
     } else if model.setup.open && !model.setup.candidates.is_empty() {
-        let review = gtk::Button::with_label("Review and continue");
+        let review = gtk::Button::with_label(tr!("Review and continue"));
         review.set_sensitive(!model.setup.busy);
         if let Some(actions) = actions {
             let review_save = Arc::clone(&actions.review_save);
@@ -768,7 +778,7 @@ pub(super) fn build_setup_page(
         }
         SETUP_BUTTONS.with(|b| {
             b.borrow_mut()
-                .push(("Review and continue".to_owned(), review.clone()))
+                .push((tr!("Review and continue").to_owned(), review.clone()))
         });
         box_.append(&review);
     }
@@ -787,7 +797,7 @@ pub(super) fn build_setup_page(
     }
 
     if let Some(text) = &model.setup.diagnostics_text {
-        let frame = gtk::Frame::new(Some("Diagnostics (read-only)"));
+        let frame = gtk::Frame::new(Some(tr!("Diagnostics (read-only)")));
         let label = gtk::Label::new(Some(text));
         label.set_halign(gtk::Align::Start);
         label.set_hexpand(true);
@@ -807,12 +817,12 @@ pub(super) fn build_setup_page(
         let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
         separator.set_hexpand(true);
         box_.append(&separator);
-        let quit_button = gtk::Button::with_label("Quit ASHA Manager");
+        let quit_button = gtk::Button::with_label(tr!("Quit ASHA Manager"));
         let quit = Arc::clone(quit);
         quit_button.connect_clicked(move |_| quit());
         SETUP_BUTTONS.with(|b| {
             b.borrow_mut()
-                .push(("Quit ASHA Manager".to_owned(), quit_button.clone()))
+                .push((tr!("Quit ASHA Manager").to_owned(), quit_button.clone()))
         });
         box_.append(&quit_button);
     }
@@ -838,19 +848,22 @@ fn empty_management_section(model: &OriginalWindowModel, setup: Option<&SetupAct
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     for (label, action) in [
         (
-            "Start Discovery",
+            tr!("Start Discovery"),
             setup.map(|s| Arc::clone(&s.start_discovery)),
         ),
         (
-            "Stop Discovery",
+            tr!("Stop Discovery"),
             setup.map(|s| Arc::clone(&s.stop_discovery)),
         ),
         (
-            "Retry Discovery",
+            tr!("Retry Discovery"),
             setup.map(|s| Arc::clone(&s.retry_discovery)),
         ),
-        ("Open setup", setup.map(|s| Arc::clone(&s.open_setup))),
-        ("Diagnostics", setup.map(|s| Arc::clone(&s.diagnostics))),
+        (tr!("Open setup"), setup.map(|s| Arc::clone(&s.open_setup))),
+        (
+            tr!("Diagnostics"),
+            setup.map(|s| Arc::clone(&s.diagnostics)),
+        ),
     ] {
         let button = gtk::Button::with_label(label);
         if let Some(action) = action {
@@ -935,7 +948,7 @@ pub(super) fn build_grid(
     row += 1;
 
     // Row 1: "Id:" + the HiSync id in hex (the C++ "0x%016x").
-    let hisync_label = right_aligned("Id:");
+    let hisync_label = right_aligned(tr!("Id:"));
     layout.attach(&hisync_label, 0, row, 1, 1);
     let hisync = gtk::Label::new(Some(
         &model
@@ -955,7 +968,7 @@ pub(super) fn build_grid(
     // started at its range floor too. The scale WRITES through the
     // session action the moment the user releases it (the C++ row
     // was a dead control; the port keeps the write-back).
-    let rssi_label = right_aligned("Reconnect Rssi:");
+    let rssi_label = right_aligned(tr!("Reconnect Rssi:"));
     layout.attach(&rssi_label, 0, row, 1, 1);
     let rssi = gtk::Scale::with_range(gtk::Orientation::Horizontal, -127.0, 0.0, 1.0);
     rssi.set_round_digits(0);
@@ -1020,7 +1033,7 @@ pub(super) fn build_grid(
     // exist (the model feed renders them from the controller's
     // output_report); the existing layout is untouched otherwise.
     if !model.output_volume_lines.is_empty() {
-        let frame = gtk::Frame::new(Some("Output Volume"));
+        let frame = gtk::Frame::new(Some(tr!("Output Volume")));
         let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
         list.set_margin_start(8);
         list.set_margin_end(8);
@@ -1076,17 +1089,17 @@ pub(super) fn build_grid(
     if let Some(actions) = setup {
         let tools_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         tools_row.set_hexpand(true);
-        let retry = gtk::Button::with_label("Retry Discovery");
+        let retry = gtk::Button::with_label(tr!("Retry Discovery"));
         {
             let action = Arc::clone(&actions.retry_discovery);
             retry.connect_clicked(move |_| action());
         }
-        let open_setup = gtk::Button::with_label("Open Setup");
+        let open_setup = gtk::Button::with_label(tr!("Open Setup"));
         {
             let action = Arc::clone(&actions.open_setup);
             open_setup.connect_clicked(move |_| action());
         }
-        let diagnostics = gtk::Button::with_label("Diagnostics");
+        let diagnostics = gtk::Button::with_label(tr!("Diagnostics"));
         {
             let action = Arc::clone(&actions.diagnostics);
             diagnostics.connect_clicked(move |_| action());
@@ -1111,12 +1124,12 @@ pub(super) fn build_grid(
         separator.set_hexpand(true);
         layout.attach(&separator, 0, row, 2, 1);
         row += 1;
-        let kill = gtk::Button::with_label("Kill All Processes");
+        let kill = gtk::Button::with_label(tr!("Kill All Processes"));
         {
             let write = Arc::clone(&actions.kill_all);
             kill.connect_clicked(move |_| write());
         }
-        let restart = gtk::Button::with_label("Restart");
+        let restart = gtk::Button::with_label(tr!("Restart"));
         {
             let write = Arc::clone(&actions.restart);
             restart.connect_clicked(move |_| write());
@@ -1240,7 +1253,7 @@ pub(super) fn device_grid(
     let mut row = 0;
 
     // "Name:" + the alias.
-    let name_label = right_aligned("Name:");
+    let name_label = right_aligned(tr!("Name:"));
     grid.attach(&name_label, 0, row, 1, 1);
     let name = gtk::Label::new(Some(&model.alias));
     name.set_hexpand(true);
@@ -1250,7 +1263,7 @@ pub(super) fn device_grid(
     // "Battery:" + percent. None is an EXPLICIT unavailable state
     // (the device does not expose `org.bluez.Battery1`), never an
     // unexplained empty field — and never a fabricated value.
-    let battery_label = right_aligned("Battery:");
+    let battery_label = right_aligned(tr!("Battery:"));
     grid.attach(&battery_label, 0, row, 1, 1);
     let battery = gtk::Label::new(Some(
         &model
@@ -1265,7 +1278,7 @@ pub(super) fn device_grid(
     // "Rssi:" + dB. None is an explicit unavailable state (BlueZ
     // has not observed an RSSI for this device — the C++ showed the
     // side's last known value the same way).
-    let rssi_label = right_aligned("Rssi:");
+    let rssi_label = right_aligned(tr!("Rssi:"));
     grid.attach(&rssi_label, 0, row, 1, 1);
     let rssi = gtk::Label::new(Some(
         &model
@@ -1282,7 +1295,7 @@ pub(super) fn device_grid(
     // ReadOnlyProperties read verified it — the identity a support
     // report or a pairing problem is about.
     if !model.identity.is_empty() {
-        let id_label = right_aligned("Id:");
+        let id_label = right_aligned(tr!("Id:"));
         grid.attach(&id_label, 0, row, 1, 1);
         let identity = gtk::Label::new(Some(&model.identity));
         identity.set_hexpand(true);
@@ -1297,7 +1310,7 @@ pub(super) fn device_grid(
     // value is set BEFORE the handler is connected, so a model
     // refresh never writes; a user drag (or the automation path)
     // throttles into the write channel.
-    let volume_label = right_aligned("Volume:");
+    let volume_label = right_aligned(tr!("Volume:"));
     grid.attach(&volume_label, 0, row, 1, 1);
     let volume_scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, -128.0, 0.0, 1.0);
     volume_scale.set_round_digits(0);
@@ -1345,7 +1358,7 @@ pub(super) fn device_grid(
     // device's GATT surface, never a guess. An unsupported aid hides
     // the row entirely instead of showing a dead slider.
     let mic_visible = model.mic_supported && show_microphone;
-    let mic_label = right_aligned("Microphone:");
+    let mic_label = right_aligned(tr!("Microphone:"));
     mic_label.set_visible(mic_visible);
     grid.attach(&mic_label, 0, row, 1, 1);
     let mic_scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 255.0, 1.0);

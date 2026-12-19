@@ -30,6 +30,12 @@ impl Application {
         // Logging (after configuration, before anything else).
         let (debug, log_file, colors, redaction) = logging::settings_from(&config.resolver);
         logging::init(debug, log_file.as_deref(), colors);
+        // The translation catalog (the log funnel AND the CLI strings
+        // resolve through it). Loaded from APP.LANGUAGE / the locale
+        // environment — after the config (an explicit APP.LANGUAGE
+        // wins over the desktop locale) and before any line logs.
+        let lang = crate::config::resolve_app_language(&config.resolver);
+        asha_i18n::install(lang.as_deref());
         // LOG.ZBUS_DEBUG (default false): zbus's per-message DEBUG
         // Chatter stays silenced even under APP.DEBUG unless opened.
         logging::set_zbus_debug(get_bool_via(&config.resolver, "LOG.ZBUS_DEBUG", false));

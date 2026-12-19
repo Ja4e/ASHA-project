@@ -25,6 +25,16 @@ formats whose toolchains are absent.
   `asha-manager`, `StartupWMClass=asha-manager` groups the Alt-Tab)
 * `/usr/share/metainfo/…appdata.xml` — the release notes source
 
+## Translations in packages
+
+Every format also installs the compiled gettext catalogs from
+`dist/locale/` (built by `tools/compile_po.py` from `po/<lang>.po`;
+`build-all.sh` runs it automatically): `<prefix>/share/locale/<lang>/
+LC_MESSAGES/asha-manager.mo`. The AppImage additionally exports
+`ASHA_LOCALE_DIR` from its `AppRun`. A language with no catalog
+falls back to English inside the same package — no per-language
+packages.
+
 The AppImage `AppRun` sets `ASHA_SINK_SOURCE_TARGET_DIR` to its own
 `usr/bin` so the manager finds the sink binary inside the image; the
 Flatpak manifest and the snap both carry the same two binaries and

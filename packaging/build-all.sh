@@ -9,6 +9,9 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT/asha-rust"
 cargo build --release --bins
 cd "$ROOT"
+# The translations: po/<lang>.po → dist/locale (skipped when no
+# languages are listed; the app then runs in English).
+python3 tools/compile_po.py || true
 bash packaging/build-deb.sh
 bash packaging/build-appdir.sh
 if command -v linuxdeploy >/dev/null 2>&1; then

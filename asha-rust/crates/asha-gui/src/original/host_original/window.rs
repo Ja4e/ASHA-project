@@ -5,10 +5,19 @@
 
 use super::*;
 
+// The translation macro: falls back to the English source
+// when no catalog is loaded (see asha-i18n).
+use asha_i18n::tr;
+
 /// The GUI thread body: initializes GTK, builds the window, runs the
 /// main loop until `destroy`, then clears every flag a waiter could
 /// block on.
 pub(super) fn gtk_main(shared: Arc<Shared>, model: OriginalWindowModel) {
+    // The translation catalog: resolved from the environment once,
+    // before any user-visible string is built. A missing catalog
+    // (untranslated language, bare checkout) is never an error —
+    // every tr!() then returns its English source.
+    asha_i18n::install(asha_i18n::resolve_language().as_deref());
     if gtk4::init().is_err() {
         shared.mapped.set(); // wake the waiter (the failure path)
         return;
@@ -163,7 +172,7 @@ fn update_window_in_place(model: &OriginalWindowModel) {
                 if model.device_seen {
                     ""
                 } else {
-                    "No device found"
+                    tr!("No device found")
                 }
             } else {
                 &model.sink_name
@@ -295,7 +304,7 @@ fn update_window_in_place(model: &OriginalWindowModel) {
     DEVICES_LABEL.with(|l| {
         if let Some(label) = l.borrow().as_ref() {
             label.set_text(&if model.devices.is_empty() {
-                "No devices connected".to_owned()
+                tr!("No devices connected").to_owned()
             } else {
                 format!("Devices: {}", model.devices.join(", "))
             });
@@ -423,9 +432,9 @@ pub(super) fn channel_status_text(model: &OriginalWindowModel) -> String {
         return format!("Channel change applied but not saved: {error} (Apply retries the save)");
     }
     if model.channel_saved {
-        "Channel selections saved".to_owned()
+        tr!("Channel selections saved").to_owned()
     } else {
-        "Channel save pending".to_owned()
+        tr!("Channel save pending").to_owned()
     }
 }
 

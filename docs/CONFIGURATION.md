@@ -303,6 +303,16 @@ guarantee that memory is available for an enormous allocation. Integer read coun
 are resolved exactly rather than rounded through float at this boundary. These
 checks do not claim to validate every possible semantic error in every internal setting.
 
+### Language: `APP.LANGUAGE` (I18N.LANGUAGE)
+
+`APP.LANGUAGE` selects the translation catalog the GUI and the log
+funnel resolve through (empty string = English, the default). Only the
+primary language subtag is honored (`de`, `de-DE`, `de_DE.UTF-8` all
+select the `de` catalog); when unset, the desktop locale environment
+(`LANGUAGE`, `LC_MESSAGES`, `LC_ALL`, `LANG`) decides, and
+`ASHA_LANGUAGE` overrides everything for testing. Missing entries
+fall back to English. See `po/README.md` for the catalog workflow.
+
 ### Retained options with unresolved consumer semantics
 
 These keys are **not removed**, but should not be relied on as operational controls

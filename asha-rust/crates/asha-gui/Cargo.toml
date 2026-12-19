@@ -14,6 +14,7 @@ default = ["gtk"]
 gtk = ["dep:gtk4"]
 
 [dependencies]
+asha-i18n = { workspace = true }
 asha-core = { path = "../asha-core" }
 asha-config = { path = "../asha-config" }
 serde_json.workspace = true

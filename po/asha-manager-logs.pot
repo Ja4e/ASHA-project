@@ -1,0 +1,659 @@
+# ASHA Manager — logs translations.
+# Package: asha-manager
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: ASHA Manager 0.0.1\n"
+"Report-Msgid-Bugs-To: https://github.com/ja4e/asha-manager/issues\n"
+"POT-Creation-Date: 2026-12-19 12:40+0000\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: asha-rust/crates/asha-app/src/app/lifecycle.rs:113
+msgid "APP.DISCONNECT_ON_EXIT: Bluetooth adapter powered off"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/process_lifecycle.rs:180
+msgid "ASHA Timeout_qs exceeded - triggering reconnect"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/event_handlers.rs:584
+msgid "ASHA process died; recovery poll will restart it"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/sink/lifecycle.rs:616 asha-rust/crates/asha-app/src/sink/lifecycle.rs:674
+msgid "ASHA process refused to terminate; forcing"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/run_loop.rs:300
+msgid "ASHA sink died; restarting (recovery poll)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/sink/lifecycle.rs:450
+msgid "ASHA terminated during readiness wait"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/lifecycle.rs:56
+msgid "ASHA.PERSIST_ON_EXIT: leaving the ASHA sink child running (detached)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/process_lifecycle.rs:260
+msgid "AUDIO.RESET_LATENCY_ON_RECONNECT: latencies reloaded from config"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/run_loop.rs:62
+msgid "Another instance is already running."
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/lifecycle.rs:133
+msgid "Application shutdown complete"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/combiner_control.rs:78 asha-rust/crates/asha-app/src/app/event_handlers.rs:613
+msgid "Audio combiner started"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/combiner_control.rs:135
+msgid "Audio combiner stopped (disabled from the GUI)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/lifecycle.rs:67
+msgid ""
+"Audio combiner stopped (shutdown): the modules are unloaded \\\n and the"
+"default sink is restoredAPP.DISCONNECT_ON_EXIT"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/routing_wiring.rs:294
+msgid ""
+"Audio routing is DISABLED for this session (AUDIO.NATIVE_FALLBACK_POLICY;"
+"no automatic retry)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app.rs:593
+msgid ""
+"Audio server restart burst: rebuild already ran within the settle \\\n"
+"window; skipping (the topology rebuild is debounced)Audio server restarted:"
+"resetting the pactl module bookkeeping and rebuilding the topology"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app.rs:602
+msgid ""
+"Audio server restarted: resetting the pactl module bookkeeping and"
+"rebuilding the topology"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/coordinator.rs:427
+msgid "BlueZ restarted: device registry follows the manager's re-enumeration"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/routing_wiring.rs:95
+msgid ""
+"Config warning: AUDIO.BACKEND has an invalid value; using 'legacy'"
+"(choices: legacy, native-preferred, native-only)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/combined_output/barrier.rs:58
+msgid ""
+"Config warning: AUDIO.DUAL_BARRIER has an invalid value; using 'strict'"
+"(choices: strict, independent, off)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/routing_wiring.rs:111
+msgid ""
+"Config warning: AUDIO.NATIVE_FALLBACK_POLICY has an invalid value; using"
+"'once' (choices: once, fail)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/combined_output/controller.rs:20
+msgid ""
+"Config warning: AUDIO.OUTPUT_VOLUME_MODE has an invalid value; using 'auto'"
+"(choices: auto, hardware, software)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/routing_wiring.rs:121
+msgid ""
+"Config warning: AUDIO.ROUTING_MODE has an invalid value; using 'legacy'"
+"(choices: legacy, combined, separate)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/connection_delay.rs:139
+msgid "Connection delay completed"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/connection_delay.rs:182
+msgid "Delay reset after disconnect"
+msgstr ""
+
+#: asha-rust/crates/asha-sink/src/linux.rs:543
+msgid "Dropping frame (socket buffer full)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/run_loop.rs:47
+msgid "Existing instance signaled to reopen GUI. Exiting."
+msgstr ""
+
+#: asha-rust/crates/asha-sink/src/linux.rs:315
+msgid "L2CAP: connect in progress (non-blocking)"
+msgstr ""
+
+#: asha-rust/crates/asha-sink/src/linux.rs:228
+msgid "L2CAP: socket bound (local any, LE public)"
+msgstr ""
+
+#: asha-rust/crates/asha-core/src/lock/manager.rs:741
+msgid "Lock released"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/process_lifecycle.rs:316
+msgid "Partial restart completed"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/process_lifecycle.rs:214
+msgid "Performing partial restart"
+msgstr ""
+
+#: asha-rust/crates/asha-sink/src/buffer/threaded.rs:106
+msgid "Starting asynchronous buffer thread"
+msgstr ""
+
+#: asha-rust/crates/asha-sink/src/buffer/threaded.rs:143
+msgid "Stopping asynchronous buffer thread"
+msgstr ""
+
+#: asha-rust/crates/asha-bluetooth/src/adv_monitor.rs:119
+msgid "[ADV-MONITOR] Activate received (monitoring started)"
+msgstr ""
+
+#: asha-rust/crates/asha-bluetooth/src/adv_monitor.rs:113
+msgid "[ADV-MONITOR] Release received"
+msgstr ""
+
+#: asha-rust/crates/asha-bluetooth/src/adv_monitor.rs:277
+msgid "[ADV-MONITOR] re-registered after a bluez restart"
+msgstr ""
+
+#: asha-rust/crates/asha-bluetooth/src/adv_monitor.rs:301
+msgid "[ADV-MONITOR] unregistered from bluez"
+msgstr ""
+
+#: asha-rust/crates/asha-bluetooth/src/adapter_power.rs:509
+msgid "[BT-ADAPTER] adapter power listener panicked; ignored"
+msgstr ""
+
+#: asha-rust/crates/asha-bluetooth/src/advertise.rs:80
+msgid "[BT-AD] Advertisement released"
+msgstr ""
+
+#: asha-rust/crates/asha-bluetooth/src/manager/start.rs:371
+msgid "[BT-DISCOVERY] Discovery initialization (autostart)"
+msgstr ""
+
+#: asha-rust/crates/asha-bluetooth/src/discovery.rs:400
+msgid "[BT-DISCOVERY] StartDiscovery requested on the adapter"
+msgstr ""
+
+#: asha-rust/crates/asha-bluetooth/src/manager.rs:542
+msgid ""
+"[BT-DISCOVERY] discovery already restored after BlueZ restart; skipping"
+"duplicate StartDiscovery"
+msgstr ""
+
+#: asha-rust/crates/asha-bluetooth/src/monitor.rs:722
+msgid ""
+"[BT-STARTUP] Adapter power enabled: READY (Powered=true, \\\n"
+"PowerState=on); proceedingoff"
+msgstr ""
+
+#: asha-rust/crates/asha-bluetooth/src/monitor.rs:734
+msgid "[BT-STARTUP] Adapter power enabled: requesting Powered=true once"
+msgstr ""
+
+#: asha-rust/crates/asha-bluetooth/src/manager/start.rs:343
+msgid "[BT-STARTUP] BlueZ service available (ObjectManager enumerated)"
+msgstr ""
+
+#: asha-rust/crates/asha-bluetooth/src/manager/start.rs:57
+msgid "[BT-STARTUP] D-Bus connection established"
+msgstr ""
+
+#: asha-rust/crates/asha-bluetooth/src/manager/start.rs:14
+msgid "[BT-STARTUP] Initializing Bluetooth manager"
+msgstr ""
+
+#: asha-rust/crates/asha-bluetooth/src/controller.rs:807
+msgid "[CONTROLLER] OFF_ON_EXIT: a hardware hard block is already in place"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/coordinator.rs:772
+msgid ""
+"[CONTROLLER] consecutive primary failures reached \\\n"
+"CONTROLLER.FAILURE_THRESHOLD; the Bluetooth-wide off/on \\\n recovery cycle"
+"startedAPP.RESET_ON_FAILURE: primary connect failed before any stream; \\\n"
+"device table cleared"
+msgstr ""
+
+#: asha-rust/crates/asha-bluetooth/src/manager/start.rs:153
+msgid "[DBUS-AGENT] Agent registration successful"
+msgstr ""
+
+#: asha-rust/crates/asha-bluetooth/src/agent.rs:201
+msgid "[DBUS-AGENT] DisplayPasskey: no display UI implemented; code omitted"
+msgstr ""
+
+#: asha-rust/crates/asha-bluetooth/src/agent.rs:196
+msgid "[DBUS-AGENT] DisplayPinCode: no display UI implemented; code omitted"
+msgstr ""
+
+#: asha-rust/crates/asha-bluetooth/src/agent.rs:148
+msgid "[DBUS-AGENT] Release received"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/forwarding.rs:852
+msgid "[FORWARDING-HOLD] coordinator shutdown begun"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/stream_control/worker.rs:331
+msgid "[FORWARDING-HOLD] recovery proceeds without a gate (no coordinator wired)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/stream_control/worker.rs:278
+msgid ""
+"[FORWARDING-HOLD] recovery proceeds without the gate"
+"(FORWARDING_HOLD.ENABLED is false)"
+msgstr ""
+
+#: asha-rust/crates/asha-bluetooth/src/gatt_profile.rs:59
+msgid "[GATT-PROFILE] Release received"
+msgstr ""
+
+#: asha-rust/crates/asha-bluetooth/src/gatt_profile.rs:223
+msgid "[GATT-PROFILE] re-registered after a bluez restart"
+msgstr ""
+
+#: asha-rust/crates/asha-bluetooth/src/gatt_profile.rs:250
+msgid "[GATT-PROFILE] unregistered from bluez"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/gui.rs:400
+msgid ""
+"[GUI] GTK.DESIGN=legacy requested while no hearing aids are configured;"
+"\\\n using the original setup view for first-run"
+"discovery/selection/pairingManualGattTrigger"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/gui.rs:304
+msgid "[GUI] GTK4 window opened"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/gui.rs:444
+msgid "[GUI] GTK4 window reopened"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/gui.rs:442
+msgid "[GUI] GUI-reopen signal received - reopening the window"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/process_lifecycle.rs:129
+msgid ""
+"[GUI] Kill All Processes: the ASHA sink session is down (Restart brings a"
+"\\\n fresh one)Restart"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/setup.rs:2196
+msgid "[GUI] Quit requested: starting orderly application shutdown"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/process_lifecycle.rs:161
+msgid "[GUI] Reconnect RSSI not persisted (persistence disabled)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/process_lifecycle.rs:142
+msgid "[GUI] Restart: respawning the ASHA sink session (a live session is replaced)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/gui.rs:300
+msgid "[GUI] first-run setup view opened (discovery, selection, pairing)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/gui/original_window.rs:637
+msgid "[GUI] microphone write skipped: Bluetooth manager not running"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/gui.rs:307
+msgid "[GUI] the GTK4 window did not open in time; continuing headless"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/connection_health.rs:239
+msgid "[HEALTH] connection monitor disabled: ACTIVE_SLEEP and IDLE_SLEEP are both 0"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/connection_health.rs:307
+msgid ""
+"[HEALTH] connection pass panicked; will retry next interval \\\n (the loop"
+"stays up)last verified-connected"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/connection_health.rs:303
+msgid "[HEALTH] connection pass still failing after a panic"
+msgstr ""
+
+#: asha-rust/crates/asha-bluetooth/src/manager.rs:1238
+msgid "[MANAGER] shutdown complete"
+msgstr ""
+
+#: asha-rust/crates/asha-bluetooth/src/controller.rs:284
+msgid "[NATIVE] GNOME name not owned (probe negative)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/setup.rs:1478
+msgid "[SETUP] a setup worker panicked during shutdown"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/setup.rs:1471
+msgid "[SETUP] discovery worker panicked during shutdown"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/event_handlers.rs:551
+msgid ""
+"[SINK-RESTART] new=STREAMING ignored: no PAUSED timestamp \\\n (transition"
+"without a recorded pause start)[SINK-RESTART] new=STREAMING ignored:"
+"startup resume after \\\n the first PAUSED of this sink process"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/event_handlers.rs:526
+msgid ""
+"[SINK-RESTART] new=STREAMING ignored: restart already \\\n in"
+"progress[SINK-RESTART] new=STREAMING suppressed: ASHA \\\n subprocess not"
+"running"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/event_handlers.rs:555
+msgid ""
+"[SINK-RESTART] new=STREAMING ignored: startup resume after \\\n the first"
+"PAUSED of this sink processASHA process died; recovery poll will restart it"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/event_handlers.rs:531
+msgid ""
+"[SINK-RESTART] new=STREAMING suppressed: ASHA \\\n subprocess not"
+"running[ASHA] genuine PAUSED -> STREAMING transition; \\\n"
+"ASHA.RESTART_SINK_ON_STREAMING_TRANSITION: scheduling \\\n a sink process"
+"restart (the Bluetooth connection is \\\n untouched)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/event_handlers.rs:521
+msgid ""
+"[SINK-RESTART] new=STREAMING suppressed: application \\\n shutdown has"
+"begun[SINK-RESTART] new=STREAMING ignored: restart already \\\n in progress"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/coordinator_deps.rs:291
+msgid ""
+"[SINK] primary disconnect with ASHA.RUST_SINK_PRESERVE: \\\n the Rust sink"
+"process stays alive (ensure_running re-attaches on recovery)routine,"
+"expected"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/run_loop.rs:96
+msgid ""
+"[STARTUP] the Bluetooth-enable preflight aborted; continuing \\\n with the"
+"adapter-power wait anywayAPP.CONNECTION_DELAY"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/logging.rs:761
+msgid "[TEST-BRIDGE] debug passthrough"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/logging.rs:759
+msgid "[TEST-BRIDGE] event dispatched"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/logging.rs:767
+msgid "[TEST-BRIDGE] inside a span"
+msgstr ""
+
+#: asha-rust/crates/asha-sink-app/src/tracing_bridge.rs:178
+msgid "[TEST-SINK-BRIDGE] info event"
+msgstr ""
+
+#: asha-rust/crates/asha-sink-app/src/tracing_bridge.rs:183
+msgid "[TEST-SINK-BRIDGE] inside a span"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app.rs:169
+msgid ""
+"[WIRING] ASHA sink lifecycle: RUST state machine (asha-app sink; PTY spawn"
+"+ reader + persist/restart)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app.rs:170
+msgid ""
+"[WIRING] ASHA sink process: RUST native asha-sink-app (asha-sink +"
+"asha-sink-app; G.722, threaded buffer)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/bootstrap.rs:72
+msgid "[WIRING] Application runtime: RUST (asha-manager; native crates, no Python)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/bootstrap.rs:322
+msgid "[WIRING] Audio combiner: RUST lifecycle state machine (asha-audio, native)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/bootstrap.rs:118
+msgid ""
+"[WIRING] BT.USE_DBUS is off: the bluetoothctl text backend is not a Rust"
+"\\\n runtime mode; using the D-Bus managerAPP.MANUAL_PAIRING"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app.rs:166
+msgid ""
+"[WIRING] Bluetooth discovery: RUST session machine (asha-bluetooth; owned"
+"StartDiscovery/StopDiscovery)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app.rs:165
+msgid ""
+"[WIRING] Bluetooth scanner: RUST monitor (asha-bluetooth; Added-time"
+"name-match dispatch, both ObjectManager layouts)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app.rs:499
+msgid "[WIRING] Bluetooth transport: RUST manager (asha-bluetooth, native D-Bus)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app.rs:160
+msgid ""
+"[WIRING] Configuration engine: RUST registry (asha-config; canonical/legacy"
+"keys, validation, profiles)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app.rs:172
+msgid ""
+"[WIRING] Connection health: RUST monitor (asha-app; MONITOR.*"
+"TTL/loss-confirmation poll over the D-Bus verify path, reports through the"
+"disconnect channel)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app.rs:164
+msgid ""
+"[WIRING] Event bus: RUST channels + shared async loop (asha-app; serial"
+"manager-event worker)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app.rs:167
+msgid ""
+"[WIRING] GATT client: RUST engine (asha-bluetooth; D-Bus backend, volume"
+"pokes on streaming)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/bootstrap.rs:89
+msgid ""
+"[WIRING] GTK.ENABLED: this build has no GUI (built without the `gui` \\\n"
+"feature); running headlessBT.USE_DBUS"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app.rs:173
+msgid "[WIRING] Latency persistence: RUST store (asha-app; lat1/lat2 restore)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/bootstrap.rs:150
+msgid ""
+"[WIRING] Manual pairing workflow: ENABLED (one bounded Pair/Connect attempt"
+"per MAC)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/bootstrap.rs:324
+msgid "[WIRING] Packet-loss policy: RUST engine (asha-audio, native)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app.rs:168
+msgid ""
+"[WIRING] Pair gate: RUST policy (asha-bluetooth; fail-open/fail-closed on"
+"unknown pairing state)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app.rs:162
+msgid ""
+"[WIRING] Process lock: RUST lock manager (asha-app; PID lock file +"
+"dirty-flag release)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/subsystem_wiring.rs:583
+msgid "[WIRING] Removal policy: RUST engine (asha-app, native)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/subsystem_wiring.rs:440
+msgid "[WIRING] Secondary reconnect: RUST engine (asha-bluetooth, native)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/lifecycle.rs:245
+msgid ""
+"[WIRING] Signal watcher unavailable: legacy libc::signal handlers"
+"(tick-latency response)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/lifecycle.rs:229
+msgid ""
+"[WIRING] Signal watcher: signalfd (SIGINT/SIGTERM/SIGHUP -> shutdown event,"
+"immediate)"
+msgstr ""
+
+#: asha-rust/crates/asha-bluetooth/src/startup.rs:707
+msgid "[WIRING] Startup service preflight: native systemd1 D-Bus path selected"
+msgstr ""
+
+#: asha-rust/crates/asha-bluetooth/src/startup.rs:710
+msgid ""
+"[WIRING] Startup service preflight: systemd1 connect failed; \\\n"
+"STARTUP.SERVICE_*_CMD fallback path"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app.rs:171
+msgid ""
+"[WIRING] Stream control: RUST ASHA-CONTROL engine (asha-app;"
+"streaming-transition volume sequence)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/subsystem_wiring.rs:432
+msgid "[WIRING] bond recovery: ENABLED (opt-in) — fail-closed evidence required"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/subsystem_wiring.rs:436
+msgid ""
+"[WIRING] bond recovery: disabled (the default) — bonds are never removed"
+"automatically"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/subsystem_wiring.rs:470
+msgid "[WIRING] connection-health monitor disabled (MONITOR.ENABLED resolves false)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/subsystem_wiring.rs:477
+msgid "[WIRING] connection-health monitor not started: no Bluetooth manager"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/routing_wiring.rs:266
+msgid ""
+"[WIRING] native backend could not provide a shared handle; \\\n using a"
+"legacy pactl backend for this instancepipewire"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/routing_wiring.rs:388
+msgid ""
+"[WIRING] native backend provided no event source; \\\n falling back to the"
+"slow re-verify pathname"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/combined_output/system_volume.rs:183
+msgid "[system-VOLUME] route probe healthy again; clearing the notice"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/combined_output/system_volume.rs:156
+msgid "[system-VOLUME] stale observation dropped (targets changed)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/stream_control/worker.rs:172
+msgid "acknowledged ASHA STOP; stream recovery"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/stream_control.rs:711
+msgid "genuine STREAMING -> PAUSED transition; stream recovery"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/combined_output/barrier.rs:66
+msgid ""
+"independent mode: the strict two-device invariant is NOT enforced (a branch"
+"may forward while its twin is held)"
+msgstr ""
+
+#: asha-rust/crates/asha-bluetooth/src/mgmt_observer.rs:649
+msgid "mgmt observer: socket closed by the kernel; observer stopped"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/stream_control.rs:703
+msgid "new=PAUSED skipped: no STREAMING seen yet this session"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/stream_control.rs:777
+msgid ""
+"new=STREAMING skipped: first STREAMING of this reader session (startup"
+"baseline, no command)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/stream_control.rs:696
+msgid "observed STREAMING during recovery; the recovery owns the start dispatch"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/combined_output/barrier.rs:70
+msgid ""
+"off mode: the branch gates are never engaged (legacy routing semantics —"
+"whatever is linked, plays)"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/stream_control.rs:744
+msgid ""
+"pause stop not armed: STOP_FLAG_REARM=once-per-session \\\n and the stop"
+"flag already fired this sessionstop"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/stream_control.rs:727
+msgid ""
+"pause stop not dispatched: the sink's \\\n silence-forever hold owns the"
+"pause (ASHA.SILENCE_FOREVER)stop"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/sink/lifecycle.rs:110
+msgid ""
+"respawn gate closed before the spawn (the GUI Kill All won the race); \\\n"
+"no ASHA sink spawnedASHA_LOG_ZBUS_DEBUG"
+msgstr ""
+
+#: asha-rust/crates/asha-app/src/app/stream_control.rs:681
+msgid "short pause (< STOP_MIN_PAUSE_SECONDS): stop not sent"
+msgstr ""

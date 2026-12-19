@@ -1,0 +1,175 @@
+# German translations for ASHA Manager.
+# This file is distributed under the same license as ASHA Manager (AGPL-3.0-or-later).
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: ASHA Manager 0.0.1\n"
+"Report-Msgid-Bugs-To: https://github.com/ja4e/asha-manager/issues\n"
+"POT-Creation-Date: 2026-12-19 12:42+0000\n"
+"PO-Revision-Date: 2026-12-19 12:42+0000\n"
+"Last-Translator: ASHA Manager contributors\n"
+"Language: de\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:595
+msgid "ASHA verified (GATT)"
+msgstr "Per GATT als ASHA verifiziert"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:280
+msgid "Apply"
+msgstr "Anwenden"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:52
+msgid "Audio Combiner and Audio Delay"
+msgstr "Audio-Kombinierer und Audioverzögerung"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:368
+msgid "Automatic latency adjustment"
+msgstr "Automatische Latenzanpassung"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:571
+msgid "Available ASHA hearing aids"
+msgstr "Verfügbare ASHA-Hörgeräte"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:716
+msgid "Back to management"
+msgstr "Zurück zur Verwaltung"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:1257
+msgid "Battery:"
+msgstr "Batterie:"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:536
+msgid "Bluetooth adapter unavailable."
+msgstr "Kein Bluetooth-Adapter verfügbar."
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:760
+msgid "Cancel"
+msgstr "Abbrechen"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/window.rs:435
+msgid "Channel selections saved"
+msgstr "Kanalauswahl gespeichert"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:726
+msgid "Confirm"
+msgstr "Bestätigen"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:745 asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:753
+msgid "Confirm and pair"
+msgstr "Bestätigen und koppeln"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:1093
+msgid "Diagnostics"
+msgstr "Diagnose"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:794
+msgid "Diagnostics (read-only)"
+msgstr "Diagnose (nur Lesen)"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:58
+msgid "Enabled"
+msgstr "Aktiviert"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:1289 asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:942
+msgid "Id:"
+msgstr "Kennung:"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:1118
+msgid "Kill All Processes"
+msgstr "Alle Prozesse beenden"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:1352
+msgid "Microphone:"
+msgstr "Mikrofon:"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:1247
+msgid "Name:"
+msgstr "Name:"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/window.rs:175
+msgid "No device found"
+msgstr "Kein Gerät gefunden"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:408 asha-rust/crates/asha-gui/src/original/host_original/window.rs:307
+msgid "No devices connected"
+msgstr "Keine Geräte verbunden"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:1088
+msgid "Open Setup"
+msgstr "Einrichtung öffnen"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:703
+msgid "Open setup"
+msgstr "Einrichtung öffnen"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:1027
+msgid "Output Volume"
+msgstr "Ausgabelautstärke"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:814 asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:819
+msgid "Quit ASHA Manager"
+msgstr "ASHA Manager beenden"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:962
+msgid "Reconnect Rssi:"
+msgstr "Wiederverbindungs-Rssi:"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:286
+msgid "Reset"
+msgstr "Zurücksetzen"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:1123
+msgid "Restart"
+msgstr "Neu starten"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:1083 asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:690
+msgid "Retry Discovery"
+msgstr "Suche wiederholen"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:767 asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:775
+msgid "Review and continue"
+msgstr "Prüfen und fortfahren"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:1272
+msgid "Rssi:"
+msgstr "Rssi:"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:90
+msgid "Save output devices"
+msgstr "Ausgabegeräte speichern"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:515
+msgid "Set up ASHA hearing aids"
+msgstr "ASHA-Hörgeräte einrichten"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:682 asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:845
+msgid "Start Discovery"
+msgstr "Suche starten"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:686
+msgid "Stop Discovery"
+msgstr "Suche stoppen"
+
+#: asha-rust/crates/asha-gui/src/original/host_original/widgets.rs:1304
+msgid "Volume:"
+msgstr "Lautstärke:"
+
+#: asha-rust/crates/asha-app/src/app/run_loop.rs:62
+msgid "Another instance is already running."
+msgstr "Eine andere Instanz läuft bereits."
+
+#: asha-rust/crates/asha-app/src/app/lifecycle.rs:133
+msgid "Application shutdown complete"
+msgstr "Herunterfahren der Anwendung abgeschlossen"
+
+#: asha-rust/crates/asha-app/src/app/combiner_control.rs:78 asha-rust/crates/asha-app/src/app/event_handlers.rs:613
+msgid "Audio combiner started"
+msgstr "Audio-Kombinierer gestartet"
+
+#: asha-rust/crates/asha-core/src/lock/manager.rs:741
+msgid "Lock released"
+msgstr "Sperre freigegeben"

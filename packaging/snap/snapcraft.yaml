@@ -49,3 +49,10 @@ parts:
             "$CRAFT_PART_INSTALL/share/icons/hicolor/"
       install -D -m 0644 "$CRAFT_PART_SRC/../packaging/meta/asha-manager.desktop" \
             "$CRAFT_PART_INSTALL/share/applications/asha-manager.desktop"
+      # The compiled translations (built by tools/compile_po.py
+      # before snapcraft runs; an untranslated build stays valid).
+      if [ -d "$CRAFT_PART_SRC/../dist/locale" ]; then
+        mkdir -p "$CRAFT_PART_INSTALL/share/locale"
+        cp -r "$CRAFT_PART_SRC/../dist/locale/." \
+              "$CRAFT_PART_INSTALL/share/locale/"
+      fi

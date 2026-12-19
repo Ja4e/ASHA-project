@@ -273,6 +273,16 @@ pub fn log_with(level: u8, role: Option<&str>, message: &str) {
     // Rewrites device identities before the line reaches any
     // Destination — stderr, LOG.FILE and the mirrored [SINK-OUTPUT]
     // Lines all funnel through here. Identity when redaction is off.
+    // i18n (the PO structure for logs): the SINGLE translation point
+    // for every log line — looked up by the pre-redaction original
+    // (the exact msgid the .pot extraction records). Lines with
+    // runtime values (already `format!`ed at the call site) miss the
+    // table and log in English — the documented policy in po/README:
+    // translate the STATIC skeleton lines, keep dynamic diagnostics
+    // English (identifiers, numbers and paths must never be
+    // translated around).
+    let translated = asha_i18n::t(message);
+    let message: &str = translated.unwrap_or(message);
     let redacted = asha_core::redaction::redact(message);
     let message = redacted.as_str();
     let plain = format!("{} [{}] {}\n", now_hms(), level_tag(level), message);

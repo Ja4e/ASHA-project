@@ -1,0 +1,16 @@
+{
+  "GTK": {
+    "ENABLED": true
+  },
+  "APP": {
+    "PRIMARY_DEVICES": [
+      "AA:BB:CC:DD:EE:F1"
+    ]
+  },
+  "AUDIO": {
+    "LATENCY": {
+      "LAT1": 34,
+      "LAT2": 0
+    }
+  }
+}
