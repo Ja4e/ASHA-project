@@ -1,7 +1,7 @@
 # Configuration Reference
 
-Navigation and shared rules for **734 registered settings across 36 section pages**.
-Counts below reflect the current the generated registry (`asha-rust/crates/asha-config/src/registry.json`) catalog. Every
+Navigation and shared rules for **737 registered settings across 37 section pages**.
+Counts below reflect the current generated registry (`asha-rust/crates/asha-config/src/registry.json`) catalog. Every
 per-key entry's description, Values line, default, CLI flag and environment name
 matches the generated registry (`tools/doc_check.py` and
 `tools/example_config.py --check` are the gates that enforce this).
@@ -141,13 +141,13 @@ necessarily once per operation.
 
 | Section | What it covers | Settings |
 | --- | --- | ---: |
-| [APP](app.md) | Device selection, capacity, application policy and budgets | 89 |
+| [APP](app.md) | Device selection, capacity, application policy and budgets | 96 |
 | [ASHA_CONTROL](asha_control.md) | ASHA AudioControlPoint Start/Stop writes, driven by the observed asha_pipewire_sink PipeWire stream state (opcodes 0x01/0x02). | 20 |
-| [GTK](gtk.md) | Manual GATT and window controls | 64 |
+| [GTK](gtk.md) | Manual GATT and window controls | 69 |
 | [GTK_APP](gtk_app.md) | Desktop application identity | 1 |
 | [HARDWARE_PROFILES](hardware_profiles.md) | Optional hardware-matched configuration profiles (sysfs discovery, separate profile file, validated inventory cache) | 4 |
-| [AUDIO](audio.md) | Sink routing, channels and latency | 47 |
-| [GATT](gatt.md) | Automatic characteristic writes | 16 |
+| [AUDIO](audio.md) | Sink routing, channels and latency | 65 |
+| [GATT](gatt.md) | Automatic characteristic writes | 18 |
 | [PERSIST](persist.md) | Save and restoration gates | 3 |
 | [BLACKLIST](blacklist.md) | Discovery name exclusions | 1 |
 
@@ -155,13 +155,14 @@ necessarily once per operation.
 
 | Section | What it covers | Settings |
 | --- | --- | ---: |
-| [BT](bt.md) | Backend selection, setup and advertisements | 28 |
+| [BT](bt.md) | Backend selection, setup and advertisements | 31 |
 | [REMOVAL](removal.md) | Optional policies for removing a hearing device from BlueZ at application exit or after explicitly configured failure conditions. | 5 |
 | [RETRY](retry.md) | Independent retry policies for the three GATT write operations that support one: the automatic volume trigger poke (RETRY. | 15 |
-| [SCAN](scan.md) | Discovery stream and enumeration | 10 |
-| [MONITOR](monitor.md) | Connection-health checks | 5 |
-| [RECONN](reconn.md) | Secondary reconnect policy | 12 |
+| [SCAN](scan.md) | Discovery stream and enumeration | 11 |
+| [MONITOR](monitor.md) | Connection-health checks | 6 |
+| [RECONN](reconn.md) | Secondary reconnect policy | 21 |
 | [DELAY](delay.md) | Post-connection delay gate | 5 |
+| [DELAYS](delays.md) | Master no-delays switch for retry and connection pacing | 1 |
 | [CONTROLLER](controller.md) | Opt-in Bluetooth-wide rfkill recovery | 17 |
 | [MANUAL_PAIR](manual_pair.md) | Single-request manual pairing | 2 |
 | [STARTUP](startup.md) | Explicit Bluetooth-enable preflight | 12 |
@@ -170,8 +171,8 @@ necessarily once per operation.
 
 | Section | What it covers | Settings |
 | --- | --- | ---: |
-| [DBUS](dbus.md) | Native transport, operation budgets and interfaces | 74 |
-| [BTP](btp.md) | bluetoothctl transaction pool | 38 |
+| [DBUS](dbus.md) | Native transport, operation budgets and interfaces | 76 |
+| [BTP](btp.md) | bluetoothctl transaction pool | 40 |
 | [PP](pp.md) | Persistent subprocess I/O | 15 |
 | [CMD](cmd.md) | Cached command execution and helper-output codec | 6 |
 | [BT_CACHE](bt_cache.md) | Known-device enumeration cache | 4 |
@@ -181,7 +182,7 @@ necessarily once per operation.
 | Section | What it covers | Settings |
 | --- | --- | ---: |
 | [PL](pl.md) | Packet-loss-driven latency policy | 17 |
-| [ASHA](asha.md) | External sink process lifecycle | 46 |
+| [ASHA](asha.md) | External sink process lifecycle | 52 |
 | [ASHA_BUILD](asha_build.md) | Source/build tools and paths | 17 |
 | [CLEANUP](cleanup.md) | Existing-process cleanup identifiers | 2 |
 
@@ -190,7 +191,7 @@ necessarily once per operation.
 | Section | What it covers | Settings |
 | --- | --- | ---: |
 | [LOCK](lock.md) | Single-instance ownership and saved lock state | 18 |
-| [LOG](log.md) | Logging presentation | 22 |
+| [LOG](log.md) | Logging presentation | 25 |
 | [REGEX](regex.md) | Protocol parsing expressions | 13 |
 | [PARSER](parser.md) | ASHA output framing and markers | 12 |
 | [ENV](env.md) | Environment compatibility, trace controls and CLI/ENV source order | 11 |

@@ -2,7 +2,7 @@
 
 [Wiki home](../README.md) · [All sections](README.md) · [Read Me](RECOMMENDATIONS.md)
 
-**38 registered settings.** Defaults and behavior below are taken from the annotated source. Read the [shared value formats and precedence rules](README.md) first; ordinary changes require an application restart.
+**40 registered settings.** Defaults and behavior below are taken from the annotated source. Read the [shared value formats and precedence rules](README.md) first; ordinary changes require an application restart.
 
 bluetoothctl pool transactions, readiness and command/output protocol.
 
@@ -678,6 +678,39 @@ is unchanged. No echo-mode or persistent-child exit behavior is changed.
 - **Canonical name:** `BLUETOOTH.TRANSPORT.BLUETOOTHCTL.COMMAND.EXIT_CMD` (CLI `--bluetooth-transport-bluetoothctl-command-exit-cmd`, ENV `ASHA_BLUETOOTH_TRANSPORT_BLUETOOTHCTL_COMMAND_EXIT_CMD`); the registered name above and its own CLI/ENV names stay accepted
 - **CLI:** `--btp-exit-cmd`
 - **Environment:** `ASHA_BTP_EXIT_CMD`
+
+### `BTP.CONNECT_FAILURE_RECHECK_S`
+
+Re-check window in seconds for a failed Connect reply in the monitor; 0 takes the reply at face value.
+
+**Default:**
+
+```json
+2.0
+```
+
+**Values / validation:** number; minimum 0.0. Session restart required.
+
+- **Canonical name:** `BLUETOOTH.GATT.TRANSPORT.CONNECT_FAILURE_RECHECK_S` (CLI `--bluetooth-gatt-transport-connect-failure-recheck-s`, ENV `ASHA_BLUETOOTH_GATT_TRANSPORT_CONNECT_FAILURE_RECHECK_S`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--btp-connect-failure-recheck-s`
+- **Environment:** `ASHA_BTP_CONNECT_FAILURE_RECHECK_S`
+
+### `BTP.CONNECT_IN_PROGRESS_RECHECK_S`
+
+Re-check window in seconds for an in-progress Connect reply in the monitor; 0 takes the reply at face value.
+
+**Default:**
+
+```json
+6.0
+```
+
+**Values / validation:** number; minimum 0.0. Session restart required.
+
+- **Canonical name:** `BLUETOOTH.GATT.TRANSPORT.CONNECT_IN_PROGRESS_RECHECK_S` (CLI `--bluetooth-gatt-transport-connect-in-progress-recheck-s`, ENV `ASHA_BLUETOOTH_GATT_TRANSPORT_CONNECT_IN_PROGRESS_RECHECK_S`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--btp-connect-in-progress-recheck-s`
+- **Environment:** `ASHA_BTP_CONNECT_IN_PROGRESS_RECHECK_S`
+
 
 [All configuration sections](README.md) · [Read Me](RECOMMENDATIONS.md)
 

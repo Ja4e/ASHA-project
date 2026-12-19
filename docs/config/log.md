@@ -2,7 +2,7 @@
 
 [Wiki home](../README.md) · [All sections](README.md) · [Read Me](RECOMMENDATIONS.md)
 
-**22 registered settings.** Defaults and behavior below are taken from the annotated source. Read the [shared value formats and precedence rules](README.md) first; ordinary changes require an application restart.
+**25 registered settings.** Defaults and behavior below are taken from the annotated source. Read the [shared value formats and precedence rules](README.md) first; ordinary changes require an application restart.
 
 Logging presentation; protocol-sensitive formats and optional colors.
 
@@ -374,6 +374,39 @@ Terminal color for pktloss messages. Colorama Fore names: BLACK, RED, GREEN, YEL
 - **Canonical name:** `LOGGING.OUTPUT.COLOR_PKTLOSS` (CLI `--logging-output-color-pktloss`, ENV `ASHA_LOGGING_OUTPUT_COLOR_PKTLOSS`); the registered name above and its own CLI/ENV names stay accepted
 - **CLI:** `--log-color-pktloss`
 - **Environment:** `ASHA_LOG_COLOR_PKTLOSS`
+
+### `LOG.REDACT_SENSITIVE`
+
+Redact sensitive identifiers and paths in log output.
+
+**Default:**
+
+```json
+false
+```
+
+**Values / validation:** True / False. Session restart required.
+
+- **Canonical name:** `LOGGING.OUTPUT.REDACT_SENSITIVE` (CLI `--logging-output-redact-sensitive`, ENV `ASHA_LOGGING_OUTPUT_REDACT_SENSITIVE`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--log-redact-sensitive`
+- **Environment:** `ASHA_LOG_REDACT_SENSITIVE`
+
+### `LOG.REDACT_EXTRA`
+
+Additional literal tokens to redact from log output when redaction is enabled.
+
+**Default:**
+
+```json
+[]
+```
+
+**Values / validation:** list of strings. Session restart required.
+
+- **Canonical name:** `LOGGING.OUTPUT.REDACT_EXTRA` (CLI `--logging-output-redact-extra`, ENV `ASHA_LOGGING_OUTPUT_REDACT_EXTRA`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--log-redact-extra`
+- **Environment:** `ASHA_LOG_REDACT_EXTRA`
+
 
 [All configuration sections](README.md) · [Read Me](RECOMMENDATIONS.md)
 

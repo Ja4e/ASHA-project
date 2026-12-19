@@ -2,7 +2,7 @@
 
 [Wiki home](../README.md) · [All sections](README.md) · [Read Me](RECOMMENDATIONS.md)
 
-**64 registered settings.** Defaults and behavior below are taken from the annotated source. Read the [shared value formats and precedence rules](README.md) first; ordinary changes require an application restart.
+**69 registered settings.** Defaults and behavior below are taken from the annotated source. Read the [shared value formats and precedence rules](README.md) first; ordinary changes require an application restart.
 
 UI and independent manual GATT controls; default GLib context only.
 
@@ -1084,6 +1084,39 @@ Failure prefix when a write was sent but not confirmed; shown as '<prefix>: <err
 - **Canonical name:** `UI.GATT.GATT_UNCONFIRMED_PREFIX` (CLI `--ui-gatt-gatt-unconfirmed-prefix`, ENV `ASHA_UI_GATT_GATT_UNCONFIRMED_PREFIX`); the registered name above and its own CLI/ENV names stay accepted
 - **CLI:** `--gtk-gatt-unconfirmed-prefix`
 - **Environment:** `ASHA_GTK_GATT_UNCONFIRMED_PREFIX`
+
+### `GTK.WINDOW_MIN_WIDTH`
+
+Minimum window width floor in logical pixels under natural -1 x -1 sizing.
+
+**Default:**
+
+```json
+360
+```
+
+**Values / validation:** integer 200..4096. live changes apply without restart.
+
+- **Canonical name:** `UI.GTK.WINDOW_MIN_WIDTH` (CLI `--ui-gtk-window-min-width`, ENV `ASHA_UI_GTK_WINDOW_MIN_WIDTH`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--gtk-window-min-width`
+- **Environment:** `ASHA_GTK_WINDOW_MIN_WIDTH`
+
+### `GTK.SHOW_MICROPHONE`
+
+Master switch for the microphone row; the per-device GATT support signal still gates visibility.
+
+**Default:**
+
+```json
+true
+```
+
+**Values / validation:** True / False. live changes apply without restart.
+
+- **Canonical name:** `UI.GTK.SHOW_MICROPHONE` (CLI `--ui-gtk-show-microphone`, ENV `ASHA_UI_GTK_SHOW_MICROPHONE`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--gtk-show-microphone`
+- **Environment:** `ASHA_GTK_SHOW_MICROPHONE`
+
 
 [All configuration sections](README.md) · [Read Me](RECOMMENDATIONS.md)
 

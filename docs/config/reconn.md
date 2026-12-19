@@ -2,7 +2,7 @@
 
 [Wiki home](../README.md) · [All sections](README.md) · [Read Me](RECOMMENDATIONS.md)
 
-**12 registered settings.** Defaults and behavior below are taken from the annotated source. Read the [shared value formats and precedence rules](README.md) first; ordinary changes require an application restart.
+**21 registered settings.** Defaults and behavior below are taken from the annotated source. Read the [shared value formats and precedence rules](README.md) first; ordinary changes require an application restart.
 
 Secondary reconnection; multiplicative, not additive backoff.
 
@@ -197,6 +197,151 @@ Extra seconds on the caller's future-result wait for asynchronous secondary reco
 - **Canonical name:** `BLUETOOTH.CONNECTION.RECONNECT.ASYNC_TIMEOUT_BUFFER` (CLI `--bluetooth-connection-reconnect-async-timeout-buffer`, ENV `ASHA_BLUETOOTH_CONNECTION_RECONNECT_ASYNC_TIMEOUT_BUFFER`); the registered name above and its own CLI/ENV names stay accepted
 - **CLI:** `--reconn-async-timeout-buffer`
 - **Environment:** `ASHA_RECONN_ASYNC_TIMEOUT_BUFFER`
+
+### `RECONN.PRIMARY_ENABLED`
+
+Explicit opt-in for primary-device reconnect policy; off keeps primary reconnect disabled.
+
+**Default:**
+
+```json
+false
+```
+
+**Values / validation:** True / False. Session restart required.
+
+- **Canonical name:** `BLUETOOTH.CONNECTION.RECONNECT.PRIMARY_ENABLED` (CLI `--bluetooth-connection-reconnect-primary_enabled`, ENV `ASHA_BLUETOOTH_CONNECTION_RECONNECT_PRIMARY_ENABLED`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--reconn-primary-enabled`
+- **Environment:** `ASHA_RECONN_PRIMARY_ENABLED`
+
+### `RECONN.PERSISTENT_RECOVERY`
+
+Keep reconnect recovery state persistent across the worker lifecycle.
+
+**Default:**
+
+```json
+true
+```
+
+**Values / validation:** True / False. Session restart required.
+
+- **Canonical name:** `BLUETOOTH.CONNECTION.RECONNECT.PERSISTENT_RECOVERY` (CLI `--bluetooth-connection-reconnect-persistent_recovery`, ENV `ASHA_BLUETOOTH_CONNECTION_RECONNECT_PERSISTENT_RECOVERY`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--reconn-persistent-recovery`
+- **Environment:** `ASHA_RECONN_PERSISTENT_RECOVERY`
+
+### `RECONN.PRESENCE_POKE_MIN_INTERVAL`
+
+Minimum seconds between per-MAC presence pokes from reconnect.
+
+**Default:**
+
+```json
+3.0
+```
+
+**Values / validation:** number; minimum 0; maximum 9223372036.0. Session restart required.
+
+- **Canonical name:** `BLUETOOTH.CONNECTION.RECONNECT.PRESENCE_POKE_MIN_INTERVAL` (CLI `--bluetooth-connection-reconnect-presence_poke_min_interval`, ENV `ASHA_BLUETOOTH_CONNECTION_RECONNECT_PRESENCE_POKE_MIN_INTERVAL`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--reconn-presence-poke-min-interval`
+- **Environment:** `ASHA_RECONN_PRESENCE_POKE_MIN_INTERVAL`
+
+### `RECONN.MGMT_OBSERVER`
+
+Enable the mgmt-socket observer used for adapter/power observations behind reconnect.
+
+**Default:**
+
+```json
+true
+```
+
+**Values / validation:** True / False. Session restart required.
+
+- **Canonical name:** `BLUETOOTH.CONNECTION.RECONNECT.MGMT_OBSERVER` (CLI `--bluetooth-connection-reconnect-mgmt_observer`, ENV `ASHA_BLUETOOTH_CONNECTION_RECONNECT_MGMT_OBSERVER`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--reconn-mgmt-observer`
+- **Environment:** `ASHA_RECONN_MGMT_OBSERVER`
+
+### `RECONN.BOND_RECOVERY_ENABLED`
+
+Enable the optional bond-recovery path in reconnect.
+
+**Default:**
+
+```json
+false
+```
+
+**Values / validation:** True / False. Session restart required.
+
+- **Canonical name:** `BLUETOOTH.CONNECTION.RECONNECT.BOND_RECOVERY_ENABLED` (CLI `--bluetooth-connection-reconnect-bond_recovery_enabled`, ENV `ASHA_BLUETOOTH_CONNECTION_RECONNECT_BOND_RECOVERY_ENABLED`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--reconn-bond-recovery-enabled`
+- **Environment:** `ASHA_RECONN_BOND_RECOVERY_ENABLED`
+
+### `RECONN.ADAPTER_OFF_BUDGET_S`
+
+Reconnect worker's free adapter-off wait budget in seconds; 0 is unbounded.
+
+**Default:**
+
+```json
+600.0
+```
+
+**Values / validation:** number; minimum 0.0. Session restart required.
+
+- **Canonical name:** `BLUETOOTH.CONNECTION.RECONNECT.ADAPTER_OFF_BUDGET_S` (CLI `--bluetooth-connection-reconnect-adapter-off-budget-s`, ENV `ASHA_BLUETOOTH_CONNECTION_RECONNECT_ADAPTER_OFF_BUDGET_S`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--reconn-adapter-off-budget-s`
+- **Environment:** `ASHA_RECONN_ADAPTER_OFF_BUDGET_S`
+
+### `RECONN.IN_PROGRESS_FREE_RETRIES`
+
+Reconnect worker's free in-flight retries; 0 is unbounded.
+
+**Default:**
+
+```json
+3
+```
+
+**Values / validation:** integer; minimum 0. Session restart required.
+
+- **Canonical name:** `BLUETOOTH.CONNECTION.RECONNECT.IN_PROGRESS_FREE_RETRIES` (CLI `--bluetooth-connection-reconnect-in-progress-free-retries`, ENV `ASHA_BLUETOOTH_CONNECTION_RECONNECT_IN_PROGRESS_FREE_RETRIES`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--reconn-in-progress-free-retries`
+- **Environment:** `ASHA_RECONN_IN_PROGRESS_FREE_RETRIES`
+
+### `RECONN.WAIT_SAFETY_SLICE_S`
+
+Missed-signal safety slice in seconds for adapter waits in the reconnect worker; 0 is pure event-driven without slices.
+
+**Default:**
+
+```json
+30.0
+```
+
+**Values / validation:** number; minimum 0.0. Session restart required.
+
+- **Canonical name:** `BLUETOOTH.CONNECTION.RECONNECT.WAIT_SAFETY_SLICE_S` (CLI `--bluetooth-connection-reconnect-wait-safety-slice-s`, ENV `ASHA_BLUETOOTH_CONNECTION_RECONNECT_WAIT_SAFETY_SLICE_S`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--reconn-wait-safety-slice-s`
+- **Environment:** `ASHA_RECONN_WAIT_SAFETY_SLICE_S`
+
+### `RECONN.IMMEDIATE_FIRST`
+
+The reconnect worker first attempt runs immediately when the disconnect event lands; later attempts keep the normal backoff.
+
+**Default:**
+
+```json
+true
+```
+
+**Values / validation:** True / False. Session restart required.
+
+- **Canonical name:** `RECONNECT.WORKER.IMMEDIATE.FIRST` (CLI `--reconnect-worker-immediate-first`, ENV `ASHA_RECONNECT_WORKER_IMMEDIATE_FIRST`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--reconn-immediate-first`
+- **Environment:** `ASHA_RECONN_IMMEDIATE_FIRST`
+
 
 [All configuration sections](README.md) · [Read Me](RECOMMENDATIONS.md)
 

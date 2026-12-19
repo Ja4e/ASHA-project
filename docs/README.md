@@ -106,59 +106,86 @@ configuration reference under `docs/config/`), the validation tooling
 `asha-rust/` (all commands in [docs/BUILDING.md](BUILDING.md)
 assume that working directory; CI uses the same path).
 
-[`config.example.json`](config.example.json) lives at the root — the
-full generated reference (every setting at its default). The shorter
-canonical starting point is
-[`config.minimal.example.json`](../config.minimal.example.json).
+[`config.example.json`](../config.example.json) lives at the root — the
+full generated reference (every setting at its default), validated
+against the registry. [`config.minimal.example.json`](../config.minimal.example.json)
+is a short, readable starting point using the canonical nested keys.
 Regenerate the full reference with
 `python -B tools/example_config.py --write`. Your own configuration
 is not tracked.
 
 ## Quick start
 
-1. **First run needs no configuration file.** A missing
-   `~/.config/asha_manager/config.json` is created atomically as a
-   minimal valid config (private `0700` parent directories, `0600`
-   file; existing/malformed files are never replaced). Canonical
-   device keys are nested under `APP.SESSION.DEVICES.PRIMARY_DEVICES`
-   and `APP.SESSION.DEVICES.SECONDARY_DEVICES`; legacy
+1. **First run needs no configuration file.** If
+   `~/.config/asha_manager/config.json` is missing, ASHA Manager
+   creates a minimal valid default there (private `0700` parent
+   directories, `0600` file, atomic creation; an existing file is
+   never overwritten and a malformed file is never replaced). The
+   canonical device keys are nested:
+   `APP.SESSION.DEVICES.PRIMARY_DEVICES` and
+   `APP.SESSION.DEVICES.SECONDARY_DEVICES`; the older
    `APP.PRIMARY_DEVICES` / `APP.SECONDARY_DEVICES` spellings remain
-   accepted aliases.
+   accepted compatibility aliases.
 
-   Guided setup:
+   Start the guided setup (GTK4):
 
    ```bash
    asha-manager --gtk-ui --use-dbus
    ```
 
    The setup view explains discovery, lists only compatible ASHA
-   hearing aids, lets you assign Left/Right/Monaural roles, asks for
-   explicit confirmation before pairing through the shared bounded
-   manual-pairing workflow and saving identities, then transitions to
-   normal management in the same window/backend.
+   hearing aids (ASHA advertisement or GATT-verified — other Bluetooth
+   devices are ignored), lets you select aids and assign
+   **Left**, **Right**, or **Monaural** roles, and asks for explicit
+   confirmation before pairing through the shared bounded manual
+   pairing workflow and saving the selected Bluetooth identities. It
+   then transitions to the normal management window using the same
+   process and backend.
 
-   CLI-only configuration (no JSON editing):
+   Or configure entirely from the CLI (no JSON editing needed):
 
    ```bash
    asha-manager --use-dbus --no-gtk-ui \
      --primary-device "LeftAid" --secondary-device "RightAid"
    ```
 
-   Startup diagnostics name the checked path, whether a default was
-   generated, the next action, and `asha-manager --gtk-ui`. A missing
-   explicit `--config PATH` remains a config error; `./config.json`
-   is not auto-discovered.
+   Startup diagnostics always state the checked config path, whether a
+   default was generated, the next action, and the GTK setup command.
+   A missing explicit `--config PATH` file remains a config error.
+   A `./config.json` is **not** picked up automatically.
 
 2. **Editing the file instead:** start from
-   [`config.minimal.example.json`](../config.minimal.example.json) for
-   the ordinary canonical keys, or
-   [`config.example.json`](config.example.json) for the complete
-   reference. Device lists accept name fragments or exact MAC addresses.
+   [`config.minimal.example.json`](../config.minimal.example.json) for the
+   ordinary keys, or [`config.example.json`](../config.example.json) for
+   the complete reference. Besides advertised-name fragments, the
+   canonical device lists accept exact Bluetooth MAC addresses (the
+   GUI setup saves identities this way). Audio targets (combiner only)
+   must match names in `pactl list short sinks` exactly.
 
 3. **If it exits immediately with `Config error: …`,** the startup
    check rejected a value. It lists every problem at once and runs
    before any Bluetooth or audio change. Fix the named setting and run
    again.
+
+
+## Translations
+
+ASHA Manager is translatable through standard gettext catalogs — no
+special tooling on the translator's side:
+
+```sh
+cp po/asha-manager-gui.pot po/fr.po     # the GUI strings
+cp po/asha-manager-logs.pot po/fr-logs.po   # (or merge both into fr.po)
+# fill the msgstr lines, add "fr" to po/LINGUAS, then:
+python3 tools/compile_po.py             # → dist/locale/fr/LC_MESSAGES
+```
+
+The runtime resolves the language from `APP.LANGUAGE` (config),
+`ASHA_LANGUAGE`, or the desktop locale (`LANGUAGE`/`LC_MESSAGES`),
+and falls back to English for any missing entry — a half-translated
+catalog never breaks the app. Dynamic log lines (with device names,
+MACs, paths) intentionally stay English: see the policy in
+`../po/README.md`.
 
 ## Configuration
 
@@ -185,12 +212,12 @@ latency Apply/Reset controls.
 **Full reference:**
 
 - [docs/CONFIGURATION.md](CONFIGURATION.md) — the complete
-  catalog and detailed behaviour notes (734 registered settings);
+  catalog and detailed behaviour notes (737 registered settings);
 - [docs/config/README.md](config/README.md) —
   shared rules and one page per section (`wiki/Configuration-*.md`);
 - [docs/config/RECOMMENDATIONS.md](config/RECOMMENDATIONS.md) — what to change first and what to
   leave alone;
-- [`config.example.json`](config.example.json) — every setting at its
+- [`config.example.json`](../config.example.json) — every setting at its
   default (regenerate with `python -B tools/example_config.py --write`).
 
 ### Settings that have no effect or accept only `false`
@@ -212,34 +239,44 @@ names suggest:
 
 `asha-manager` hosts the GTK4 window in-process when `GTK.ENABLED` is
 on (`--gtk-ui`; run with `--no-gtk-ui` for headless). With no
-configured aids it opens the first-run setup view (discovery
-explanation, candidate roles, explicit confirmation, safe pairing,
-canonical save) and transitions to the normal management grid in the
-same window/backend. Closing the window keeps the background session
-running; a second invocation (or the configured reopen signal, `SIGUSR1`
-by default) reopens it. **Quit ASHA Manager** in the window or
-`SIGTERM`/`SIGINT` performs orderly full shutdown (discovery stopped,
-BlueZ/D-Bus registrations released, sink stopped/detached, lock
-released). These lifecycle paths are verified under Xvfb.
+configured aids the window opens the first-run setup view (discovery
+explanation, candidate list, roles, confirmation, configuration
+diagnostics, and Start/Stop/Retry discovery); after confirmation it
+transitions to the normal management grid in the same window and
+backend. The window offers per-side latency Apply/Reset and manual
+GATT volume.
+
+**Window lifecycle:** closing the window (or the window manager close
+button) keeps the background session alive; a second `asha-manager`
+invocation (or the configured reopen signal, `SIGUSR1` by default)
+reopens it. The window and setup page provide an explicit **Quit ASHA
+Manager** button (or send `SIGTERM`/`SIGINT`) for orderly full
+shutdown: discovery is stopped, BlueZ/D-Bus registrations are released,
+the sink is stopped/detached per configuration, the GUI thread joins,
+and the single-instance lock is released. These lifecycle paths are
+verified under Xvfb by automated tests.
 
 Details: [docs/USER_GUIDE.md](USER_GUIDE.md).
 
 ## CLI
 
-`asha-manager --help` is concise; `asha-manager --help-advanced` lists
-every registered setting and compatibility alias. The full argument
-reference: [docs/CLI_REFERENCE.md](CLI_REFERENCE.md).
+`asha-manager --help` is concise and shows the common first-run,
+setup, device, GUI, diagnostics and locking flags.
+`asha-manager --help-advanced` lists every option, including every
+registered setting in both spellings and compatibility aliases; no
+configuration option was removed. The full argument reference:
+[docs/CLI_REFERENCE.md](CLI_REFERENCE.md).
 
 Key runtime flags:
 
 | Flag | Effect |
 | --- | --- |
-| `--config PATH` | Config file; default path generated on first run; explicit missing path is a config error. |
+| `--config PATH` | Config file; the default path is generated on first run and no `./config.json` is auto-discovered. An explicit missing path is a config error. |
 | `--use-dbus` | Use the native D-Bus backend (the production path). |
-| `--gtk-ui` / `--no-gtk-ui` | Enable GTK setup/management or run headless. |
-| `--primary-device NAME` / `--secondary-device NAME` | CLI-only device configuration (repeatable). |
-| `--manual-pairing` | Shared bounded manual Pair/Connect workflow. |
-| `--diagnose` / `--diagnose-json` | Read-only diagnostics. |
+| `--gtk-ui` / `--no-gtk-ui` | Enable the GTK setup/management window or run headless. |
+| `--primary-device NAME` / `--secondary-device NAME` | CLI-only device configuration (repeatable; exact MAC addresses also accepted). |
+| `--manual-pairing` | Use the shared bounded manual Pair/Connect workflow for connection dispatch (one attempt per MAC, fail-closed unknown state, actual-connected confirmation). |
+| `--diagnose` / `--diagnose-json` | Read-only diagnostic report. |
 | `--lock-dir PATH` | Directory for the single-instance run lock. |
 | `--help` / `--help-advanced` | Concise help / complete option surface. |
 
@@ -275,9 +312,10 @@ minimal systems.
 
 ## Known limitations
 
-- **No real-device verification** is recorded for any version of this
-  code. The tests are mock-based. See
-  [HARDWARE_SUPPORT](HARDWARE_SUPPORT.md).
+- **Real-device verification is partial.** The automated tests are
+  mock-based; the separate recorded validation covers one ASHA hearing
+  aid on one Linux/BlueZ/PipeWire host with the limits listed at the top
+  of this file. See [HARDWARE_SUPPORT](HARDWARE_SUPPORT.md).
 - **Configurability is not finished.** The no-effect settings listed
   above are unresolved: each must be wired to a real operation or
   retired.

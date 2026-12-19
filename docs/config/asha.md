@@ -2,7 +2,7 @@
 
 [Wiki home](../README.md) · [All sections](README.md) · [Read Me](RECOMMENDATIONS.md)
 
-**46 registered settings.** Defaults and behavior below are taken from the annotated source. Read the [shared value formats and precedence rules](README.md) first; ordinary changes require an application restart.
+**52 registered settings.** Defaults and behavior below are taken from the annotated source. Read the [shared value formats and precedence rules](README.md) first; ordinary changes require an application restart.
 
 External sink process options; no global timeout policy is invented.
 
@@ -851,6 +851,55 @@ Total seconds the monitor may consume final child output after graceful shutdown
 - **Canonical name:** `ASHA.SINK.PROCESS.READER_DRAIN_TIMEOUT` (CLI `--asha-sink-process-reader-drain-timeout`, ENV `ASHA_ASHA_SINK_PROCESS_READER_DRAIN_TIMEOUT`); the registered name above and its own CLI/ENV names stay accepted
 - **CLI:** `--asha-reader-drain-timeout`
 - **Environment:** `ASHA_ASHA_READER_DRAIN_TIMEOUT`
+
+### `ASHA.TERMINATE_WAIT`
+
+Seconds the terminate phase waits after SIGTERM before force-killing the sink; the default matches the accelerated teardown.
+
+**Default:**
+
+```json
+1.5
+```
+
+**Values / validation:** number; minimum 0.0. Session restart required.
+
+- **Canonical name:** `ASHA.SINK.TERMINATE.WAIT` (CLI `--asha-sink-terminate-wait`, ENV `ASHA_ASHA_SINK_TERMINATE_WAIT`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--asha-terminate-wait`
+- **Environment:** `ASHA_ASHA_TERMINATE_WAIT`
+
+### `ASHA.RENDER_DELAY_HOLD`
+
+Render-delay hold policy before the freshly armed stream releases its first audio packet: auto (devices' reported render delay, max across sides), off, or a fixed 0..1000 ms value.
+
+**Default:**
+
+```json
+"auto"
+```
+
+**Values / validation:** string; values auto, off. Session restart required.
+
+- **Canonical name:** `ASHA.SINK.RENDER.DELAY.HOLD` (CLI `--asha-sink-render-delay-hold`, ENV `ASHA_ASHA_SINK_RENDER_DELAY_HOLD`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--asha-render-delay-hold`
+- **Environment:** `ASHA_ASHA_RENDER_DELAY_HOLD`
+
+### `ASHA.RUST_SINK_PRESERVE`
+
+Preserve the Rust sink child across an application restart instead of terminating it during teardown (default off).
+
+**Default:**
+
+```json
+false
+```
+
+**Values / validation:** True / False. Session restart required.
+
+- **Canonical name:** `ASHA.SINK.RUST_SINK_PRESERVE` (CLI `--asha-sink-rust_sink_preserve`, ENV `ASHA_ASHA_SINK_RUST_SINK_PRESERVE`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--asha-rust-sink-preserve`
+- **Environment:** `ASHA_ASHA_RUST_SINK_PRESERVE`
+
 
 [All configuration sections](README.md) · [Read Me](RECOMMENDATIONS.md)
 

@@ -1,6 +1,6 @@
 fn main() {
-    let text =
-        std::fs::read_to_string("/home/z/my-project/work/r8/ASHA-manager-0.0.1/po/de.po").unwrap();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../po/de.po");
+    let text = std::fs::read_to_string(path).unwrap();
     let cat = asha_i18n::Catalog::from_po_text(&text);
     println!("entries: {}", cat.len());
     assert_eq!(cat.lookup("Start Discovery"), Some("Suche starten"));

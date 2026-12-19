@@ -31,7 +31,7 @@ cat > "$APP/AppRun" <<'RUN'
 HERE="$(dirname "$(readlink -f "$0")")"
 export PATH="$HERE/usr/bin:$PATH"
 # The sink binary is co-installed; the manager finds it next to itself.
-export ASHA_SINK_SOURCE_TARGET_DIR="$HERE/usr/bin"
+export ASHA_ASHA_SINK_SOURCE_TARGET_DIR="$HERE/usr/bin"
 # The bundled translations (asha-i18n falls back to the system
 # /usr/share/locale when absent).
 export ASHA_LOCALE_DIR="$HERE/usr/share/locale"

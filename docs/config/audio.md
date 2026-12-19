@@ -2,7 +2,7 @@
 
 [Wiki home](../README.md) · [All sections](README.md) · [Read Me](RECOMMENDATIONS.md)
 
-**47 registered settings.** Defaults and behavior below are taken from the annotated source. Read the [shared value formats and precedence rules](README.md) first; ordinary changes require an application restart.
+**65 registered settings.** Defaults and behavior below are taken from the annotated source. Read the [shared value formats and precedence rules](README.md) first; ordinary changes require an application restart.
 
 Audio-server sinks, loopbacks, channels, latency and module protocol.
 
@@ -777,6 +777,295 @@ Suffix appended to percentage volume text passed to pactl, normally '%'.
 - **Canonical name:** `AUDIO.ROUTING.PACTL_SINK_PARAM_VOLUME_SUFFIX` (CLI `--audio-routing-pactl-sink-param-volume-suffix`, ENV `ASHA_AUDIO_ROUTING_PACTL_SINK_PARAM_VOLUME_SUFFIX`); the registered name above and its own CLI/ENV names stay accepted
 - **CLI:** `--audio-pactl-sink-param-volume-suffix`
 - **Environment:** `ASHA_AUDIO_PACTL_SINK_PARAM_VOLUME_SUFFIX`
+
+### `AUDIO.BACKEND`
+
+Audio routing backend: legacy (pactl subprocess), native-preferred (native PipeWire with configured fallback), or native-only (refuse instead of falling back).
+
+**Default:**
+
+```json
+"legacy"
+```
+
+**Values / validation:** string; choices legacy, native-preferred, native-only. Session restart required.
+
+- **Canonical name:** `AUDIO.BACKEND.MODE` (CLI `--audio-backend-mode`, ENV `ASHA_AUDIO_BACKEND_MODE`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--audio-backend`
+- **Environment:** `ASHA_AUDIO_BACKEND`
+
+### `AUDIO.NATIVE_FALLBACK_POLICY`
+
+Fallback behavior for native-preferred when native initialization fails: once logs one session fallback, fail refuses with audio routing disabled.
+
+**Default:**
+
+```json
+"once"
+```
+
+**Values / validation:** string; choices once, fail. Session restart required.
+
+- **Canonical name:** `AUDIO.BACKEND.FALLBACK_POLICY` (CLI `--audio-backend-fallback-policy`, ENV `ASHA_AUDIO_BACKEND_FALLBACK_POLICY`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--audio-native-fallback-policy`
+- **Environment:** `ASHA_AUDIO_NATIVE_FALLBACK_POLICY`
+
+### `AUDIO.ROUTING_MODE`
+
+Channel routing mode: legacy keeps configured CHAN1/CHAN2, combined sends both channels to both sides, separate routes left to target 1 and right to target 2.
+
+**Default:**
+
+```json
+"legacy"
+```
+
+**Values / validation:** string; choices legacy, combined, separate. Session restart required.
+
+- **Canonical name:** `AUDIO.ROUTING.MODE` (CLI `--audio-routing-mode`, ENV `ASHA_AUDIO_ROUTING_MODE`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--audio-routing-mode`
+- **Environment:** `ASHA_AUDIO_ROUTING_MODE`
+
+### `AUDIO.TARGET1_MODE`
+
+How routing target 1 resolves: name (exact legacy match), description, default (server default sink), or auto (prefer ASHA sink nodes, then default).
+
+**Default:**
+
+```json
+"name"
+```
+
+**Values / validation:** string; choices name, description, default, auto. Session restart required.
+
+- **Canonical name:** `AUDIO.ROUTING.TARGET1_MODE` (CLI `--audio-routing-target1-mode`, ENV `ASHA_AUDIO_ROUTING_TARGET1_MODE`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--audio-target1-mode`
+- **Environment:** `ASHA_AUDIO_TARGET1_MODE`
+
+### `AUDIO.TARGET2_MODE`
+
+How routing target 2 resolves: name (exact legacy match), description, default (server default sink), or auto (prefer ASHA sink nodes, then default).
+
+**Default:**
+
+```json
+"name"
+```
+
+**Values / validation:** string; choices name, description, default, auto. Session restart required.
+
+- **Canonical name:** `AUDIO.ROUTING.TARGET2_MODE` (CLI `--audio-routing-target2-mode`, ENV `ASHA_AUDIO_ROUTING_TARGET2_MODE`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--audio-target2-mode`
+- **Environment:** `ASHA_AUDIO_TARGET2_MODE`
+
+### `AUDIO.START_MIN_SIDES`
+
+How many routing sides the combined start requires: 1 keeps the ASHA side required and side 2 best-effort; 2 requires both.
+
+**Default:**
+
+```json
+1
+```
+
+**Values / validation:** integer 1..2. Session restart required.
+
+- **Canonical name:** `AUDIO.ROUTING.START_MIN_SIDES` (CLI `--audio-routing-start-min-sides`, ENV `ASHA_AUDIO_ROUTING_START_MIN_SIDES`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--audio-start-min-sides`
+- **Environment:** `ASHA_AUDIO_START_MIN_SIDES`
+
+### `AUDIO.START_CONCURRENT`
+
+Use concurrent per-side start/stop/monitor workers for dual-device routing; false restores sequential legacy ordering.
+
+**Default:**
+
+```json
+true
+```
+
+**Values / validation:** True / False. Session restart required.
+
+- **Canonical name:** `AUDIO.ROUTING.START_CONCURRENT` (CLI `--audio-routing-start-concurrent`, ENV `ASHA_AUDIO_ROUTING_START_CONCURRENT`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--audio-start-concurrent`
+- **Environment:** `ASHA_AUDIO_START_CONCURRENT`
+
+### `AUDIO.ROUTING_RECONCILE_INTERVAL`
+
+Seconds between routing reconciliation checks; stale resolutions are re-evaluated without silently redirecting active routing.
+
+**Default:**
+
+```json
+30.0
+```
+
+**Values / validation:** number; minimum 0.1; maximum 3600.0. Session restart required.
+
+- **Canonical name:** `AUDIO.ROUTING.RECONCILE_INTERVAL` (CLI `--audio-routing-reconcile_interval`, ENV `ASHA_AUDIO_ROUTING_RECONCILE_INTERVAL`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--audio-routing_reconcile_interval`
+- **Environment:** `ASHA_AUDIO_ROUTING_RECONCILE_INTERVAL`
+
+### `AUDIO.ZOMBIE_RECONCILE_INTERVAL`
+
+Seconds between checks that reap foreign combiner loopback/null-sink/combine-sink modules referencing the topology names.
+
+**Default:**
+
+```json
+30.0
+```
+
+**Values / validation:** number; minimum 0.1; maximum 3600.0. Session restart required.
+
+- **Canonical name:** `AUDIO.ROUTING.ZOMBIE_RECONCILE_INTERVAL` (CLI `--audio-routing-zombie_reconcile_interval`, ENV `ASHA_AUDIO_ROUTING_ZOMBIE_RECONCILE_INTERVAL`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--audio-zombie_reconcile_interval`
+- **Environment:** `ASHA_AUDIO_ZOMBIE_RECONCILE_INTERVAL`
+
+### `AUDIO.DUAL_BARRIER`
+
+Combined-output forwarding barrier: strict waits for both branches, independent gates each branch independently, off disables branch gating.
+
+**Default:**
+
+```json
+"strict"
+```
+
+**Values / validation:** string; choices strict, independent, off. Session restart required.
+
+- **Canonical name:** `AUDIO.DUAL_BARRIER` (CLI `--dual-barrier`, ENV `ASHA_AUDIO_DUAL_BARRIER`)
+- **CLI:** `--dual-barrier`
+- **Environment:** `ASHA_AUDIO_DUAL_BARRIER`
+
+### `AUDIO.OUTPUT_VOLUME_MODE`
+
+Combined-output physical volume mode: auto (verified hardware when both targets agree, else software), hardware, software, or system.
+
+**Default:**
+
+```json
+"software"
+```
+
+**Values / validation:** string; choices auto, hardware, software, system. Session restart required.
+
+- **Canonical name:** `AUDIO.OUTPUT_VOLUME_MODE` (CLI `--output-volume-mode`, ENV `ASHA_AUDIO_OUTPUT_VOLUME_MODE`)
+- **CLI:** `--output-volume-mode`
+- **Environment:** `ASHA_AUDIO_OUTPUT_VOLUME_MODE`
+
+### `AUDIO.OUTPUT_VOLUME_DEFAULT`
+
+Default percent applied when the routing topology is (re)materialized.
+
+**Default:**
+
+```json
+100
+```
+
+**Values / validation:** integer 0..150. live changes apply without restart.
+
+- **Canonical name:** `AUDIO.OUTPUT_VOLUME_DEFAULT` (CLI `--output-volume-default`, ENV `ASHA_AUDIO_OUTPUT_VOLUME_DEFAULT`)
+- **CLI:** `--output-volume-default`
+- **Environment:** `ASHA_AUDIO_OUTPUT_VOLUME_DEFAULT`
+
+### `AUDIO.PIPEWIRE_CALL_TIMEOUT_S`
+
+Per-call answer deadline in seconds for the native PipeWire backend; 0 waits indefinitely until shutdown tears the channel down.
+
+**Default:**
+
+```json
+30.0
+```
+
+**Values / validation:** number; minimum 0.0. Session restart required.
+
+- **Canonical name:** `AUDIO.PIPEWIRE_CALL_TIMEOUT_S` (CLI `--audio-pipewire-call-timeout-s`, ENV `ASHA_AUDIO_PIPEWIRE_CALL_TIMEOUT_S`)
+- **CLI:** `--audio-pipewire-call-timeout-s`
+- **Environment:** `ASHA_AUDIO_PIPEWIRE_CALL_TIMEOUT_S`
+
+### `AUDIO.PULSE_BACKOFF_CAP_S`
+
+Backoff cap in seconds for respawning the pactl subscribe process; 0 allows unbounded doubling (still sliced by shutdown).
+
+**Default:**
+
+```json
+8.0
+```
+
+**Values / validation:** number; minimum 0.0. Session restart required.
+
+- **Canonical name:** `AUDIO.PULSE_BACKOFF_CAP_S` (CLI `--audio-pulse-backoff-cap-s`, ENV `ASHA_AUDIO_PULSE_BACKOFF_CAP_S`)
+- **CLI:** `--audio-pulse-backoff-cap-s`
+- **Environment:** `ASHA_AUDIO_PULSE_BACKOFF_CAP_S`
+
+### `AUDIO.COMBINER_ENABLED`
+
+Enable the audio combiner/dual-output topology; off holds the forwarding gates at startup and leaves the GUI toggle available.
+
+**Default:**
+
+```json
+false
+```
+
+**Values / validation:** True / False. live changes apply without restart.
+
+- **Canonical name:** `AUDIO.COMBINER_ENABLED` (CLI `--audio-combiner-enabled`, ENV `ASHA_AUDIO_COMBINER_ENABLED`)
+- **CLI:** `--audio-combiner-enabled`
+- **Environment:** `ASHA_AUDIO_COMBINER_ENABLED`
+
+### `AUDIO.COMBINER_TAKE_DEFAULT`
+
+When the combiner starts, move the session default sink to the combined sink and restore the remembered prior default when topology stops.
+
+**Default:**
+
+```json
+true
+```
+
+**Values / validation:** True / False. live changes apply without restart.
+
+- **Canonical name:** `AUDIO.COMBINER_TAKE_DEFAULT` (CLI `--audio-combiner-take-default`, ENV `ASHA_AUDIO_COMBINER_TAKE_DEFAULT`)
+- **CLI:** `--audio-combiner-take-default`
+- **Environment:** `ASHA_AUDIO_COMBINER_TAKE_DEFAULT`
+
+### `AUDIO.SHARING_ENABLED`
+
+Enable configurable ASHA sink sharing; toggles drive the routing-gate hold/release.
+
+**Default:**
+
+```json
+true
+```
+
+**Values / validation:** True / False. live changes apply without restart.
+
+- **Canonical name:** `AUDIO.SHARING_ENABLED` (CLI `--audio-sharing-enabled`, ENV `ASHA_AUDIO_SHARING_ENABLED`)
+- **CLI:** `--audio-sharing-enabled`
+- **Environment:** `ASHA_AUDIO_SHARING_ENABLED`
+
+### `AUDIO.SHARING_COUNT`
+
+Configured number of shared routing sides (1..2); larger requests are rejected explicitly rather than truncated.
+
+**Default:**
+
+```json
+2
+```
+
+**Values / validation:** integer 1..2. live changes apply without restart.
+
+- **Canonical name:** `AUDIO.SHARING_COUNT` (CLI `--audio-sharing-count`, ENV `ASHA_AUDIO_SHARING_COUNT`)
+- **CLI:** `--audio-sharing-count`
+- **Environment:** `ASHA_AUDIO_SHARING_COUNT`
+
 
 [All configuration sections](README.md) · [Read Me](RECOMMENDATIONS.md)
 

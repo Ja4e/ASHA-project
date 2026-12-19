@@ -2,7 +2,7 @@
 
 [Wiki home](../README.md) · [All sections](README.md) · [Read Me](RECOMMENDATIONS.md)
 
-**89 registered settings.** Defaults and behavior below are taken from the annotated source. Read the [shared value formats and precedence rules](README.md) first; ordinary changes require an application restart.
+**96 registered settings.** Defaults and behavior below are taken from the annotated source. Read the [shared value formats and precedence rules](README.md) first; ordinary changes require an application restart.
 
 Application policy, capacity, scheduling and service-specific budgets.
 
@@ -1529,6 +1529,119 @@ Text codec for reading and saving the JSON configuration file. Like APP.CONFIG_P
 - **Canonical name:** `APP.PATHS.CONFIG_ENCODING` (CLI `--app-paths-config-encoding`, ENV `ASHA_APP_PATHS_CONFIG_ENCODING`); the registered name above and its own CLI/ENV names stay accepted
 - **CLI:** `--app-config-encoding`
 - **Environment:** `ASHA_APP_CONFIG_ENCODING`
+
+### `APP.LANGUAGE`
+
+Translation catalog language for the GUI and log funnel (empty string = English). Only the primary language subtag is honored; when unset, the desktop locale environment and ASHA_LANGUAGE fallback decide.
+
+**Default:**
+
+```json
+""
+```
+
+**Values / validation:** string. Session restart required.
+
+- **Canonical name:** `I18N.LANGUAGE` (CLI `--i18n-language`, ENV `ASHA_I18N_LANGUAGE`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--app-language`
+- **Environment:** `ASHA_APP_LANGUAGE`
+
+### `APP.CONNECT_ADAPTER_WAIT_BUDGET_S`
+
+Initial connect free-wait budget in seconds for a not-ready adapter; 0 waits as long as the adapter takes.
+
+**Default:**
+
+```json
+120.0
+```
+
+**Values / validation:** number; minimum 0.0. Session restart required.
+
+- **Canonical name:** `BLUETOOTH.CONNECTION.ATTEMPT.CONNECT_ADAPTER_WAIT_BUDGET_S` (CLI `--bluetooth-connection-attempt-connect-adapter-wait-budget-s`, ENV `ASHA_BLUETOOTH_CONNECTION_ATTEMPT_CONNECT_ADAPTER_WAIT_BUDGET_S`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--app-connect-adapter-wait-budget-s`
+- **Environment:** `ASHA_APP_CONNECT_ADAPTER_WAIT_BUDGET_S`
+
+### `APP.CONNECT_IN_PROGRESS_FREE_RETRIES`
+
+Free retries for an in-progress Connect on the initial connect; 0 is unbounded.
+
+**Default:**
+
+```json
+3
+```
+
+**Values / validation:** integer; minimum 0. Session restart required.
+
+- **Canonical name:** `BLUETOOTH.CONNECTION.ATTEMPT.CONNECT_IN_PROGRESS_FREE_RETRIES` (CLI `--bluetooth-connection-attempt-connect-in-progress-free-retries`, ENV `ASHA_BLUETOOTH_CONNECTION_ATTEMPT_CONNECT_IN_PROGRESS_FREE_RETRIES`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--app-connect-in-progress-free-retries`
+- **Environment:** `ASHA_APP_CONNECT_IN_PROGRESS_FREE_RETRIES`
+
+### `APP.CONNECT_REFUSED_BACKOFF_MULTIPLIER`
+
+Multiplier for the initial connect refusal backoff shape; 0 or 1 keeps the wait flat.
+
+**Default:**
+
+```json
+1.5
+```
+
+**Values / validation:** number; minimum 0.0. Session restart required.
+
+- **Canonical name:** `BLUETOOTH.CONNECTION.ATTEMPT.CONNECT_REFUSED_BACKOFF_MULTIPLIER` (CLI `--bluetooth-connection-attempt-connect-refused-backoff-multiplier`, ENV `ASHA_BLUETOOTH_CONNECTION_ATTEMPT_CONNECT_REFUSED_BACKOFF_MULTIPLIER`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--app-connect-refused-backoff-multiplier`
+- **Environment:** `ASHA_APP_CONNECT_REFUSED_BACKOFF_MULTIPLIER`
+
+### `APP.CONNECT_REFUSED_BACKOFF_CAP_X`
+
+Cap multiple for the initial connect refusal backoff; 0 disables the cap.
+
+**Default:**
+
+```json
+4.0
+```
+
+**Values / validation:** number; minimum 0.0. Session restart required.
+
+- **Canonical name:** `BLUETOOTH.CONNECTION.ATTEMPT.CONNECT_REFUSED_BACKOFF_CAP_X` (CLI `--bluetooth-connection-attempt-connect-refused-backoff-cap-x`, ENV `ASHA_BLUETOOTH_CONNECTION_ATTEMPT_CONNECT_REFUSED_BACKOFF_CAP_X`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--app-connect-refused-backoff-cap-x`
+- **Environment:** `ASHA_APP_CONNECT_REFUSED_BACKOFF_CAP_X`
+
+### `APP.DEVICE_LIFECYCLE_LOG`
+
+Log the per-device lifecycle summary line whenever it changes.
+
+**Default:**
+
+```json
+false
+```
+
+**Values / validation:** True / False. live changes apply without restart.
+
+- **Canonical name:** `LOGGING.DIAGNOSTICS.DEVICE_LIFECYCLE` (CLI `--logging-diagnostics-device-lifecycle`, ENV `ASHA_LOGGING_DIAGNOSTICS_DEVICE_LIFECYCLE`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--app-device-lifecycle-log`
+- **Environment:** `ASHA_APP_DEVICE_LIFECYCLE_LOG`
+
+### `APP.FIRST_ATTEMPT_NO_DELAY`
+
+The first connection attempt skips the configured connect delay; later attempts keep the normal pacing.
+
+**Default:**
+
+```json
+true
+```
+
+**Values / validation:** True / False. Session restart required.
+
+- **Canonical name:** `BLUETOOTH.CONNECTION.ATTEMPT.FIRST_ATTEMPT_NO_DELAY` (CLI `--bluetooth-connection-attempt-first-attempt-no-delay`, ENV `ASHA_BLUETOOTH_CONNECTION_ATTEMPT_FIRST_ATTEMPT_NO_DELAY`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--app-first-attempt-no-delay`
+- **Environment:** `ASHA_APP_FIRST_ATTEMPT_NO_DELAY`
+
 
 [All configuration sections](README.md) · [Read Me](RECOMMENDATIONS.md)
 

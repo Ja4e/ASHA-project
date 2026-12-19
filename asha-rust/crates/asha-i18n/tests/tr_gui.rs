@@ -2,11 +2,9 @@
 // through the same tr! macro the widgets call.
 #[test]
 fn tr_resolves_the_packaged_catalog() {
-    // install() is process-global; point it at the evidence layout.
-    std::env::set_var(
-        "ASHA_LOCALE_DIR",
-        "/home/z/my-project/work/r8/ASHA-manager-0.0.1/dist/locale",
-    );
+    // install() is process-global; point it at this checkout's dist/locale.
+    let locale_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../dist/locale");
+    std::env::set_var("ASHA_LOCALE_DIR", locale_dir);
     asha_i18n::install(Some("de"));
     assert_eq!(asha_i18n::tr!("Start Discovery"), "Suche starten");
     assert_eq!(asha_i18n::tr!("Quit ASHA Manager"), "ASHA Manager beenden");

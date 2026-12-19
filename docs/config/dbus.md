@@ -2,7 +2,7 @@
 
 [Wiki home](../README.md) · [All sections](README.md) · [Read Me](RECOMMENDATIONS.md)
 
-**74 registered settings.** Defaults and behavior below are taken from the annotated source. Read the [shared value formats and precedence rules](README.md) first; ordinary changes require an application restart.
+**76 registered settings.** Defaults and behavior below are taken from the annotated source. Read the [shared value formats and precedence rules](README.md) first; ordinary changes require an application restart.
 
 Native transport, Agent1, budgets, observer and wire identifiers.
 
@@ -1269,6 +1269,23 @@ D-Bus error name returned by the exported agent for every authorization request 
 - **Canonical name:** `BLUETOOTH.PAIRING.AGENT.AGENT_CANCEL_ERROR` (CLI `--bluetooth-pairing-agent-agent-cancel-error`, ENV `ASHA_BLUETOOTH_PAIRING_AGENT_AGENT_CANCEL_ERROR`); the registered name above and its own CLI/ENV names stay accepted
 - **CLI:** `--dbus-agent-cancel-error`
 - **Environment:** `ASHA_DBUS_AGENT_CANCEL_ERROR`
+
+### `DBUS.WAIT_SAFETY_SLICE_S`
+
+Missed-signal safety slice in seconds for adapter waits in initial-connect and monitor paths; 0 is pure event-driven without slices.
+
+**Default:**
+
+```json
+1.0
+```
+
+**Values / validation:** number; minimum 0.0. Session restart required.
+
+- **Canonical name:** `BLUETOOTH.DBUS.WAIT_SAFETY_SLICE_S` (CLI `--bluetooth-dbus-wait-safety-slice-s`, ENV `ASHA_BLUETOOTH_DBUS_WAIT_SAFETY_SLICE_S`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--dbus-wait-safety-slice-s`
+- **Environment:** `ASHA_DBUS_WAIT_SAFETY_SLICE_S`
+
 
 [All configuration sections](README.md) · [Read Me](RECOMMENDATIONS.md)
 

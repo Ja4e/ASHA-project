@@ -107,6 +107,7 @@ FOREIGN_FLAGS = frozenset({
     '--test-threads', '--ignored', '--version',
     '--locked', '--lib', '--modversion',   # cargo / pkg-config, quoted in docs/BUILDING.md and docs/TESTING.md
     '--nocapture',   # libtest runner flag (see the self-skip disclosure in docs/TESTING.md)
+    '--force-clean', '--use-lxd',   # flatpak-builder / snapcraft commands in packaging/README.md and CHANGELOG.md
     # coverage tooling documented in docs/COVERAGE.md (cargo / llvm-cov)
     '--no-run', '--instr-profile', '--include-filename-regex', '--object',
 })
@@ -124,7 +125,9 @@ KEY_NON_REGISTRY_NAMES = frozenset({'ASHA.TARGET_NAME'})
 # (asha-rust/crates/asha-sink/tests/common/live_graph.rs), documented in
 # docs/TESTING.md. ASHA_REQUIRE_DISPLAY is the display-gated GUI test
 # harness switch documented in docs/TESTING.md and read by the GUI test
-# suites. None is a settings-loader variable.
+# suites. ASHA_LANGUAGE and ASHA_LOCALE_DIR are read directly by the
+# asha-i18n crate (locale override and bundled-catalog directory), not by
+# the settings loader. None is a settings-loader variable.
 # ASHA_SOAK_SECONDS scales the #[ignore]d live soak (a test-harness knob,
 # same class as ASHA_REQUIRE_LIVE_PW).
 ENV_NON_LOADER_NAMES = frozenset({
@@ -132,6 +135,14 @@ ENV_NON_LOADER_NAMES = frozenset({
     'ASHA_REQUIRE_LIVE_PW',
     'ASHA_REQUIRE_DISPLAY',
     'ASHA_SOAK_SECONDS',
+    'ASHA_LANGUAGE',
+    'ASHA_LOCALE_DIR',
+})
+# Rust constant identifiers (not environment variables) that happen to
+# start with ASHA_ and are quoted by name in the changelog.
+CODE_IDENTIFIER_NAMES = frozenset({
+    'ASHA_EXTERNAL_VOLUME_UUID',
+    'ASHA_REQUIRED_UUIDS',
 })
 INACTIVE_STATUS = ('PENDING', 'UNSUPPORTED')
 LABEL_PARAGRAPH = re.compile(r'^\**(?:RESERVED|USER-DEFERRED|UNWIRED|STORED ONLY)\b[/A-Z -]*:')
@@ -224,7 +235,7 @@ def anchors_of(path):
 
 # ------------------------------------------------------------------ per-file prose checks
 FLAG_RX = re.compile(r'(?<![\w-])(--[a-z][a-z0-9_-]*[a-z0-9])')
-ENV_RX = re.compile(r'(?<![\w.$])(_?ASHA_[A-Z0-9_]*[A-Z0-9])')
+ENV_RX = re.compile(r'(?<![\w.$])(_?ASHA_[A-Z0-9_]*[A-Z0-9])(?![A-Za-z0-9_])')
 # The historical phase-report files this used to skip were removed
 # in the documentation consolidation; the patterns stay harmless for
 # any straggler. Current documentation (README, docs/, tools/, crate
@@ -292,7 +303,8 @@ def check_markdown(reg, path, text=None):
         for m in (ENV_RX.finditer(line) if not archive else []):
             name, after = m.group(1), line[m.end():]
             if (name in reg.env_names or name in ENV_PLACEHOLDERS
-                    or name in ENV_NON_LOADER_NAMES or name in reg.sections
+                    or name in ENV_NON_LOADER_NAMES or name in CODE_IDENTIFIER_NAMES
+                    or name in reg.sections
                     or after.startswith(('_*', '*', '_…', '_<'))):
                 continue
             found.append(Problem('env-names', loc, f'{name} is not an environment name the loader reads', False))

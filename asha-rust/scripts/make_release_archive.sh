@@ -30,6 +30,7 @@ CHECK="$HERE/check_archive_clean.py"
     -x ".cache/*" -x "*/.cache/*" -x ".pytest_cache/*" -x "*/.pytest_cache/*" \
     -x "__pycache__/*" -x "*/__pycache__/*" -x "*.pyc" -x "*.pyo" \
     -x "*.profraw" -x "*.profdata" \
+    -x "*.log" -x "*/*.log" \
     -x "*.orig/*" -x "*.orig" -x "*.rej" -x "*.bak" )
 
 echo "built $OUT ($(du -h "$OUT" | cut -f1)) — validating…"

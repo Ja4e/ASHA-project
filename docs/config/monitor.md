@@ -2,7 +2,7 @@
 
 [Wiki home](../README.md) · [All sections](README.md) · [Read Me](RECOMMENDATIONS.md)
 
-**5 registered settings.** Frozen `ConnectionMonitorSettings`; session reconstruction
+**6 registered settings.** Frozen `ConnectionMonitorSettings`; session reconstruction
 required. These settings govern registered-device health, not discovery. See workspace
 `CONFIGURATION.md` for precise confirmation semantics and remaining concurrency limits.
 Status non-confirmation is not proof of remote disconnection. Timing values must be
@@ -80,6 +80,22 @@ Seconds allowed for the connection-monitor thread join during stop; independent 
 - **Refresh:** session reconstruction, no live refresh
 
 TTL only reuses a prior confirmed timestamp; unverified addresses are checked immediately. Cancellation observed before/after status reads abandons the decision; it cannot interrupt an already-blocking call. Local tracker removal publishes the existing recovery event and does not directly unpair a device.
+
+### `MONITOR.ENABLED`
+
+Master switch for the connection-health monitor.
+
+**Default:**
+
+```json
+false
+```
+
+**Values / validation:** True / False. Session restart required.
+
+- **Canonical name:** `BLUETOOTH.CONNECTION.MONITOR.ENABLED` (CLI `--bluetooth-connection-monitor-enabled`, ENV `ASHA_BLUETOOTH_CONNECTION_MONITOR_ENABLED`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--monitor-enabled`
+- **Environment:** `ASHA_MONITOR_ENABLED`
 
 ## Connection-monitor producer ownership
 

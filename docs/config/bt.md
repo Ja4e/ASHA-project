@@ -2,7 +2,7 @@
 
 [Wiki home](../README.md) · [All sections](README.md) · [Read Me](RECOMMENDATIONS.md)
 
-**28 registered settings.** Defaults and behavior below are taken from the annotated source. Read the [shared value formats and precedence rules](README.md) first; ordinary changes require an application restart.
+**31 registered settings.** Defaults and behavior below are taken from the annotated source. Read the [shared value formats and precedence rules](README.md) first; ordinary changes require an application restart.
 
 Bluetooth setup/protocol and advertisement; inactive aliases marked.
 
@@ -508,6 +508,55 @@ Seconds allowed for the advertisement thread to join on stop; does not guarantee
 - **Canonical name:** `BLUETOOTH.ADVERTISEMENT.AD_THREAD_JOIN_TIMEOUT` (CLI `--bluetooth-advertisement-ad-thread-join-timeout`, ENV `ASHA_BLUETOOTH_ADVERTISEMENT_AD_THREAD_JOIN_TIMEOUT`); the registered name above and its own CLI/ENV names stay accepted
 - **CLI:** `--bt-ad-thread-join-timeout`
 - **Environment:** `ASHA_BT_AD_THREAD_JOIN_TIMEOUT`
+
+### `BT.RPA_FRESHNESS_S`
+
+Seconds an object-path RPA stays the preferred connect candidate; 0 means never stale.
+
+**Default:**
+
+```json
+300
+```
+
+**Values / validation:** integer; minimum 0. Session restart required.
+
+- **Canonical name:** `BLUETOOTH.DEVICE.RPA_FRESHNESS_S` (CLI `--bluetooth-device-rpa-freshness-s`, ENV `ASHA_BLUETOOTH_DEVICE_RPA_FRESHNESS_S`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--bt-rpa-freshness-s`
+- **Environment:** `ASHA_BT_RPA_FRESHNESS_S`
+
+### `BT.RSSI_PAIRED`
+
+Minimum RSSI (-127..-1; 0 disables) that triggers auto-connection for a previously paired ASHA device observed advertising.
+
+**Default:**
+
+```json
+-127
+```
+
+**Values / validation:** integer -127..0. Backend restart required.
+
+- **Canonical name:** `BLUETOOTH.DEVICE.RSSI.PAIRED` (CLI `--bluetooth-device-rssi-paired`, ENV `ASHA_BLUETOOTH_DEVICE_RSSI_PAIRED`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--bt-rssi-paired`
+- **Environment:** `ASHA_BT_RSSI_PAIRED`
+
+### `BT.RSSI_UNPAIRED`
+
+Minimum RSSI (-127..-1; 0 disables) that triggers pairing and connection for a previously unseen ASHA device observed advertising.
+
+**Default:**
+
+```json
+-127
+```
+
+**Values / validation:** integer -127..0. Backend restart required.
+
+- **Canonical name:** `BLUETOOTH.DEVICE.RSSI.UNPAIRED` (CLI `--bluetooth-device-rssi-unpaired`, ENV `ASHA_BLUETOOTH_DEVICE_RSSI_UNPAIRED`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--bt-rssi-unpaired`
+- **Environment:** `ASHA_BT_RSSI_UNPAIRED`
+
 
 [All configuration sections](README.md) · [Read Me](RECOMMENDATIONS.md)
 

@@ -35,7 +35,8 @@ LC_MESSAGES/asha-manager.mo`. The AppImage additionally exports
 falls back to English inside the same package — no per-language
 packages.
 
-The AppImage `AppRun` sets `ASHA_SINK_SOURCE_TARGET_DIR` to its own
+The AppImage `AppRun` sets `ASHA_ASHA_SINK_SOURCE_TARGET_DIR` (the
+canonical `ASHA.SINK.SOURCE.TARGET_DIR` ENV spelling) to its own
 `usr/bin` so the manager finds the sink binary inside the image; the
 Flatpak manifest and the snap both carry the same two binaries and
 grant `org.bluez` talk / the `bluez` plug respectively.

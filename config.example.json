@@ -902,6 +902,9 @@
                         "UNCLASSIFIED_ROLE": "unclassified"
                 }
         },
+        "I18N": {
+                "LANGUAGE": ""
+        },
         "LOGGING": {
                 "DIAGNOSTICS": {
                         "CMD_ERROR_PREVIEW_CHARS": 200,
@@ -1127,11 +1130,13 @@
                         "RESTART_BUTTON_LABEL": "Restart GUI",
                         "RESTART_CLOSE_TIMEOUT": 3.0,
                         "SHOW_LATENCY_CONTROLS": false,
+                        "SHOW_MICROPHONE": true,
                         "THREAD_JOIN_TIMEOUT": 3.0,
                         "UI_POLL_INTERVAL": 0.1,
                         "WIDGET_CREATE_TIMEOUT": 5.0,
                         "WIDGET_POLL_INTERVAL": 0.05,
                         "WINDOW_HEIGHT": -1,
+                        "WINDOW_MIN_WIDTH": 360,
                         "WINDOW_READY_POLL_SLICE": 0.1,
                         "WINDOW_TITLE": "ASHA Manager",
                         "WINDOW_WIDTH": -1

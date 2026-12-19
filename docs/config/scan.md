@@ -2,7 +2,7 @@
 
 [Wiki home](../README.md) · [All sections](README.md) · [Read Me](RECOMMENDATIONS.md)
 
-**10 registered settings.** Frozen scanner profile, cached command bytes and copied
+**11 registered settings.** Frozen scanner profile, cached command bytes and copied
 argv. Session reconstruction required; partial restart retains the scanner. Supported
 repeated command: `scan on/off/le/bredr` only. See workspace `CONFIGURATION.md` for
 validation, compatibility fallback, owned-stream cleanup and unfinished scanner work.
@@ -215,6 +215,22 @@ partial-character state. Current raw read, decoded-chunk and concatenation alloc
 are separate: this is **not** a hard peak-memory bound. Zero deliberately retains the
 historical unlimited-tail behavior. These settings are scanner-specific, not aliases
 for the separate ASHA/PARSER stream profile.
+
+### `SCAN.RECONCILE_INTERVAL`
+
+Scanner's slow reconciliation interval in seconds for keeping discovered devices in sync.
+
+**Default:**
+
+```json
+30.0
+```
+
+**Values / validation:** number; minimum 0.1; maximum 3600.0. Session restart required.
+
+- **Canonical name:** `BLUETOOTH.SCAN.RECONCILE_INTERVAL` (CLI `--bluetooth-scan-reconcile_interval`, ENV `ASHA_BLUETOOTH_SCAN_RECONCILE_INTERVAL`); the registered name above and its own CLI/ENV names stay accepted
+- **CLI:** `--scan-reconcile_interval`
+- **Environment:** `ASHA_SCAN_RECONCILE_INTERVAL`
 
 ## Discovery grammar ownership
 

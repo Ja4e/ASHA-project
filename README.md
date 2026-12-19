@@ -212,7 +212,7 @@ latency Apply/Reset controls.
 **Full reference:**
 
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md) — the complete
-  catalog and detailed behaviour notes (734 registered settings);
+  catalog and detailed behaviour notes (737 registered settings);
 - [docs/config/README.md](docs/config/README.md) —
   shared rules and one page per section (`wiki/Configuration-*.md`);
 - [docs/config/RECOMMENDATIONS.md](docs/config/RECOMMENDATIONS.md) — what to change first and what to
@@ -312,9 +312,10 @@ minimal systems.
 
 ## Known limitations
 
-- **No real-device verification** is recorded for any version of this
-  code. The tests are mock-based. See
-  [HARDWARE_SUPPORT](docs/HARDWARE_SUPPORT.md).
+- **Real-device verification is partial.** The automated tests are
+  mock-based; the separate recorded validation covers one ASHA hearing
+  aid on one Linux/BlueZ/PipeWire host with the limits listed at the top
+  of this file. See [HARDWARE_SUPPORT](docs/HARDWARE_SUPPORT.md).
 - **Configurability is not finished.** The no-effect settings listed
   above are unresolved: each must be wired to a real operation or
   retired.
