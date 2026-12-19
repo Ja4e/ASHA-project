@@ -208,7 +208,16 @@ def build_artifacts(version: str, artifact_dir: Path):
     linuxdeploy = os.environ.get('LINUXDEPLOY') or shutil.which('linuxdeploy')
     if linuxdeploy:
         appimage_env = dict(env, LINUXDEPLOY=linuxdeploy)
-        run(['bash', 'packaging/appimage/build-appimage.sh'], env=appimage_env)
+        try:
+            run(['bash', 'packaging/appimage/build-appimage.sh'], env=appimage_env)
+        except subprocess.CalledProcessError as e:
+            print(
+                f'WARN AppImage build failed (exit {e.returncode}); '
+                'continuing with the deb and AppDir tarball',
+                flush=True,
+            )
+            for partial in dist.glob('*.AppImage'):
+                partial.unlink(missing_ok=True)
     else:
         print('SKIP AppImage: linuxdeploy not found (set LINUXDEPLOY to build one)', flush=True)
     # Source archive: docs + sources only; compiled package outputs live in
