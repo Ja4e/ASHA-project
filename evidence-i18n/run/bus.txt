@@ -1,2 +1,0 @@
-unix:path=/tmp/.tmpJeLYk7/bus,guid=6f002daec7ba911f72ce5b656b267d8b
-ok
