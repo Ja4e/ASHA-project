@@ -13,7 +13,7 @@ native/asha_pipewire_sink/build/
 
 # Runtime / local state — never commit
 *.log
-core
+# core
 asha-rust/core
 /locks/
 /config.json
