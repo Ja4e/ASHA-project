@@ -23,8 +23,14 @@ pub const FEATURE_STREAMING: u8 = 0x01;
 /// ReadOnlyProperties codecs bit: G.722 @ 16 kHz.
 pub const CODEC_G722_16KHZ: u16 = 0x02;
 
-/// ASHA ReadOnlyProperties — the packed 15-byte GATT value the device
-/// Publishes (`Side::AshaProps`, `__attribute__((packed))`).
+/// ASHA ReadOnlyProperties: the packed 17-byte GATT value published
+/// by the device (`Side::AshaProps`, `__attribute__((packed)`):
+/// version(1) + capabilities(1) + hi_sync_id(8) + feature_map(1) +
+/// render_delay(2) + reserved(2) + codecs(2).
+///
+/// Bytes 13-14 are reserved and must be zero according to the current
+/// ASHA specification. Historical Android P Preview implementations
+/// interpreted these bytes as `preparation_delay`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct AshaProps {
     /// Must be 0x01.
