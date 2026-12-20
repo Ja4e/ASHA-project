@@ -1640,6 +1640,57 @@ or manual-control restrictions were introduced.
 CLI: `--app-filter-dfu` / `--no-app-filter-dfu`, `--regex-dfu-pattern`.
 Default-namespace ENV: `ASHA_APP_FILTER_DFU`, `ASHA_REGEX_DFU_PATTERN`.
 
+## Window design and sizing (`GTK.DESIGN`, `GTK.WINDOW_*`)
+
+`GTK.DESIGN` selects the window implementation:
+
+* `"original"` (the default) — the ported C++ management design: the
+  fixed left/right hearing-aid grids, the combiner section, the
+  first-run setup flow (discovery, candidate list, role assignment,
+  confirm-and-pair) and the tools row.
+* `"legacy"` — the earlier Rust window (`host.rs`): the compact
+  status window with the GATT volume row. When nothing is configured
+  yet, the first-run setup view takes over REGARDLESS of the setting
+  so a fresh install always gets a usable setup screen.
+
+Set it in the config file (`"GTK": {"DESIGN": "legacy"}`), through the
+environment (`ASHA_GTK_DESIGN=legacy`) or the flag
+(`--gtk-design legacy`). The registry class is `live`: the selection
+is resolved when the GUI is built (so it applies when the GUI next
+opens; config files are read at startup, not reloaded live).
+
+Window size: `-1` (the default for both `GTK.WINDOW_WIDTH` and
+`GTK.WINDOW_HEIGHT`) means NATURAL — the window opens at its
+content's measured size and grows with it. An explicit pixel value is
+honored as the opening size in either design, but the window can never
+shrink its content below the measured minimum. In the original design
+the width floor is also `GTK.WINDOW_MIN_WIDTH` (360 by default), the
+content is measured at both the natural and floor widths (wrapping
+labels differ), and the larger height requirement wins; the legacy
+design measures its built content after `set_child` and clamps its
+opening size to that minimum. This also silences GTK's
+"Trying to measure GtkWindow … but it needs at least …" warning an
+undersized fixed height used to print on every configure pass.
+
+## Reconnect authentication failures and bond recovery
+
+A BONDED hearing aid that was reset, re-batteried, or had its pairing
+table cleared no longer knows this host's key. Every reconnect then
+fails with `br-connection-authentication-failed` /
+`org.bluez.Error.AuthenticationTimeout` — and no authorization
+setting can fix that: `BLUETOOTH.PAIRING.AGENT.AGENT_AUTO_AUTHORIZE`
+(the `DBUS.AGENT_AUTO_AUTHORIZE` spelling is the same option) only
+approves NEW Just Works pairings; it cannot repair a broken bond.
+
+`RECONN.BOND_RECOVERY_ENABLED` (default `true`) enables the
+controlled repair: when the failure evidence CONFIRMS a lost key
+(the "PIN or Key Missing" markers, cross-checked against the mgmt
+observer — a mere timeout or an auth refusal without proof never
+acts), the stale bond is removed (`Adapter1.RemoveDevice`) and the
+device is re-paired automatically. Set it to `false` to pin bonds
+irreversibly; the log then explains the likely cause and the remedy
+on every classified authentication failure.
+
 ## Complete registered catalog
 
 737 registered settings. ENV names below show the default namespace; see ENV.PREFIX exceptions above.
@@ -2000,7 +2051,7 @@ Default-namespace ENV: `ASHA_APP_FILTER_DFU`, `ASHA_REGEX_DFU_PATTERN`.
 | `RECONN.PERSISTENT_RECOVERY` | `BLUETOOTH.CONNECTION.RECONNECT.PERSISTENT_RECOVERY` | `ASHA_RECONN_PERSISTENT_RECOVERY` | `--reconn-persistent-recovery` | `true` |
 | `RECONN.PRESENCE_POKE_MIN_INTERVAL` | `BLUETOOTH.CONNECTION.RECONNECT.PRESENCE_POKE_MIN_INTERVAL` | `ASHA_RECONN_PRESENCE_POKE_MIN_INTERVAL` | `--reconn-presence-poke-min-interval` | `3.0` |
 | `RECONN.MGMT_OBSERVER` | `BLUETOOTH.CONNECTION.RECONNECT.MGMT_OBSERVER` | `ASHA_RECONN_MGMT_OBSERVER` | `--reconn-mgmt-observer` | `true` |
-| `RECONN.BOND_RECOVERY_ENABLED` | `BLUETOOTH.CONNECTION.RECONNECT.BOND_RECOVERY_ENABLED` | `ASHA_RECONN_BOND_RECOVERY_ENABLED` | `--reconn-bond-recovery-enabled` | `false` |
+| `RECONN.BOND_RECOVERY_ENABLED` | `BLUETOOTH.CONNECTION.RECONNECT.BOND_RECOVERY_ENABLED` | `ASHA_RECONN_BOND_RECOVERY_ENABLED` | `--reconn-bond-recovery-enabled` | `true` |
 | `RECONN.ADAPTER_OFF_BUDGET_S` | `BLUETOOTH.CONNECTION.RECONNECT.ADAPTER_OFF_BUDGET_S` | `ASHA_RECONN_ADAPTER_OFF_BUDGET_S` | `--reconn-adapter-off-budget-s` | `600.0` |
 | `RECONN.IN_PROGRESS_FREE_RETRIES` | `BLUETOOTH.CONNECTION.RECONNECT.IN_PROGRESS_FREE_RETRIES` | `ASHA_RECONN_IN_PROGRESS_FREE_RETRIES` | `--reconn-in-progress-free-retries` | `3` |
 | `RECONN.WAIT_SAFETY_SLICE_S` | `BLUETOOTH.CONNECTION.RECONNECT.WAIT_SAFETY_SLICE_S` | `ASHA_RECONN_WAIT_SAFETY_SLICE_S` | `--reconn-wait-safety-slice-s` | `30.0` |
@@ -2064,8 +2115,8 @@ Default-namespace ENV: `ASHA_APP_FILTER_DFU`, `ASHA_REGEX_DFU_PATTERN`.
 | `GTK.GATT_BOOKKEEPING_ERROR_PREFIX` | `UI.GATT.GATT_BOOKKEEPING_ERROR_PREFIX` | `ASHA_GTK_GATT_BOOKKEEPING_ERROR_PREFIX` | `--gtk-gatt-bookkeeping-error-prefix` | `"Backend confirmed; bookkeeping error"` |
 | `GTK.GATT_NOT_ATTEMPTED_PREFIX` | `UI.GATT.GATT_NOT_ATTEMPTED_PREFIX` | `ASHA_GTK_GATT_NOT_ATTEMPTED_PREFIX` | `--gtk-gatt-not-attempted-prefix` | `"Not attempted"` |
 | `GTK.GATT_UNCONFIRMED_PREFIX` | `UI.GATT.GATT_UNCONFIRMED_PREFIX` | `ASHA_GTK_GATT_UNCONFIRMED_PREFIX` | `--gtk-gatt-unconfirmed-prefix` | `"Write not confirmed"` |
-| `GTK.WINDOW_WIDTH` | `UI.GTK.WINDOW_WIDTH` | `ASHA_GTK_WINDOW_WIDTH` | `--gtk-window-width` | `300` |
-| `GTK.WINDOW_HEIGHT` | `UI.GTK.WINDOW_HEIGHT` | `ASHA_GTK_WINDOW_HEIGHT` | `--gtk-window-height` | `200` |
+| `GTK.WINDOW_WIDTH` | `UI.GTK.WINDOW_WIDTH` | `ASHA_GTK_WINDOW_WIDTH` | `--gtk-window-width` | `-1` |
+| `GTK.WINDOW_HEIGHT` | `UI.GTK.WINDOW_HEIGHT` | `ASHA_GTK_WINDOW_HEIGHT` | `--gtk-window-height` | `-1` |
 | `GTK.LATENCY_MIN` | `UI.GTK.LATENCY_MIN` | `ASHA_GTK_LATENCY_MIN` | `--gtk-latency-min` | `0` |
 | `GTK.LATENCY_MAX` | `UI.GTK.LATENCY_MAX` | `ASHA_GTK_LATENCY_MAX` | `--gtk-latency-max` | `500` |
 | `GTK.LATENCY_STEP` | `UI.GTK.LATENCY_STEP` | `ASHA_GTK_LATENCY_STEP` | `--gtk-latency-step` | `1` |

@@ -133,6 +133,8 @@ fn original_window_maps_closes_and_reopens_on_a_real_display() {
     let host = OriginalHost::new(OriginalHostConfig {
         icon_name: "asha-manager".to_owned(),
         window_min_width: 360,
+        window_width: -1,
+        window_height: -1,
         show_microphone: true,
         title: "ASHA Devices".to_owned(),
         model_feed: Arc::new(feed),

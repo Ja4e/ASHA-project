@@ -314,9 +314,12 @@ pub struct Application {
     /// rotation-tolerant candidate lookup, identity claims).
     known_aids_resolver: Arc<crate::app::known_aids_resolver::KnownAidResolver>,
     /// Stage E: the controlled bond-recovery actor — DESTRUCTIVE, so
-    /// it is built ONLY when RECONN.BOND_RECOVERY_ENABLED is
-    /// explicitly set (default: the field stays None and nothing can
-    /// ever remove a bond). Fail-closed evidence validation, once per
+    /// it acts ONLY on evidence-backed MissingKey failures (a bond
+    /// whose peer demonstrably lost the key cannot be repaired any
+    /// other way; every other class keeps the bond). Default ON
+    /// (RECONN.BOND_RECOVERY_ENABLED): without it a hearing aid that
+    /// lost its key fails every reconnect with AuthenticationTimeout
+    /// forever. Fail-closed evidence validation, once per
     /// (device, generation, signature), serialized per device by the
     /// manager's own remove/pair paths.
     bond_recovery: Mutex<Option<Arc<asha_bluetooth::bond_recovery::BondRecoveryPolicy>>>,

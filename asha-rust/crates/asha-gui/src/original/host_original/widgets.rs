@@ -446,6 +446,8 @@ pub(super) fn set_spin_values(lat1: i64, lat2: i64) {
 pub(super) fn build_window(
     title: &str,
     window_min_width: i32,
+    window_width: i32,
+    window_height: i32,
     show_microphone: bool,
     model: &OriginalWindowModel,
     combiner: Option<&CombinerActions>,
@@ -457,25 +459,30 @@ pub(super) fn build_window(
 ) -> gtk::Window {
     let window = gtk::Window::new();
     window.set_title(Some(title));
-    // Natural sizing (the v2 design): every window opens at its
-    // content's natural size — `(-1, -1)` lets GTK derive the
-    // default from the VISIBLE widgets, so the hidden combiner body
+    // Natural sizing (the v2 design): with the default `-1` settings
+    // every window opens at its content's natural size — GTK derives
+    // the size from the VISIBLE widgets, so the hidden combiner body
     // shrinks the window, the full section grows it, and no launch
     // leaves trailing blank space. The configured minimum width
     // (`GTK.WINDOW_MIN_WIDTH`, 360 by default) keeps the phone-class
-    // floor; `GTK.WINDOW_WIDTH/HEIGHT` still override through the
-    // host's settings path, exactly as before.
-    window.set_default_size(-1, -1);
-    window.set_size_request(window_min_width.max(1), -1);
-    if setup.is_some() && model.setup.visible {
-        window.set_child(Some(&build_setup_page(model, setup, session)));
+    // floor; an explicit `GTK.WINDOW_WIDTH/HEIGHT` is honored as the
+    // opening size, clamped to the measured content minimum below.
+    //
+    // The default size comes from MEASURING the built child (the
+    // supported GTK4 pattern), not from a hardcoded guess: an
+    // unmeasured default lets the first allocation land at an
+    // arbitrary width (a WM-less X server stretches a default-less
+    // window to the full screen), and the height GTK then computes
+    // for THAT width no longer matches the minimum for the width the
+    // content actually settles at — every configure pass re-prints
+    // "Trying to measure GtkWindow for height of N, but it needs at
+    // least M". Clamping to the child's measured (minimum, natural)
+    // makes the first allocation agree with the content, and the
+    // warning disappears.
+    let child: gtk::Widget = if setup.is_some() && model.setup.visible {
+        build_setup_page(model, setup, session).upcast()
     } else {
-        // The management grid sizes itself: every row it attaches is
-        // natural-height, and the combiner section hides its
-        // combiner-only rows when disabled (the old `330 + rows*34`
-        // estimate stranded a blank strip at the bottom on every
-        // launch with devices connected).
-        window.set_child(Some(&build_grid(
+        build_grid(
             model,
             show_microphone,
             combiner,
@@ -484,7 +491,46 @@ pub(super) fn build_window(
             volume_throttle_ms,
             session,
             setup,
-        )));
+        )
+        .upcast()
+    };
+    window.set_child(Some(&child));
+    {
+        // Size the window FROM the measured content instead of letting
+        // the first allocation be arbitrary (a WM-less X server
+        // stretches a default-less window to the full screen width,
+        // and the height computed for THAT width then disagrees with
+        // the minimum for the width the content actually settles at —
+        // GTK prints
+        // "Trying to measure GtkWindow for height of N, but it needs
+        // at least M" on every configure pass).
+        //
+        // The height must satisfy the content at BOTH candidate
+        // widths: at the natural width labels wrap least, at the
+        // minimum width they wrap most. The hard size-request floor
+        // (width, height) is what GTK clamps every later allocation
+        // to, so the window can never be asked to lay its content
+        // out below the measured minimum — the default stays natural
+        // for a pleasant opening size, the floor keeps re-measures
+        // consistent, and the warning cannot fire.
+        let (min_w, nat_w, _, _) = child.measure(gtk::Orientation::Horizontal, -1);
+        let floor_w = min_w.max(window_min_width.max(1));
+        let width = if window_width > 0 {
+            window_width.max(floor_w)
+        } else {
+            nat_w.max(floor_w)
+        };
+        let (min_h_wnat, nat_h_wnat, _, _) =
+            child.measure(gtk::Orientation::Vertical, nat_w.max(-1));
+        let (min_h_wfloor, _, _, _) = child.measure(gtk::Orientation::Vertical, floor_w);
+        let min_height = min_h_wnat.max(min_h_wfloor).max(nat_h_wnat);
+        let height = if window_height > 0 {
+            window_height.max(min_height)
+        } else {
+            min_height
+        };
+        window.set_default_size(width, height);
+        window.set_size_request(floor_w, min_height);
     }
     window
 }
@@ -846,6 +892,11 @@ fn empty_management_section(model: &OriginalWindowModel, setup: Option<&SetupAct
         box_.append(&label);
     }
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    // ONLY the live discovery controls here: the always-reachable
+    // tools row lower in the grid already carries Retry Discovery /
+    // Open Setup / Diagnostics, so listing them here too printed the
+    // top section's buttons TWICE in the first-run (no device seen
+    // yet) management window.
     for (label, action) in [
         (
             tr!("Start Discovery"),
@@ -854,15 +905,6 @@ fn empty_management_section(model: &OriginalWindowModel, setup: Option<&SetupAct
         (
             tr!("Stop Discovery"),
             setup.map(|s| Arc::clone(&s.stop_discovery)),
-        ),
-        (
-            tr!("Retry Discovery"),
-            setup.map(|s| Arc::clone(&s.retry_discovery)),
-        ),
-        (tr!("Open setup"), setup.map(|s| Arc::clone(&s.open_setup))),
-        (
-            tr!("Diagnostics"),
-            setup.map(|s| Arc::clone(&s.diagnostics)),
         ),
     ] {
         let button = gtk::Button::with_label(label);
@@ -907,8 +949,10 @@ pub(super) fn build_grid(
     let mut row = 0;
 
     // Empty management state: configured aids exist but none was seen
-    // yet — keep discovery/setup/diagnostics reachable in the SAME
-    // management window.
+    // yet — the discovery status/hint plus the live discovery
+    // controls stay in the SAME management window; setup/diagnostics
+    // remain reachable through the pinned tools row below (no
+    // duplicate buttons).
     if model.setup.configured && !model.device_seen && setup.is_some() {
         let section = empty_management_section(model, setup);
         layout.attach(&section, 0, row, 2, 1);

@@ -57,6 +57,8 @@ fn host_with(cell: &ModelCell) -> OriginalHost {
     OriginalHost::new(OriginalHostConfig {
         icon_name: "asha-manager".to_owned(),
         window_min_width: 360,
+        window_width: -1,
+        window_height: -1,
         show_microphone: true,
         title: "ASHA Manager".to_owned(),
         model_feed: Arc::new(move || cell.lock().unwrap().clone()),

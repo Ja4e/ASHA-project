@@ -264,12 +264,12 @@ true
 
 ### `RECONN.BOND_RECOVERY_ENABLED`
 
-Enable the optional bond-recovery path in reconnect.
+Enable the controlled bond-recovery path in reconnect: on confirmed missing-key evidence (fail-closed, cross-checked against the mgmt observer/current generation) remove the stale bond through Adapter1.RemoveDevice and re-pair once. Other authentication failures, timeouts and unknown failures keep the bond. Disabled pins bonds; the log then explains the likely lost-bond cause and remedy on classified authentication failures.
 
 **Default:**
 
 ```json
-false
+true
 ```
 
 **Values / validation:** True / False. Session restart required.

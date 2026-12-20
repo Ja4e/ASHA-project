@@ -690,6 +690,32 @@ impl Application {
                     .as_i64()
                     .unwrap_or(360)
                     .clamp(200, 4096) as i32,
+                // The requested opening size: `-1` (default) uses the
+                // content's measured natural size; explicit values are
+                // clamped to the content minimum / width floor by the
+                // host.
+                window_width: resolver
+                    .get(
+                        "GTK.WINDOW_WIDTH",
+                        asha_config::TypeHint::Int,
+                        None,
+                        None,
+                        None,
+                    )
+                    .as_i64()
+                    .unwrap_or(-1)
+                    .clamp(-1, i64::from(i32::MAX)) as i32,
+                window_height: resolver
+                    .get(
+                        "GTK.WINDOW_HEIGHT",
+                        asha_config::TypeHint::Int,
+                        None,
+                        None,
+                        None,
+                    )
+                    .as_i64()
+                    .unwrap_or(-1)
+                    .clamp(-1, i64::from(i32::MAX)) as i32,
                 show_microphone: resolver
                     .get(
                         "GTK.SHOW_MICROPHONE",

@@ -162,7 +162,8 @@ fn create_window(ui: &Rc<Widgets>) {
     let s = &model.settings;
     let window = gtk4::ApplicationWindow::new(&ui.app);
     window.set_title(Some(s.title_for(shared.show_latency_controls)));
-    window.set_default_size(s.window_width as i32, s.window_height as i32);
+    // NOTE: the default size is applied AFTER the content is built
+    // (clamped to the measured minimum) — see `set_child` below.
     {
         let ui_weak = Rc::downgrade(ui);
         window.connect_close_request(move |_| {
@@ -327,6 +328,30 @@ fn create_window(ui: &Rc<Widgets>) {
     vbox.append(&status);
 
     window.set_child(Some(&vbox));
+    // The configured default size is applied as the GREATER of the
+    // user's value and the content's measured minimum. A default
+    // smaller than the minimum (e.g. a 465px height carried over from
+    // an older, smaller window layout while the content now measures
+    // 483) otherwise triggers GTK's "Trying to measure GtkWindow for
+    // height of 465, but it needs at least 483" warning on every
+    // configure pass — the window still rendered at the minimum, but
+    // the warning spam is real. Measuring right after `set_child`
+    // (before `set_visible`) is the supported GTK4 pattern.
+    {
+        let (min_w, nat_w, _, _) = vbox.measure(gtk4::Orientation::Horizontal, -1);
+        let (min_h, nat_h, _, _) = vbox.measure(gtk4::Orientation::Vertical, -1);
+        let want_w = if s.window_width > 0 {
+            s.window_width as i32
+        } else {
+            nat_w
+        };
+        let want_h = if s.window_height > 0 {
+            s.window_height as i32
+        } else {
+            nat_h
+        };
+        window.set_default_size(want_w.max(min_w), want_h.max(min_h));
+    }
     window.set_visible(true);
 
     *ui.window.borrow_mut() = Some(window);

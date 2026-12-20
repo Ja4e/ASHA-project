@@ -144,6 +144,8 @@ fn setup_page_explains_candidates_roles_confirms_and_transitions_to_management()
     let host = OriginalHost::new(OriginalHostConfig {
         icon_name: "asha-manager".to_owned(),
         window_min_width: 360,
+        window_width: -1,
+        window_height: -1,
         show_microphone: true,
         title: "ASHA Manager Setup".to_owned(),
         model_feed,

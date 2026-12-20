@@ -535,7 +535,7 @@
                                 "ADAPTER_OFF_BUDGET_S": 600.0,
                                 "APPLY_GATT_ON_RECONNECT": true,
                                 "ASYNC_TIMEOUT_BUFFER": 5.0,
-                                "BOND_RECOVERY_ENABLED": false,
+                                "BOND_RECOVERY_ENABLED": true,
                                 "IN_PROGRESS_FREE_RETRIES": 3,
                                 "MGMT_OBSERVER": true,
                                 "PARTIAL_RESTART_CLEAR_DEVICES": true,

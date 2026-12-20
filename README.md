@@ -248,6 +248,23 @@ transitions to the normal management grid in the same window and
 backend. The window offers per-side latency Apply/Reset and manual
 GATT volume.
 
+**Window design (`GTK.DESIGN`):** `"original"` (the default) is the
+ported C++ management design with the first-run setup flow;
+`"legacy"` is the earlier compact Rust window. A fresh install with
+nothing configured always opens the setup view regardless of the
+setting. Switch with `"GTK": {"DESIGN": "legacy"}` in the config,
+`ASHA_GTK_DESIGN=legacy`, or `--gtk-design legacy`. The setting is
+resolved when the GUI is built, so a config edit takes effect on the
+next start (config files are not reloaded live).
+
+**Reconnect authentication timeouts:** a bonded aid that was reset or
+re-batteried forgot this host's key and fails every reconnect with an
+authentication timeout — the auto-authorize agent cannot repair a
+broken bond. `RECONN.BOND_RECOVERY_ENABLED` (default on) removes the
+stale bond and re-pairs automatically when the evidence confirms a
+lost key; see [docs/CONFIGURATION.md](docs/CONFIGURATION.md) for the
+policy.
+
 **Window lifecycle:** closing the window (or the window manager close
 button) keeps the background session alive; a second `asha-manager`
 invocation (or the configured reopen signal, `SIGUSR1` by default)

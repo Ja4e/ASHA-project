@@ -628,6 +628,12 @@ struct Shared {
     /// The window's minimum width (the v2 natural-sizing floor;
     /// `GTK.WINDOW_MIN_WIDTH`, 360 by default).
     window_min_width: i32,
+    /// The requested opening width (`GTK.WINDOW_WIDTH`; `-1` uses
+    /// the measured natural width). Clamped to the width floor.
+    window_width: i32,
+    /// The requested opening height (`GTK.WINDOW_HEIGHT`; `-1` uses
+    /// the measured natural height). Clamped to the content minimum.
+    window_height: i32,
     /// Whether the microphone row may render at all
     /// (`GTK.SHOW_MICROPHONE`, the config kill-switch — a device's
     /// `mic_supported` GATT signal must ALSO hold).
@@ -652,8 +658,14 @@ pub struct OriginalHostConfig {
     /// with a bundled-assets search-path fallback).
     pub icon_name: String,
     /// The window's minimum width (`GTK.WINDOW_MIN_WIDTH`; the
-    /// default-size floor under the natural −1×−1 sizing).
+    /// default-size floor under natural −1×−1 sizing).
     pub window_min_width: i32,
+    /// Requested opening width (`GTK.WINDOW_WIDTH`; `-1` = measured
+    /// natural width). Clamped to the width floor.
+    pub window_width: i32,
+    /// Requested opening height (`GTK.WINDOW_HEIGHT`; `-1` = measured
+    /// natural height). Clamped to the content minimum.
+    pub window_height: i32,
     /// Whether the microphone row may render at all
     /// (`GTK.SHOW_MICROPHONE`, true by default — the per-device
     /// `mic_supported` GATT signal gates it further).
@@ -698,6 +710,8 @@ impl Default for OriginalHost {
             title: "ASHA Manager".to_owned(),
             icon_name: crate::icon::ICON_NAME.to_owned(),
             window_min_width: 360,
+            window_width: -1,
+            window_height: -1,
             show_microphone: true,
             model_feed: Arc::new(OriginalWindowModel::default),
             combiner: None,
@@ -719,6 +733,8 @@ impl OriginalHost {
                 title: config.title,
                 icon_name: config.icon_name,
                 window_min_width: config.window_min_width,
+                window_width: config.window_width,
+                window_height: config.window_height,
                 show_microphone: config.show_microphone,
                 feed: config.model_feed,
                 combiner: config.combiner,

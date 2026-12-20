@@ -211,10 +211,33 @@ impl Application {
                     failure,
                     evidence.len()
                 );
-                // Stage E: the opt-in actor decides on the classified
-                // failure. Without the explicit opt-in this is None and
-                // NOTHING happens — the log line above is the entire
-                // effect.
+                // Stage E: the bond-recovery actor decides on the
+                // classified failure (default ON; None only under
+                // RECONN.BOND_RECOVERY_ENABLED=false). When it is
+                // disabled and the failure smells like a lost key
+                // (an AuthenticationTimeout that repeats on every
+                // reconnect of a BONDED device is a hearing aid that
+                // forgot this host — a battery change, a reset, a
+                // cleared pairing table), say so in the log instead
+                // of failing silently: the auto-authorize agent
+                // cannot repair a broken bond, it only approves NEW
+                // Just Works pairings.
+                let recovery_disabled = app.bond_recovery.lock_recover().is_none()
+                    && matches!(
+                        failure.failure_class(),
+                        asha_bluetooth::pairing_diagnostics::FailureClass::AuthFailure
+                            | asha_bluetooth::pairing_diagnostics::FailureClass::MissingKey
+                            | asha_bluetooth::pairing_diagnostics::FailureClass::Unknown
+                    );
+                if recovery_disabled {
+                    tracing::warn!(
+                        "[RECONN] {mac}: authentication failures keep this bond; if the \
+                         device was reset or re-batteried (it will NEVER reconnect until the \
+                         stale bond is removed), enable RECONN.BOND_RECOVERY_ENABLED to \
+                         auto-repair from confirmed missing-key evidence, or remove the \
+                         device in the GUI and pair again"
+                    );
+                }
                 if let Some(policy) = app.bond_recovery.lock_recover().as_ref() {
                     let action = policy.on_connect_failure(
                         mac,
@@ -390,9 +413,18 @@ impl Application {
                 });
             }
         });
-        // Stage E: the bond-recovery actor exists ONLY under an
-        // explicit opt-in. Default OFF: no actor is built, and the
-        // refusal path below can never remove a bond.
+        // Stage E: the bond-recovery actor. Default ON (the
+        // AuthenticationTimeout user report: a hearing aid that lost
+        // its key — battery change, reset, cleared pairing table —
+        // fails EVERY reconnect with br-connection-authentication-
+        // failed / AuthenticationTimeout until the stale bond is
+        // removed and the device re-paired; the auto-authorize agent
+        // CANNOT fix a broken bond, it only approves NEW Just Works
+        // pairings). The actor still acts ONLY on the MissingKey
+        // class — evidence-backed markers ("PIN or Key Missing")
+        // verified against the mgmt observer — so a mere timeout or
+        // an auth refusal without proof never deletes a bond
+        // (fail-closed posture unchanged).
         if r.get(
             "RECONN.BOND_RECOVERY_ENABLED",
             asha_config::TypeHint::Bool,
@@ -401,7 +433,7 @@ impl Application {
             None,
         )
         .as_bool()
-        .unwrap_or(false)
+        .unwrap_or(true)
         {
             struct ManagerBondBackend {
                 app: std::sync::Weak<Application>,
@@ -428,12 +460,16 @@ impl Application {
                     app: Arc::downgrade(self),
                 }),
             ));
+            tracing::info!(
+                "[BOND-RECOVERY] actor enabled: confirmed missing-key failures \
+                 remove the stale bond and re-pair (RECONN.BOND_RECOVERY_ENABLED, default true)"
+            );
             self.logger
-                .debug("[WIRING] bond recovery: ENABLED (opt-in) — fail-closed evidence required");
+                .debug("[WIRING] bond recovery: ENABLED (default) — fail-closed evidence required");
             *self.bond_recovery.lock_recover() = Some(policy);
         } else {
             self.logger.debug(
-                "[WIRING] bond recovery: disabled (the default) — bonds are never removed automatically",
+                "[WIRING] bond recovery: disabled via RECONN.BOND_RECOVERY_ENABLED=false — bonds are never removed automatically",
             );
         }
         self.logger

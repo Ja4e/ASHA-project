@@ -388,10 +388,10 @@ Requested initial window width in logical pixels. Content can require more space
 **Default:**
 
 ```json
-300
+-1
 ```
 
-**Values / validation:** integer -1..2147483647 (2**31-1); -1 leaves the width unset (GTK natural size).
+**Values / validation:** integer -1..2147483647 (2**31-1); -1 opens at the measured natural width. An explicit value is honored as the opening width but clamped to the content's measured minimum (and to `GTK.WINDOW_MIN_WIDTH` in the original design).
 
 - **Canonical name:** `UI.GTK.WINDOW_WIDTH` (CLI `--ui-gtk-window-width`, ENV `ASHA_UI_GTK_WINDOW_WIDTH`); the registered name above and its own CLI/ENV names stay accepted
 - **CLI:** `--gtk-window-width`
@@ -404,10 +404,10 @@ Requested initial window height in logical pixels; natural widget sizes/layout m
 **Default:**
 
 ```json
-200
+-1
 ```
 
-**Values / validation:** integer -1..2147483647 (2**31-1); -1 leaves the height unset (GTK natural size).
+**Values / validation:** integer -1..2147483647 (2**31-1); -1 opens at the measured natural height. An explicit value is honored as the opening height but clamped to the content's measured minimum.
 
 - **Canonical name:** `UI.GTK.WINDOW_HEIGHT` (CLI `--ui-gtk-window-height`, ENV `ASHA_UI_GTK_WINDOW_HEIGHT`); the registered name above and its own CLI/ENV names stay accepted
 - **CLI:** `--gtk-window-height`
@@ -1087,7 +1087,7 @@ Failure prefix when a write was sent but not confirmed; shown as '<prefix>: <err
 
 ### `GTK.WINDOW_MIN_WIDTH`
 
-Minimum window width floor in logical pixels under natural -1 x -1 sizing.
+Minimum window width floor in logical pixels for the original design; applies to both natural (`-1`) and explicit opening widths.
 
 **Default:**
 

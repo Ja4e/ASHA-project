@@ -129,6 +129,8 @@ fn present_new_window(shared: &Arc<Shared>, model: &OriginalWindowModel) {
     let window = build_window(
         &shared.title,
         shared.window_min_width,
+        shared.window_width,
+        shared.window_height,
         shared.show_microphone,
         model,
         shared.combiner.as_ref(),
